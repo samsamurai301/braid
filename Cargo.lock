@@ -75,6 +75,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "braid-git"
+version = "0.2.0"
+dependencies = [
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "braid-ws"
 version = "0.2.0"
 dependencies = [

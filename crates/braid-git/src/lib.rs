@@ -1,0 +1,297 @@
+//! Braid's git reads, through the git CLI (ADR-011).
+//!
+//! Every call uses `-z` output, so paths with spaces, quotes or newlines
+//! parse correctly, and `GIT_OPTIONAL_LOCKS=0`, so the daemon never takes
+//! the index lock from under a person or an agent.
+
+mod parse;
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub use parse::{NumstatEntry, parse_numstat};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("can't run git: {0}. Is git installed?")]
+    Spawn(#[source] std::io::Error),
+    #[error("`git {args}` failed in {repo}: {stderr}")]
+    Failed {
+        repo: PathBuf,
+        args: String,
+        stderr: String,
+    },
+    #[error("{0} is not a git repo")]
+    NotARepo(PathBuf),
+    #[error("git printed something Braid can't read: {0}")]
+    Unexpected(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// A file in the working tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    /// Repo-relative path with `/` separators.
+    pub path: String,
+    /// False for untracked files that aren't ignored.
+    pub tracked: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Head {
+    /// None when HEAD is detached.
+    pub branch: Option<String>,
+    /// None in a repo with no commits yet.
+    pub sha: Option<String>,
+}
+
+/// Lines added and removed for one path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LineChange {
+    pub added: u64,
+    pub removed: u64,
+    /// Binary files report no line counts.
+    pub binary: bool,
+}
+
+impl LineChange {
+    pub fn lines(&self) -> u64 {
+        self.added + self.removed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rename {
+    pub from: String,
+    pub to: String,
+    /// Git's similarity score, 0–100.
+    pub similarity: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    pub sha: String,
+    pub author: String,
+    /// Unix seconds.
+    pub time: i64,
+    pub subject: String,
+}
+
+/// One git repository, read through the CLI.
+#[derive(Debug, Clone)]
+pub struct Repo {
+    root: PathBuf,
+}
+
+impl Repo {
+    /// Opens the repo whose top level is `path`.
+    pub fn open(path: &Path) -> Result<Self> {
+        let probe = Self {
+            root: path.to_path_buf(),
+        };
+        match probe.run(&["rev-parse", "--show-toplevel"]) {
+            Ok(out) => {
+                let top = String::from_utf8_lossy(&out).trim().to_string();
+                Ok(Self {
+                    root: PathBuf::from(top),
+                })
+            }
+            Err(Error::Failed { .. }) => Err(Error::NotARepo(path.to_path_buf())),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Tracked files (still on disk or not) and untracked files that aren't
+    /// ignored, sorted by path.
+    pub fn list_files(&self) -> Result<Vec<FileEntry>> {
+        let tracked = self.run(&["ls-files", "-z", "--cached"])?;
+        let untracked = self.run(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+        let mut seen = HashSet::new();
+        let mut files = Vec::new();
+        for (bytes, is_tracked) in [(tracked, true), (untracked, false)] {
+            for path in split_z(&bytes) {
+                if seen.insert(path.clone()) {
+                    files.push(FileEntry {
+                        path,
+                        tracked: is_tracked,
+                    });
+                }
+            }
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    }
+
+    pub fn head(&self) -> Result<Head> {
+        let branch = self
+            .run_ok(&["symbolic-ref", "-q", "--short", "HEAD"])?
+            .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+            .filter(|b| !b.is_empty());
+        let sha = self
+            .run_ok(&["rev-parse", "-q", "--verify", "HEAD"])?
+            .map(|s| String::from_utf8_lossy(&s).trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(Head { branch, sha })
+    }
+
+    /// The branch the repo integrates into: `origin/HEAD` if set, else
+    /// `main` or `master` if they exist, else the current branch.
+    pub fn default_branch(&self) -> Result<Option<String>> {
+        if let Some(out) =
+            self.run_ok(&["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])?
+        {
+            let name = String::from_utf8_lossy(&out).trim().to_string();
+            if let Some(branch) = name.strip_prefix("origin/") {
+                return Ok(Some(branch.to_string()));
+            }
+        }
+        for candidate in ["main", "master"] {
+            let r = format!("refs/heads/{candidate}");
+            if self.run_ok(&["show-ref", "--verify", "-q", &r])?.is_some() {
+                return Ok(Some(candidate.to_string()));
+            }
+        }
+        Ok(self.head()?.branch)
+    }
+
+    /// Lines changed per path in commits since `since` (any date git
+    /// understands, e.g. `24 hours ago`) plus uncommitted changes to tracked
+    /// files. Untracked files aren't included; callers count them as new.
+    /// Renames are reported under the new path.
+    pub fn changes_since(&self, since: &str) -> Result<HashMap<String, LineChange>> {
+        let mut out: HashMap<String, LineChange> = HashMap::new();
+        if self.head()?.sha.is_none() {
+            return Ok(out);
+        }
+        let since_arg = format!("--since={since}");
+        let committed = self.run(&["log", "--numstat", "-z", "-M", "--format=", &since_arg])?;
+        let mut add = |entries: Vec<NumstatEntry>| {
+            for e in entries {
+                let slot = out.entry(e.path).or_default();
+                slot.added += e.change.added;
+                slot.removed += e.change.removed;
+                slot.binary |= e.change.binary;
+            }
+        };
+        add(parse_numstat(&committed)?);
+        let uncommitted = self.run(&["diff", "--numstat", "-z", "-M", "HEAD"])?;
+        add(parse_numstat(&uncommitted)?);
+        Ok(out)
+    }
+
+    /// Renames between two revisions, by git's rename detection at 50%
+    /// similarity or more.
+    pub fn renames(&self, from: &str, to: &str) -> Result<Vec<Rename>> {
+        let out = self.run(&["diff", "-z", "--name-status", "-M50%", from, to])?;
+        parse::parse_renames(&out)
+    }
+
+    /// The newest `limit` commits touching `path`.
+    pub fn log_path(&self, path: &str, limit: usize) -> Result<Vec<Commit>> {
+        if self.head()?.sha.is_none() {
+            return Ok(Vec::new());
+        }
+        let n = format!("-n{limit}");
+        let out = self.run(&[
+            "log",
+            &n,
+            "-z",
+            "--format=%H%x1f%an%x1f%at%x1f%s",
+            "--",
+            path,
+        ])?;
+        parse::parse_log(&out)
+    }
+
+    /// The content of `path` at `rev`, or None if it doesn't exist there.
+    pub fn show_file(&self, rev: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        let spec = format!("{rev}:{path}");
+        self.run_ok(&["cat-file", "blob", &spec])
+    }
+
+    /// Which of `paths` git ignores.
+    pub fn ignored(&self, paths: &[String]) -> Result<HashSet<String>> {
+        if paths.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut input = Vec::new();
+        for p in paths {
+            input.extend_from_slice(p.as_bytes());
+            input.push(0);
+        }
+        // Exit code 1 means "none ignored".
+        let out = self.run_with_input(&["check-ignore", "-z", "--stdin"], &input, &[0, 1])?;
+        Ok(split_z(&out).into_iter().collect())
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
+            .arg(&self.root)
+            .args(args)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    }
+
+    /// Runs git and returns stdout; any non-zero exit is an error.
+    fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
+        self.run_with_input(args, &[], &[0])
+    }
+
+    /// Runs git; exit 0 gives stdout, any other exit gives None.
+    fn run_ok(&self, args: &[&str]) -> Result<Option<Vec<u8>>> {
+        let out = self.command(args).output().map_err(Error::Spawn)?;
+        Ok(out.status.success().then_some(out.stdout))
+    }
+
+    fn run_with_input(&self, args: &[&str], input: &[u8], ok_codes: &[i32]) -> Result<Vec<u8>> {
+        let mut cmd = self.command(args);
+        if !input.is_empty() {
+            cmd.stdin(Stdio::piped());
+        }
+        let mut child = cmd.spawn().map_err(Error::Spawn)?;
+        // Feed stdin from a thread: git may fill its stdout pipe before it
+        // has read all of its input.
+        let writer = child.stdin.take().map(|mut stdin| {
+            let input = input.to_vec();
+            std::thread::spawn(move || stdin.write_all(&input))
+        });
+        let out = child.wait_with_output().map_err(Error::Spawn)?;
+        if let Some(writer) = writer {
+            match writer.join() {
+                Ok(result) => result.map_err(Error::Spawn)?,
+                Err(_) => return Err(Error::Unexpected("stdin writer panicked".into())),
+            }
+        }
+        let code = out.status.code().unwrap_or(-1);
+        if ok_codes.contains(&code) {
+            Ok(out.stdout)
+        } else {
+            Err(Error::Failed {
+                repo: self.root.clone(),
+                args: args.join(" "),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            })
+        }
+    }
+}
+
+fn split_z(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect()
+}
