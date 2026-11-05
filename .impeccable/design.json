@@ -1,0 +1,408 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-05T00:00:00Z",
+  "title": "Design System: Braid",
+  "extensions": {
+    "sourceOfTruth": [
+      "docs/design/tokens.json",
+      "docs/design/components.css",
+      "docs/plan/04-design.md",
+      "ui/src/styles/tokens.css (generated)"
+    ],
+    "colorMeta": {
+      "surface": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#edf1f0",
+        "dark": "#0c1318"
+      },
+      "surface-raised": {
+        "role": "neutral",
+        "displayName": "Raised Sheet",
+        "canonical": "#f9fbfa",
+        "dark": "#15212a"
+      },
+      "surface-sunken": {
+        "role": "neutral",
+        "displayName": "Sunken Ground",
+        "canonical": "#e1e8e6",
+        "dark": "#111b22"
+      },
+      "region-a": {
+        "role": "neutral",
+        "displayName": "Region A",
+        "canonical": "#f4f7f6",
+        "dark": "#132029"
+      },
+      "region-b": {
+        "role": "neutral",
+        "displayName": "Region B",
+        "canonical": "#e8eeec",
+        "dark": "#18262f"
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#c6d1cf",
+        "dark": "#2e3e4a"
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Firm Edge",
+        "canonical": "#6f7e85",
+        "dark": "#5a6e7b"
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#13202a",
+        "dark": "#e3ebee"
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Muted Ink",
+        "canonical": "#4a5a65",
+        "dark": "#9aacb5"
+      },
+      "ink-faint": {
+        "role": "neutral",
+        "displayName": "Faint Ink",
+        "canonical": "#5e6d75",
+        "dark": "#7e909a"
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Survey Teal",
+        "canonical": "#0b7a75",
+        "dark": "#3cc2b8",
+        "tonalRamp": [
+          "#0b7a75",
+          "#2f9a90",
+          "#6dbdb3",
+          "#a9d8d1",
+          "#ddefec"
+        ]
+      },
+      "accent-soft": {
+        "role": "primary",
+        "displayName": "Teal Wash",
+        "canonical": "#d2eae7",
+        "dark": "#103a39"
+      },
+      "on-accent": {
+        "role": "primary",
+        "displayName": "On Teal",
+        "canonical": "#ffffff",
+        "dark": "#06201f"
+      },
+      "warn": {
+        "role": "neutral",
+        "displayName": "Caution",
+        "canonical": "#8f5d06",
+        "dark": "#e8a93a"
+      },
+      "lens-1": {
+        "role": "tertiary",
+        "displayName": "Change Teal 1",
+        "canonical": "#ddefec",
+        "dark": "#12302f",
+        "tonalRamp": [
+          "#0b7a75",
+          "#2f9a90",
+          "#6dbdb3",
+          "#a9d8d1",
+          "#ddefec"
+        ]
+      },
+      "lens-2": {
+        "role": "tertiary",
+        "displayName": "Change Teal 2",
+        "canonical": "#a9d8d1",
+        "dark": "#17504c",
+        "tonalRamp": [
+          "#0b7a75",
+          "#2f9a90",
+          "#6dbdb3",
+          "#a9d8d1",
+          "#ddefec"
+        ]
+      },
+      "lens-3": {
+        "role": "tertiary",
+        "displayName": "Change Teal 3",
+        "canonical": "#6dbdb3",
+        "dark": "#1e7069",
+        "tonalRamp": [
+          "#0b7a75",
+          "#2f9a90",
+          "#6dbdb3",
+          "#a9d8d1",
+          "#ddefec"
+        ]
+      },
+      "lens-4": {
+        "role": "tertiary",
+        "displayName": "Change Teal 4",
+        "canonical": "#2f9a90",
+        "dark": "#2e958c",
+        "tonalRamp": [
+          "#0b7a75",
+          "#2f9a90",
+          "#6dbdb3",
+          "#a9d8d1",
+          "#ddefec"
+        ]
+      },
+      "lens-5": {
+        "role": "tertiary",
+        "displayName": "Change Teal 5",
+        "canonical": "#0b7a75",
+        "dark": "#3cc2b8",
+        "tonalRamp": [
+          "#0b7a75",
+          "#2f9a90",
+          "#6dbdb3",
+          "#a9d8d1",
+          "#ddefec"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "'Braid' in the top bar only."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Empty and error state heading."
+      },
+      "repo-name": {
+        "displayName": "Repo name",
+        "purpose": "Workspace and repo names; 12/16 on map plates."
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "Details panel node name."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Palette input, status messages."
+      },
+      "body-sm": {
+        "displayName": "Body small",
+        "purpose": "Breadcrumbs, panel text, rows, hover cards."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Buttons, lens options, sentence-case panel section headings."
+      },
+      "map-label": {
+        "displayName": "Map label",
+        "purpose": "Folder and file names on plates."
+      },
+      "code-sm": {
+        "displayName": "Code small",
+        "purpose": "Paths, counts, legend ticks; tabular figures."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-raised",
+        "value": "0 1px 0 #d9e1df, 0 18px 40px -26px rgba(10, 30, 40, 0.45)",
+        "dark": "0 1px 0 #1d2932, 0 18px 40px -26px rgba(0, 0, 0, 0.8)",
+        "purpose": "Legend, zoom stack, details panel: objects floating over the map."
+      },
+      {
+        "name": "shadow-pop",
+        "value": "0 8px 24px -8px rgba(10, 30, 40, 0.35)",
+        "dark": "0 8px 24px -8px rgba(0, 0, 0, 0.7)",
+        "purpose": "Command palette, hover card, status banner."
+      }
+    ],
+    "strokes": [
+      {
+        "name": "stroke-hairline",
+        "value": "1px",
+        "purpose": "Dividers, far-zoom file edges."
+      },
+      {
+        "name": "stroke-mark",
+        "value": "1.5px",
+        "purpose": "Icons, hover ring."
+      },
+      {
+        "name": "stroke-strong",
+        "value": "2px",
+        "purpose": "Selection ring, focus ring."
+      }
+    ],
+    "motion": [
+      {
+        "name": "panel-slide",
+        "value": "160ms cubic-bezier(0.2, 0.8, 0.2, 1)",
+        "purpose": "Details panel enters with an 8px slide and fade."
+      },
+      {
+        "name": "palette-pop",
+        "value": "120ms cubic-bezier(0.2, 0.8, 0.2, 1)",
+        "purpose": "Command palette drops 4px and fades in."
+      },
+      {
+        "name": "fly-to",
+        "value": "240ms",
+        "purpose": "Camera flight to a node."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "0ms",
+        "purpose": "All animation and transitions instant under prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "hide-totals",
+        "value": "1080px"
+      },
+      {
+        "name": "search-icon-only",
+        "value": "860px"
+      },
+      {
+        "name": "hide-crumbs-wordmark",
+        "value": "640px"
+      }
+    ],
+    "map": {
+      "world": "1600 x 1000 (16:10), letterboxed on tall windows",
+      "regionRadius": "4px at >=16px on screen, 2px at >=6px, square below",
+      "fileEdge": "line below 24px tile side, line-strong at 24px and above; containers always line-strong",
+      "selectionRing": "2px accent, then 1px surface-raised inside",
+      "hoverRing": "1.5px line-strong",
+      "plate": "surface-raised, 4px radius, 16px high, 1px accent stroke when selected; container labels sticky",
+      "lensSteps": [
+        1,
+        5,
+        20,
+        80,
+        320
+      ]
+    },
+    "openQuestions": [
+      "lens-1 is hard to tell from unchanged regions in both themes.",
+      "In dark theme the lens scale gets lighter as it rises, against 'more always means darker'."
+    ]
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Default control: raised sheet, firm edge, label type.",
+      "html": "<button class=\"ds-btn\">Copy path</button>",
+      "css": ".ds-btn{font:600 12px/16px 'IBM Plex Sans',system-ui,sans-serif;letter-spacing:.01em;display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:var(--radius-md,8px);border:1px solid var(--line-strong,#6f7e85);background:var(--surface-raised,#f9fbfa);color:var(--ink,#13202a);cursor:pointer}.ds-btn:hover{background:var(--surface-sunken,#e1e8e6)}.ds-btn:focus-visible{outline:2px solid var(--accent,#0b7a75);outline-offset:2px}"
+    },
+    {
+      "name": "Search field",
+      "kind": "input",
+      "refersTo": "search-field",
+      "description": "Button styled as a field; opens the palette.",
+      "html": "<button class=\"ds-search\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><span>Fly to a file or folder</span><kbd class=\"ds-kbd\">⌘K</kbd></button>",
+      "css": ".ds-search{display:inline-flex;align-items:center;gap:8px;width:300px;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--line,#c6d1cf);background:var(--surface-sunken,#e1e8e6);color:var(--ink-muted,#4a5a65);font:400 12px/16px 'IBM Plex Sans',system-ui,sans-serif;cursor:pointer}.ds-search span{flex:1;text-align:left}.ds-search:hover{border-color:var(--line-strong,#6f7e85)}.ds-search:focus-visible{outline:2px solid var(--accent,#0b7a75);outline-offset:2px}.ds-kbd{font:500 11px/14px 'IBM Plex Mono',monospace;border:1px solid var(--line,#c6d1cf);border-radius:4px;padding:0 4px}"
+    },
+    {
+      "name": "Lens switcher",
+      "kind": "nav",
+      "refersTo": "lens-switch",
+      "description": "Pill track; disabled lenses use aria-disabled with a reason.",
+      "html": "<div class=\"ds-lensbar\" role=\"group\" aria-label=\"Lens\"><button class=\"ds-lens\" aria-pressed=\"true\">Changes</button><button class=\"ds-lens\" aria-disabled=\"true\" title=\"Arrives with agent capture\">AI share</button><button class=\"ds-lens\" aria-disabled=\"true\" title=\"Arrives with agent capture\">Agents</button></div>",
+      "css": ".ds-lensbar{display:inline-flex;padding:2px;border-radius:999px;background:var(--surface-sunken,#e1e8e6);border:1px solid var(--line,#c6d1cf)}.ds-lens{font:600 12px/16px 'IBM Plex Sans',system-ui,sans-serif;letter-spacing:.01em;border:0;background:transparent;color:var(--ink-muted,#4a5a65);padding:6px 12px;border-radius:999px;cursor:pointer}.ds-lens[aria-pressed=true]{background:var(--surface-raised,#f9fbfa);color:var(--ink,#13202a);box-shadow:inset 0 0 0 1px var(--line-strong,#6f7e85)}.ds-lens[aria-disabled=true]{cursor:not-allowed}.ds-lens:not([aria-disabled=true]):not([aria-pressed=true]):hover{color:var(--ink,#13202a)}.ds-lens:focus-visible{outline:2px solid var(--accent,#0b7a75);outline-offset:2px}"
+    },
+    {
+      "name": "Legend",
+      "kind": "custom",
+      "refersTo": "lens-1",
+      "description": "Floating one-line lens legend, bottom left.",
+      "html": "<div class=\"ds-legend\"><span class=\"ds-tick\">1</span><i style=\"background:var(--lens-1,#ddefec)\"></i><i style=\"background:var(--lens-2,#a9d8d1)\"></i><i style=\"background:var(--lens-3,#6dbdb3)\"></i><i style=\"background:var(--lens-4,#2f9a90)\"></i><i style=\"background:var(--lens-5,#0b7a75)\"></i><span class=\"ds-tick\">320+</span><span>lines changed in 24 h</span></div>",
+      "css": ".ds-legend{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border:1px solid var(--line,#c6d1cf);border-radius:8px;background:var(--surface-raised,#f9fbfa);box-shadow:0 1px 0 #d9e1df,0 18px 40px -26px rgba(10,30,40,.45);font:400 12px/16px 'IBM Plex Sans',system-ui,sans-serif;color:var(--ink,#13202a)}.ds-legend i{display:block;width:18px;height:10px;border-radius:2px;box-shadow:inset 0 0 0 1px var(--line-strong,#6f7e85)}.ds-tick{font:400 12px/16px 'IBM Plex Mono',monospace;color:var(--ink-muted,#4a5a65)}"
+    },
+    {
+      "name": "Map region with plate",
+      "kind": "custom",
+      "refersTo": "label-plate",
+      "description": "Lens-filled region, label on a raised plate, selection ring with inner raised line.",
+      "html": "<div class=\"ds-ground\"><div class=\"ds-region\"><span class=\"ds-plate ds-plate--repo\">braid-map</span><div class=\"ds-region ds-region--l5 ds-region--sel\"><span class=\"ds-plate\">strip.rs</span></div></div></div>",
+      "css": ".ds-ground{background:var(--surface-sunken,#e1e8e6);padding:6px;border-radius:4px;width:280px}.ds-region{position:relative;padding:26px 8px 8px;border-radius:4px;background:var(--region-a,#f4f7f6);box-shadow:inset 0 0 0 1px var(--line-strong,#6f7e85);min-height:60px}.ds-region--l5{background:var(--lens-5,#0b7a75)}.ds-region--sel{box-shadow:inset 0 0 0 2px var(--accent,#0b7a75),inset 0 0 0 3px var(--surface-raised,#f9fbfa)}.ds-plate{position:absolute;left:4px;top:4px;font:500 11px/14px 'IBM Plex Sans',system-ui,sans-serif;color:var(--ink,#13202a);background:var(--surface-raised,#f9fbfa);border-radius:4px;padding:1px 4px;white-space:nowrap}.ds-plate--repo{font:700 12px/14px Archivo,'Arial Narrow',sans-serif}"
+    },
+    {
+      "name": "Details panel",
+      "kind": "card",
+      "refersTo": "floating-panel",
+      "description": "Floats top right at panel-width, fits content, never resizes the map.",
+      "html": "<aside class=\"ds-panel\"><h2>.github</h2><p class=\"ds-path\">Braid/.github</p><p class=\"ds-facts\">167 lines · 1 file · 167 lines changed in 24 h</p><h3>Changed most inside</h3></aside>",
+      "css": ".ds-panel{width:360px;display:flex;flex-direction:column;gap:8px;padding:16px;border:1px solid var(--line,#c6d1cf);border-radius:12px;background:var(--surface-raised,#f9fbfa);box-shadow:0 1px 0 #d9e1df,0 18px 40px -26px rgba(10,30,40,.45);font:400 13px/18px 'IBM Plex Sans',system-ui,sans-serif;color:var(--ink,#13202a)}.ds-panel h2{margin:0;font:600 17px/24px 'IBM Plex Sans',system-ui,sans-serif}.ds-path{margin:0;font:400 12px/16px 'IBM Plex Mono',monospace;color:var(--ink-muted,#4a5a65)}.ds-facts{margin:0;color:var(--ink-muted,#4a5a65)}.ds-panel h3{margin:8px 0 0;font:600 12px/16px 'IBM Plex Sans',system-ui,sans-serif;color:var(--ink-muted,#4a5a65)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Survey Map",
+    "overview": "The map is the screen. Braid draws a workspace the way a survey sheet draws ground: pale paper regions nested inside each other, hairline edges, small labels on their own plates, and one teal ink that marks what changed and what you picked. The chrome is a single 48px bar and three floating objects. Everything else is the map, and the map does not move under you: lenses recolour it, they never re-lay it.\n\nDensity is high and quiet. Type is small (11 to 13px on the map and in panels), the palette is cool grey-green paper with near-black ink, and saturation is spent only on the lens scale and Braid's own marks. Both themes are first-class; the dark theme is the same sheet at night, not a separate mood.",
+    "keyCharacteristics": [
+      "One 48px top bar, no icon rail, map edge to edge below it.",
+      "Floating legend (bottom left), zoom stack (bottom right), details panel (top right, closed by default).",
+      "Labels always sit on raised plates, never directly on a fill.",
+      "One teal hue for change intensity; accent only for selection, focus and the primary action.",
+      "Borders first; shadows only on things that float."
+    ],
+    "rules": [
+      {
+        "name": "The Marks Rule",
+        "body": "Accent means \"Braid is pointing at this\": selection, focus, the one primary action. If it is not one of those, it is not accent.",
+        "section": "colors"
+      },
+      {
+        "name": "The Plate Rule",
+        "body": "No text is ever set directly on a lens fill or a region. Every map label sits on a raised plate.",
+        "section": "colors"
+      },
+      {
+        "name": "The Colour Plus Pattern Rule",
+        "body": "Authorship (human, ai, mixed, unknown in `tokens.json`) is always colour plus pattern: human solid, AI hatched, mixed dotted, unknown hollow. The renderer already carries these patterns; no authorship lens ships yet.",
+        "section": "colors"
+      },
+      {
+        "name": "The Copyable Mono Rule",
+        "body": "Mono is for paths, SHAs and counts, the things a person copies or compares. Prose and labels are never mono.",
+        "section": "typography"
+      },
+      {
+        "name": "The Bundled Fonts Rule",
+        "body": "Fonts are local latin woff2 files from @fontsource (`ui/src/styles/fonts.css`), weights listed above only. No remote font or asset request, ever.",
+        "section": "typography"
+      },
+      {
+        "name": "The Map Is The Screen Rule",
+        "body": "Chrome is one bar plus floating objects. Nothing docks beside the map or shrinks it.",
+        "section": "layout"
+      },
+      {
+        "name": "The Borders Before Shadows Rule",
+        "body": "Separate with line and space first. A shadow means \"this floats over the map\", nothing else.",
+        "section": "elevation & depth"
+      }
+    ],
+    "dos": [
+      "**Do** take every colour, size, radius and shadow from the token variables; the map renderer reads them from CSS at runtime, never hard-coded.",
+      "**Do** put every map label on a raised plate, and keep container labels sticky.",
+      "**Do** keep the details panel floating at panel-width, fitted to content, without moving the map.",
+      "**Do** mark unavailable controls with `aria-disabled` and a stated reason.",
+      "**Do** make every view work in light and dark and from the keyboard (arrows, Enter, Backspace, Escape, i, f, +, −, / and ⌘K on this screen).",
+      "**Do** let the 16:10 world letterbox on tall windows rather than stretch."
+    ],
+    "donts": [
+      "**Don't** add an icon rail, side tree or stat cards around the map.",
+      "**Don't** use accent for decoration or status, or warn/crit without a word.",
+      "**Don't** set text directly on a lens fill or region.",
+      "**Don't** let a lens move the layout; lenses only recolour.",
+      "**Don't** load fonts or any asset from the network, or ship non-latin or non-woff2 font files without a reason."
+    ]
+  }
+}
