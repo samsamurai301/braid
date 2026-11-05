@@ -97,6 +97,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "braid-map"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "braid-ws"
 version = "0.2.0"
 dependencies = [

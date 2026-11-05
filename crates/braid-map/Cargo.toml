@@ -1,0 +1,19 @@
+[package]
+name = "braid-map"
+description = "Braid's stable map layout: anchored top tiers and ordered strip treemaps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No I/O and no platform dependencies, so the same code builds for
+# WebAssembly (checked in CI).
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
