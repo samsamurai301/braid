@@ -1,0 +1,42 @@
+# cargo-deny: the Rust half of the licence gate (ADR-010).
+# Copyleft licences are not on the allow list, so they fail. MPL-2.0 is
+# allowed only for libraries used unmodified.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+# Vulnerabilities fail anywhere in the tree. "Unmaintained" fails only for
+# crates we depend on directly; deep ones (in Tauri's tree) are upstream's.
+unmaintained = "workspace"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "CC0-1.0",
+  "Unlicense",
+  "BSL-1.0",
+  "Unicode-3.0",
+  "Unicode-DFS-2016",
+  "CDLA-Permissive-2.0",
+  "MPL-2.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
