@@ -1,0 +1,23 @@
+[package]
+name = "braid-graph"
+description = "The Braid Graph: code nodes with stable IDs, indexed from git and stored in SQLite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+braid-git.workspace = true
+braid-ws.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ulid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
