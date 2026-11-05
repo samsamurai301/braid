@@ -1,0 +1,107 @@
+// Turns the loaded graph into renderer instances, parents before children.
+
+import type { Graph } from '../graph.ts';
+import type { MapNode } from '../types.ts';
+import { changeStep, type LensId } from './lens.ts';
+import type { Palette, RGBA } from './palette.ts';
+import { Outline, Pattern, Ring, STRIDE } from './renderer.ts';
+
+export interface SceneInput {
+  graph: Graph;
+  palette: Palette;
+  lens: LensId;
+  selected: string | null;
+  hovered: string | null;
+  /** World point instances are stored relative to, for float precision. */
+  origin: [number, number];
+}
+
+export interface Scene {
+  data: Float32Array;
+  count: number;
+}
+
+/** The fill a node gets under the active lens. */
+export function fillOf(n: MapNode, depth: number, hasLoadedKids: boolean, lens: LensId, p: Palette): RGBA {
+  const base = depth % 2 === 1 ? p.regionA : p.regionB;
+  // A lens paints leaves and collapsed containers; open containers keep
+  // their paper so the nesting stays readable.
+  if (lens === 'changes' && (n.kind === 'file' || !hasLoadedKids)) {
+    const step = changeStep(n.changes);
+    if (step > 0) return p.lens[step - 1] ?? base;
+  }
+  return base;
+}
+
+export function buildScene(input: SceneInput, reuse?: Float32Array): Scene {
+  const { graph, palette, lens, selected, hovered, origin } = input;
+  const size = (graph.nodes.size + 3) * STRIDE;
+  const data = reuse && reuse.length >= size ? reuse : new Float32Array(Math.max(size, 1024));
+  let count = 0;
+  const root = graph.get(graph.root);
+  if (!root) return { data, count };
+  const hiddenGroup = graph.groupHidden();
+
+  // The workspace itself: the sunken ground the regions sit on.
+  {
+    const o = 0;
+    data[o] = root.rect[0] - origin[0];
+    data[o + 1] = root.rect[1] - origin[1];
+    data[o + 2] = root.rect[2];
+    data[o + 3] = root.rect[3];
+    data.set(palette.sunken, o + 4);
+    data[o + 8] = Pattern.solid;
+    data[o + 9] = Outline.none;
+    data[o + 10] = Ring.none;
+    data[o + 11] = 0;
+    count = 1;
+  }
+
+  const stack: [string, number][] = [];
+  for (const id of graph.children.get(root.id) ?? []) stack.push([id, 1]);
+  while (stack.length) {
+    const [id, depth] = stack.pop() as [string, number];
+    const n = graph.nodes.get(id);
+    if (!n) continue;
+    const kids = graph.children.get(id);
+    const skip = n.kind === 'group' && hiddenGroup;
+    const childDepth = skip ? depth : depth + 1;
+    if (!skip) {
+      const fill = fillOf(n, depth, !!kids && kids.size > 0, lens, palette);
+      const o = count * STRIDE;
+      data[o] = n.rect[0] - origin[0];
+      data[o + 1] = n.rect[1] - origin[1];
+      data[o + 2] = n.rect[2];
+      data[o + 3] = n.rect[3];
+      data[o + 4] = fill[0];
+      data[o + 5] = fill[1];
+      data[o + 6] = fill[2];
+      data[o + 7] = fill[3];
+      data[o + 8] = Pattern.solid;
+      data[o + 9] = n.kind === 'file' ? Outline.line : Outline.strong;
+      data[o + 10] = Ring.none;
+      data[o + 11] = 0;
+      count++;
+    }
+    if (kids) for (const k of kids) stack.push([k, childDepth]);
+  }
+  // Rings go on top, so a selected folder's children can't hide them.
+  const ring = (id: string | null, kind: number) => {
+    const n = graph.get(id);
+    if (!n || n.kind === 'workspace' || (n.kind === 'group' && hiddenGroup)) return;
+    const o = count * STRIDE;
+    data[o] = n.rect[0] - origin[0];
+    data[o + 1] = n.rect[1] - origin[1];
+    data[o + 2] = n.rect[2];
+    data[o + 3] = n.rect[3];
+    data.fill(0, o + 4, o + 8);
+    data[o + 8] = Pattern.solid;
+    data[o + 9] = Outline.none;
+    data[o + 10] = kind;
+    data[o + 11] = 0;
+    count++;
+  };
+  if (hovered !== selected) ring(hovered, Ring.hover);
+  ring(selected, Ring.selected);
+  return { data, count };
+}

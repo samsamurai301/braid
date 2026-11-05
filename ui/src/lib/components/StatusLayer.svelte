@@ -1,0 +1,125 @@
+<script lang="ts">
+  import { app } from '../app.svelte.ts';
+
+  const root = $derived.by(() => {
+    void app.rev;
+    return app.graph.get(app.graph.root) ?? null;
+  });
+  const offline = $derived(app.phase === 'ready' && app.status === 'closed');
+</script>
+
+{#if app.phase === 'signin'}
+  <div class="center">
+    <section class="card">
+      <h2>Open Braid from your terminal</h2>
+      <p>Run <code>braid open</code> in a workspace folder. It signs this tab in.</p>
+    </section>
+  </div>
+{:else if app.phase === 'expired'}
+  <div class="center">
+    <section class="card">
+      <h2>This link has expired</h2>
+      <p>Run <code>braid open</code> again. Each link works once, within a minute.</p>
+    </section>
+  </div>
+{:else if app.phase === 'unreachable'}
+  <div class="center">
+    <section class="card">
+      <h2>Braid can't reach the daemon</h2>
+      <p>Run <code>braid open</code> or restart the app.</p>
+      <button class="bd-btn bd-btn--primary" onclick={() => app.start()}>Try again</button>
+    </section>
+  </div>
+{:else if app.phase === 'empty'}
+  <div class="center">
+    <section class="card">
+      <h2>No workspace yet</h2>
+      <p>Run <code>braid init</code> in a folder of repos, then <code>braid open</code>.</p>
+    </section>
+  </div>
+{:else if app.phase === 'ready' && root && root.files === 0 && app.graph.version !== null}
+  <div class="center">
+    <section class="card">
+      <h2>No files to map yet</h2>
+      <p>The repos in <code>braid.toml</code> have no files. Add some, or run <code>braid init</code> again to find new repos.</p>
+    </section>
+  </div>
+{:else if app.phase === 'ready' && !root}
+  <p class="loading" aria-live="polite">Loading the map…</p>
+{/if}
+
+{#if offline}
+  <div class="banner" role="status">
+    <span class="bd-badge bd-badge--warn">Offline</span>
+    <span>Braid can't reach the daemon. Run <code>braid open</code> or restart the app. Retrying…</span>
+  </div>
+{:else if app.message && app.phase === 'ready'}
+  <div class="banner" role="status">
+    <span class="bd-badge bd-badge--crit">Error</span>
+    <span>{app.message}</span>
+  </div>
+{/if}
+
+<style>
+  .center {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    display: grid;
+    place-items: center;
+    padding: var(--space-6) var(--space-4);
+    background: var(--surface);
+  }
+  .card {
+    max-width: 44ch;
+    display: grid;
+    gap: var(--space-3);
+    justify-items: start;
+  }
+  h2 {
+    margin: 0;
+    font: var(--title);
+  }
+  p {
+    margin: 0;
+    font: var(--body);
+    color: var(--ink-muted);
+  }
+  code {
+    font: var(--code);
+    color: var(--ink);
+    background: var(--surface-sunken);
+    border-radius: var(--radius-sm);
+    padding: 0 var(--space-1);
+  }
+  .loading {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    height: fit-content;
+    text-align: center;
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  .banner {
+    position: absolute;
+    top: var(--space-2);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 6;
+    max-width: calc(100% - 2 * var(--space-4));
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-pop);
+    font: var(--body-sm);
+  }
+  .bd-btn:focus-visible {
+    outline: var(--stroke-strong) solid var(--accent);
+    outline-offset: 2px;
+  }
+</style>

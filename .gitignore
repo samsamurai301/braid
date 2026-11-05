@@ -47,3 +47,17 @@ htmlcov/
 
 # Rust
 /target/
+
+# Playwright
+test-results/
+playwright-report/
+
+# Desktop shell build inputs
+/desktop/src-tauri/target/
+/desktop/src-tauri/binaries/
+/desktop/src-tauri/gen/
+/desktop/dist/tokens.css
+
+# Design skill: local caches (the surface briefs are committed)
+.impeccable/hook.cache.json
+.impeccable/questions/

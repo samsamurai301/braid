@@ -1,0 +1,190 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { app } from './lib/app.svelte.ts';
+  import CommandPalette from './lib/components/CommandPalette.svelte';
+  import DetailsPanel from './lib/components/DetailsPanel.svelte';
+  import Legend from './lib/components/Legend.svelte';
+  import MapView from './lib/components/MapView.svelte';
+  import StatusLayer from './lib/components/StatusLayer.svelte';
+  import TopBar from './lib/components/TopBar.svelte';
+  import ZoomControls from './lib/components/ZoomControls.svelte';
+  import { neighbor, type Dir } from './lib/map/nav.ts';
+  import type { MapNode } from './lib/types.ts';
+
+  onMount(() => {
+    void app.start();
+  });
+
+  $effect(() => {
+    const root = document.documentElement;
+    if (app.theme === 'system') delete root.dataset.theme;
+    else root.dataset.theme = app.theme;
+  });
+
+  /** Top-level regions: the repos, or groups when there are several. */
+  function topLevel(): MapNode[] {
+    const g = app.graph;
+    if (!g.root) return [];
+    const tops = g.kids(g.root);
+    const only = tops[0];
+    return g.groupHidden() && only ? g.kids(only.id) : tops;
+  }
+
+  function readingOrder(list: MapNode[]): MapNode[] {
+    return [...list].sort((a, b) => a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0]);
+  }
+
+  function choose(id: string | undefined): void {
+    if (!id) return;
+    app.select(id);
+    app.controls?.reveal(id);
+  }
+
+  function move(dir: Dir): void {
+    const g = app.graph;
+    const cur = g.get(app.selected);
+    if (!cur) {
+      choose(readingOrder(topLevel())[0]?.id);
+      return;
+    }
+    const siblings = (cur.parent ? g.kids(cur.parent) : []).filter((n) => n.id !== cur.id);
+    const next = neighbor(cur.rect, siblings.map((n) => ({ id: n.id, rect: n.rect })), dir);
+    if (next) choose(next);
+  }
+
+  function enter(): void {
+    const g = app.graph;
+    const cur = g.get(app.selected);
+    if (!cur) {
+      move('right');
+      return;
+    }
+    if (cur.kind === 'file') {
+      app.panel = true;
+      return;
+    }
+    app.openContainers([cur.id]);
+    app.controls?.flyTo(cur.id);
+    const first = readingOrder(g.kids(cur.id))[0];
+    if (first) app.select(first.id);
+  }
+
+  function up(): void {
+    const g = app.graph;
+    const cur = g.get(app.selected);
+    if (!cur) {
+      app.controls?.fit();
+      return;
+    }
+    const parent = g.get(cur.parent);
+    if (!parent || parent.kind === 'workspace' || (parent.kind === 'group' && g.groupHidden())) {
+      app.select(null);
+      app.controls?.fit();
+      return;
+    }
+    app.select(parent.id);
+    app.controls?.flyTo(parent.id);
+  }
+
+  function typing(t: EventTarget | null): boolean {
+    return (
+      t instanceof HTMLElement &&
+      (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')
+    );
+  }
+
+  function onKey(e: KeyboardEvent): void {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (app.phase !== 'ready') return;
+      app.paletteMode = 'search';
+      app.palette = !app.palette;
+      return;
+    }
+    if (app.palette || typing(e.target) || app.phase !== 'ready') return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    const onMap = !target || target === document.body || !!target.closest?.('.map');
+    const arrows: Record<string, Dir> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+    const dir = arrows[e.key];
+    if (dir && onMap) {
+      e.preventDefault();
+      move(dir);
+      return;
+    }
+    switch (e.key) {
+      case '/':
+        e.preventDefault();
+        app.paletteMode = 'search';
+        app.palette = true;
+        break;
+      case 'i':
+      case 'I':
+        app.panel = !app.panel;
+        break;
+      case 'f':
+      case 'F':
+        app.controls?.fit();
+        break;
+      case '+':
+      case '=':
+        app.controls?.zoom(1.6);
+        break;
+      case '-':
+      case '_':
+        app.controls?.zoom(1 / 1.6);
+        break;
+      case '1':
+        app.lens = 'changes';
+        break;
+      case 'Escape':
+        if (app.panel) app.panel = false;
+        else if (onMap) up();
+        break;
+      case 'Enter':
+        if (onMap) {
+          e.preventDefault();
+          enter();
+        }
+        break;
+      case 'Backspace':
+        if (onMap) {
+          e.preventDefault();
+          up();
+        }
+        break;
+    }
+  }
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<h1 class="sr-only">Braid{app.workspace ? `: ${app.workspace.name}` : ''}</h1>
+<div class="shell">
+  <TopBar />
+  <main class="stage">
+    {#if app.phase === 'ready'}
+      <MapView />
+      <Legend />
+      <ZoomControls />
+      {#if app.panel}
+        <DetailsPanel />
+      {/if}
+    {/if}
+    <StatusLayer />
+  </main>
+</div>
+<CommandPalette />
+
+<style>
+  .shell {
+    height: 100%;
+    display: grid;
+    grid-template-rows: var(--topbar-height) minmax(0, 1fr);
+  }
+  .stage {
+    position: relative;
+    min-height: 0;
+    overflow: hidden;
+  }
+</style>

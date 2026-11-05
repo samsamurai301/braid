@@ -1,0 +1,299 @@
+<script lang="ts">
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import PanelRight from '@lucide/svelte/icons/panel-right';
+  import Search from '@lucide/svelte/icons/search';
+  import { app } from '../app.svelte.ts';
+  import { formatNumber, isMac } from '../format.ts';
+  import { LENSES } from '../map/lens.ts';
+  import type { MapNode } from '../types.ts';
+  import Mark from './Mark.svelte';
+
+  const shortcut = isMac() ? '⌘K' : 'Ctrl K';
+
+  const crumbs = $derived.by((): MapNode[] => {
+    void app.rev;
+    if (!app.selected) return [];
+    const hidden = app.graph.groupHidden();
+    return app.graph
+      .lineage(app.selected)
+      .filter((n) => n.kind !== 'workspace' && !(n.kind === 'group' && hidden));
+  });
+
+  /** Long paths keep the repo and the last two steps. */
+  const shown = $derived.by((): (MapNode | null)[] =>
+    crumbs.length > 4 ? [crumbs[0] ?? null, null, ...crumbs.slice(-2)] : crumbs,
+  );
+  const hiddenPath = $derived(crumbs.slice(1, -2).map((c) => c.name).join(' / '));
+
+  const root = $derived.by(() => {
+    void app.rev;
+    return app.graph.get(app.graph.root) ?? null;
+  });
+
+  function go(n: MapNode): void {
+    app.select(n.id);
+    app.controls?.flyTo(n.id);
+  }
+
+  function openPalette(mode: 'search' | 'workspaces'): void {
+    app.paletteMode = mode;
+    app.palette = true;
+  }
+</script>
+
+<header class="bar">
+  <div class="brand">
+    <Mark />
+    <span class="wordmark">Braid</span>
+  </div>
+
+  {#if app.workspaces.length > 1}
+    <button class="ws bd-btn bd-btn--ghost bd-btn--sm" onclick={() => openPalette('workspaces')}>
+      <span class="ws-name">{app.workspace?.name ?? 'Workspace'}</span>
+      <ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
+  {:else if app.workspace}
+    <span class="ws ws-name solo">{app.workspace.name}</span>
+  {/if}
+
+  <nav class="crumbs" aria-label="Location">
+    {#each shown as c, i (c?.id ?? 'more')}
+      <span class="sep" aria-hidden="true">/</span>
+      {#if c}
+        <button
+          class="crumb"
+          class:repo={c.kind === 'repo'}
+          aria-current={i === shown.length - 1 ? 'location' : undefined}
+          onclick={() => go(c)}>{c.name}</button
+        >
+      {:else}
+        <span class="more" title={hiddenPath}>…</span>
+      {/if}
+    {/each}
+  </nav>
+
+  <button
+    class="search bd-btn"
+    onclick={() => openPalette('search')}
+    aria-keyshortcuts="Meta+K Control+K /"
+    disabled={app.phase !== 'ready'}
+  >
+    <Search size={16} strokeWidth={1.5} aria-hidden="true" />
+    <span class="search-text">Fly to a file or folder</span>
+    <kbd class="bd-kbd">{shortcut}</kbd>
+  </button>
+
+  <div class="bd-lensbar" role="group" aria-label="Lens">
+    {#each LENSES as lens, i (lens.id)}
+      <button
+        class="bd-lens"
+        aria-pressed={app.lens === lens.id}
+        aria-disabled={lens.unavailable ? 'true' : undefined}
+        aria-describedby={lens.unavailable ? `why-${lens.id}` : undefined}
+        title={lens.unavailable ?? `${lens.label} (${i + 1})`}
+        onclick={() => {
+          if (!lens.unavailable) app.lens = lens.id;
+        }}>{lens.label}</button
+      >
+      {#if lens.unavailable}<span id="why-{lens.id}" class="sr-only">{lens.unavailable}</span>{/if}
+    {/each}
+  </div>
+
+  <div class="end">
+    {#if app.phase === 'ready' && app.status === 'closed'}
+      <span class="bd-badge bd-badge--warn">Offline</span>
+    {:else if root}
+      <span class="totals" title="Lines changed in the last 24 hours, across {formatNumber(root.files)} files">
+        <strong>{formatNumber(root.changes)}</strong> {root.changes === 1 ? 'line' : 'lines'} changed in 24 h
+      </span>
+    {/if}
+    <button
+      class="panel-toggle bd-btn bd-btn--ghost"
+      aria-pressed={app.panel}
+      aria-label="Details"
+      title="Details (I)"
+      onclick={() => (app.panel = !app.panel)}
+    >
+      <PanelRight size={20} strokeWidth={1.5} aria-hidden="true" />
+    </button>
+  </div>
+</header>
+
+<style>
+  .bar {
+    height: var(--topbar-height);
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: 0 var(--space-2) 0 var(--space-4);
+    background: var(--surface-raised);
+    border-bottom: 1px solid var(--line);
+    min-width: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex: none;
+  }
+  .wordmark {
+    font: 800 var(--heading-size) / var(--heading-line) var(--font-display);
+    letter-spacing: -0.01em;
+  }
+  .ws {
+    flex: none;
+    max-width: 220px;
+    margin-left: var(--space-1);
+    padding-left: var(--space-3);
+    box-shadow: inset 1px 0 0 var(--line);
+    border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  }
+  .ws-name {
+    font: var(--title-weight) var(--body-sm-size) / var(--body-sm-line) var(--font-display);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .solo {
+    display: block;
+    height: 24px;
+    line-height: 24px;
+  }
+  .crumbs {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .sep,
+  .more {
+    color: var(--ink-faint);
+    font: var(--body-sm);
+  }
+  .crumb {
+    font: var(--body-sm);
+    color: var(--ink-muted);
+    background: none;
+    border: 0;
+    padding: 2px var(--space-1);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .crumb:hover {
+    background: var(--surface-sunken);
+    color: var(--ink);
+  }
+  .crumb[aria-current] {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .crumb.repo {
+    font: var(--title-weight) var(--body-sm-size) / var(--body-sm-line) var(--font-display);
+  }
+  .search {
+    flex: 0 1 300px;
+    min-width: 40px;
+    justify-content: flex-start;
+    background: var(--surface-sunken);
+    border-color: var(--line);
+    color: var(--ink-muted);
+    font-weight: 400;
+  }
+  .search:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-sunken);
+  }
+  .search:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  .search-text {
+    flex: 1;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bd-lensbar {
+    flex: none;
+  }
+  .bd-lens[aria-disabled='true'] {
+    cursor: not-allowed;
+    color: var(--ink-muted);
+  }
+  .bd-lens:not([aria-disabled='true']):not([aria-pressed='true']):hover {
+    color: var(--ink);
+  }
+  .end {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .totals {
+    font: var(--body-sm);
+    color: var(--ink-muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .totals strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .panel-toggle {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+    color: var(--ink-muted);
+  }
+  .panel-toggle[aria-pressed='true'] {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+  .panel-toggle:focus-visible,
+  .crumb:focus-visible,
+  .ws:focus-visible {
+    outline: var(--stroke-strong) solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (max-width: 1080px) {
+    .totals {
+      display: none;
+    }
+  }
+  @media (max-width: 860px) {
+    .search-text,
+    .search kbd {
+      display: none;
+    }
+    .search {
+      flex: none;
+      width: 36px;
+      justify-content: center;
+      padding: 0;
+    }
+  }
+  @media (max-width: 640px) {
+    .crumbs,
+    .wordmark {
+      display: none;
+    }
+    .bar {
+      gap: var(--space-2);
+      padding-left: var(--space-3);
+    }
+    .ws {
+      margin-left: 0;
+      box-shadow: none;
+    }
+  }
+</style>

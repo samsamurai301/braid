@@ -1,0 +1,167 @@
+// App state: sign-in, the live stream, selection, lens, panels and theme.
+
+import { api, currentToken, signIn } from './api.ts';
+import { Graph } from './graph.ts';
+import type { LensId } from './map/lens.ts';
+import { Stream, type StreamStatus } from './stream.ts';
+import type { ServerMsg, WorkspaceInfo } from './types.ts';
+
+export type Theme = 'system' | 'light' | 'dark';
+export type Phase = 'starting' | 'signin' | 'expired' | 'unreachable' | 'empty' | 'ready';
+
+export interface MapControls {
+  flyTo(id: string): void;
+  /** Flies to a node only if it isn't in view. */
+  reveal(id: string): void;
+  fit(): void;
+  zoom(factor: number): void;
+}
+
+const THEME_KEY = 'braid.theme';
+
+function loadTheme(): Theme {
+  try {
+    const t = localStorage.getItem(THEME_KEY);
+    return t === 'light' || t === 'dark' ? t : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+class App {
+  graph = new Graph();
+  /** Bumps whenever the graph changes; read it to follow the map. */
+  rev = $state(0);
+  phase = $state<Phase>('starting');
+  message = $state<string | null>(null);
+  status = $state<StreamStatus>('connecting');
+  workspaces = $state<WorkspaceInfo[]>([]);
+  ws = $state<string | null>(null);
+  selected = $state<string | null>(null);
+  hovered = $state<string | null>(null);
+  lens = $state<LensId>('changes');
+  panel = $state(false);
+  palette = $state(false);
+  theme = $state<Theme>(loadTheme());
+  /** The palette opens on workspaces instead of search. */
+  paletteMode = $state<'search' | 'workspaces'>('search');
+
+  controls: MapControls | null = null;
+  private stream: Stream | null = null;
+  private pendingFly: string | null = null;
+
+  async start(): Promise<void> {
+    let token: string | null;
+    let linkWs: string | null;
+    try {
+      const s = await signIn();
+      token = s.token;
+      linkWs = s.ws;
+      if (!token) {
+        this.phase = s.error ? 'expired' : 'signin';
+        this.message = s.error;
+        return;
+      }
+    } catch {
+      this.phase = 'unreachable';
+      return;
+    }
+    try {
+      this.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      this.phase = status === 401 ? 'signin' : 'unreachable';
+      return;
+    }
+    const first = this.workspaces.find((w) => w.id === linkWs) ?? this.workspaces[0];
+    if (!first) {
+      this.phase = 'empty';
+      return;
+    }
+    this.open(first.id);
+  }
+
+  get workspace(): WorkspaceInfo | undefined {
+    return this.workspaces.find((w) => w.id === this.ws);
+  }
+
+  open(id: string): void {
+    const token = currentToken();
+    if (!token) return;
+    this.stream?.stop();
+    this.graph = new Graph();
+    this.selected = null;
+    this.hovered = null;
+    this.panel = false;
+    this.ws = id;
+    this.phase = 'ready';
+    this.rev++;
+    history.replaceState(null, '', `${location.pathname}${location.search}#ws=${id}`);
+    const stream = new Stream(token, id, {
+      message: (m) => this.onMessage(m),
+      status: (s) => (this.status = s),
+      subscription: () => ({ open: [...this.graph.opened], since: this.graph.version }),
+    });
+    this.stream = stream;
+    stream.start();
+  }
+
+  private onMessage(msg: ServerMsg): void {
+    if (msg.t === 'error') {
+      this.message = msg.message;
+      return;
+    }
+    if (this.graph.apply(msg) === 'gap') {
+      this.stream?.resync();
+      return;
+    }
+    if (this.selected && !this.graph.nodes.has(this.selected)) this.selected = null;
+    if (this.hovered && !this.graph.nodes.has(this.hovered)) this.hovered = null;
+    this.rev++;
+    const target = this.pendingFly;
+    if (target && this.graph.nodes.has(target)) {
+      this.pendingFly = null;
+      this.select(target);
+      this.controls?.flyTo(target);
+    }
+  }
+
+  /** Asks for the children of containers not loaded yet. */
+  openContainers(ids: string[]): void {
+    const fresh = ids.filter((id) => !this.graph.opened.has(id));
+    if (!fresh.length) return;
+    for (const id of fresh) this.graph.opened.add(id);
+    this.stream?.send({ t: 'open', ids: fresh });
+  }
+
+  select(id: string | null): void {
+    this.selected = id;
+  }
+
+  /** Flies to a node, loading its ancestors first when needed. */
+  flyTo(id: string, lineage: string[] = []): void {
+    if (this.graph.nodes.has(id)) {
+      this.select(id);
+      this.controls?.flyTo(id);
+      return;
+    }
+    this.pendingFly = id;
+    this.openContainers(lineage.filter((l) => l !== id));
+  }
+
+  setTheme(t: Theme): void {
+    this.theme = t;
+    try {
+      if (t === 'system') localStorage.removeItem(THEME_KEY);
+      else localStorage.setItem(THEME_KEY, t);
+    } catch {
+      // Not persisted; still applied.
+    }
+  }
+
+  async tidy(): Promise<void> {
+    if (this.ws) await api(`/v1/tidy/${this.ws}`, { method: 'POST' });
+  }
+}
+
+export const app = new App();
