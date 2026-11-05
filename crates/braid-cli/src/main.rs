@@ -3,6 +3,8 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 
+mod client;
+mod daemon;
 mod init;
 
 #[derive(Parser)]
@@ -20,6 +22,16 @@ struct Cli {
 enum Command {
     /// Find the git repos in a folder and write braid.toml
     Init(InitArgs),
+    /// Open the map in your browser, starting braidd if needed
+    Open {
+        /// Print the link instead of opening a browser
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Repos, branches and changes in your workspaces
+    Status,
+    /// Stop braidd
+    Stop,
     /// Workspace commands kept from v0.1
     #[command(hide = true)]
     Ws {
@@ -50,6 +62,9 @@ fn main() -> ExitCode {
         | Command::Ws {
             command: WsCommand::Init(args),
         } => init::run(args.dir, args.depth),
+        Command::Open { no_browser } => daemon::open(no_browser),
+        Command::Status => daemon::status(),
+        Command::Stop => daemon::stop(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

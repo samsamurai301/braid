@@ -1,0 +1,289 @@
+//! Braid's live stream protocol (ADR-007).
+//!
+//! A client opens `/v1/stream` with the WebSocket subprotocols
+//! [`SUBPROTOCOL`] and `braid.token.<token>`, then sends
+//! [`ClientMsg::Subscribe`]. The daemon answers with a [`ServerMsg::Snapshot`]
+//! (or, when resyncing from a recent version, a [`ServerMsg::Diff`]) and
+//! then streams diffs. The top tiers (workspace, groups, repos) are always
+//! sent; anything deeper only for containers the client has opened.
+//!
+//! Server frames are MessagePack maps; client frames are JSON text or
+//! MessagePack.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+pub const PROTOCOL: u32 = 1;
+pub const SUBPROTOCOL: &str = "braid.v1";
+pub const TOKEN_PROTOCOL_PREFIX: &str = "braid.token.";
+
+/// One map node as clients see it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireNode {
+    pub id: String,
+    /// `workspace`, `group`, `repo`, `package`, `folder` or `file`.
+    pub kind: String,
+    pub parent: Option<String>,
+    pub name: String,
+    pub path: String,
+    pub lines: u64,
+    pub files: u64,
+    /// Lines changed in the last 24 hours, summed for containers.
+    pub changes: u64,
+    pub binary: bool,
+    /// Number of children, so a client knows what it hasn't loaded.
+    pub kids: u32,
+    /// x, y, width, height in world units.
+    pub rect: [f32; 4],
+}
+
+impl WireNode {
+    /// Workspace, groups and repos are sent to every subscriber.
+    pub fn is_top_tier(&self) -> bool {
+        matches!(self.kind.as_str(), "workspace" | "group" | "repo")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireDelta {
+    pub upserts: Vec<WireNode>,
+    pub removes: Vec<String>,
+}
+
+impl WireDelta {
+    pub fn is_empty(&self) -> bool {
+        self.upserts.is_empty() && self.removes.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ServerMsg {
+    /// Everything the client asked for, at `version`.
+    Snapshot {
+        ws: String,
+        version: u64,
+        root: String,
+        /// World width and height that the root fills.
+        world: [f32; 2],
+        nodes: Vec<WireNode>,
+    },
+    /// Changes from version `from` to `to`.
+    Diff {
+        ws: String,
+        from: u64,
+        to: u64,
+        upserts: Vec<WireNode>,
+        removes: Vec<String>,
+    },
+    /// The children of containers the client just opened.
+    Nodes {
+        ws: String,
+        version: u64,
+        nodes: Vec<WireNode>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ClientMsg {
+    /// Start (or resume) a stream. `open` lists containers whose children
+    /// the client wants; `since` is the last version it has, if any.
+    Subscribe {
+        ws: String,
+        #[serde(default)]
+        open: Vec<String>,
+        #[serde(default)]
+        since: Option<u64>,
+    },
+    Open {
+        ids: Vec<String>,
+    },
+    Close {
+        ids: Vec<String>,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("can't encode a message: {0}")]
+    Encode(#[from] rmp_serde::encode::Error),
+    #[error("can't read a message: {0}")]
+    Decode(String),
+}
+
+pub fn encode(msg: &ServerMsg) -> Result<Vec<u8>, Error> {
+    Ok(rmp_serde::to_vec_named(msg)?)
+}
+
+pub fn decode_server(bytes: &[u8]) -> Result<ServerMsg, Error> {
+    rmp_serde::from_slice(bytes).map_err(|e| Error::Decode(e.to_string()))
+}
+
+pub fn decode_client_text(text: &str) -> Result<ClientMsg, Error> {
+    serde_json::from_str(text).map_err(|e| Error::Decode(e.to_string()))
+}
+
+pub fn decode_client_binary(bytes: &[u8]) -> Result<ClientMsg, Error> {
+    rmp_serde::from_slice(bytes).map_err(|e| Error::Decode(e.to_string()))
+}
+
+/// The last few hundred deltas, so a client that reconnects soon gets only
+/// what it missed.
+#[derive(Debug)]
+pub struct DiffLog {
+    version: u64,
+    entries: VecDeque<(u64, Arc<WireDelta>)>,
+    cap: usize,
+}
+
+impl DiffLog {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            version: 0,
+            entries: VecDeque::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Records a delta and returns its version.
+    pub fn push(&mut self, delta: WireDelta) -> (u64, Arc<WireDelta>) {
+        self.version += 1;
+        let delta = Arc::new(delta);
+        self.entries.push_back((self.version, delta.clone()));
+        while self.entries.len() > self.cap {
+            self.entries.pop_front();
+        }
+        (self.version, delta)
+    }
+
+    /// Everything after version `since`, merged into one delta, or None if
+    /// the log no longer reaches back that far.
+    pub fn since(&self, since: u64) -> Option<WireDelta> {
+        if since > self.version {
+            return None;
+        }
+        if since == self.version {
+            return Some(WireDelta::default());
+        }
+        let oldest = self.entries.front().map(|(v, _)| *v)?;
+        if since + 1 < oldest {
+            return None;
+        }
+        let mut upserts: HashMap<String, WireNode> = HashMap::new();
+        let mut removes: BTreeSet<String> = BTreeSet::new();
+        for (_, d) in self.entries.iter().filter(|(v, _)| *v > since) {
+            for n in &d.upserts {
+                removes.remove(&n.id);
+                upserts.insert(n.id.clone(), n.clone());
+            }
+            for id in &d.removes {
+                upserts.remove(id);
+                removes.insert(id.clone());
+            }
+        }
+        let mut upserts: Vec<WireNode> = upserts.into_values().collect();
+        upserts.sort_by(|a, b| depth_rank(a).cmp(&depth_rank(b)).then(a.id.cmp(&b.id)));
+        Some(WireDelta {
+            upserts,
+            removes: removes.into_iter().collect(),
+        })
+    }
+}
+
+/// Parents before children when applying upserts.
+fn depth_rank(n: &WireNode) -> (u8, usize) {
+    let kind = match n.kind.as_str() {
+        "workspace" => 0,
+        "group" => 1,
+        "repo" => 2,
+        _ => 3,
+    };
+    (kind, n.path.matches('/').count())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, kind: &str) -> WireNode {
+        WireNode {
+            id: id.into(),
+            kind: kind.into(),
+            parent: None,
+            name: id.into(),
+            path: id.into(),
+            lines: 1,
+            files: 1,
+            changes: 0,
+            binary: false,
+            kids: 0,
+            rect: [0.0, 0.0, 1.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn server_messages_round_trip_through_messagepack() {
+        let msg = ServerMsg::Snapshot {
+            ws: "W".into(),
+            version: 7,
+            root: "R".into(),
+            world: [1600.0, 1000.0],
+            nodes: vec![node("a", "file")],
+        };
+        let bytes = encode(&msg).unwrap();
+        assert_eq!(decode_server(&bytes).unwrap(), msg);
+    }
+
+    #[test]
+    fn client_messages_parse_from_json() {
+        let msg = decode_client_text(r#"{"t":"subscribe","ws":"W","open":["a"]}"#).unwrap();
+        assert_eq!(
+            msg,
+            ClientMsg::Subscribe {
+                ws: "W".into(),
+                open: vec!["a".into()],
+                since: None
+            }
+        );
+        assert!(decode_client_text(r#"{"t":"nope"}"#).is_err());
+    }
+
+    #[test]
+    fn the_log_merges_what_a_client_missed() {
+        let mut log = DiffLog::new(3);
+        log.push(WireDelta {
+            upserts: vec![node("a", "file")],
+            removes: vec![],
+        });
+        log.push(WireDelta {
+            upserts: vec![node("b", "file")],
+            removes: vec!["a".into()],
+        });
+        let mut a2 = node("a", "file");
+        a2.lines = 9;
+        log.push(WireDelta {
+            upserts: vec![a2.clone()],
+            removes: vec!["b".into()],
+        });
+        let merged = log.since(1).unwrap();
+        assert_eq!(merged.upserts, vec![a2]);
+        assert_eq!(merged.removes, vec!["b".to_string()]);
+        assert!(log.since(3).unwrap().is_empty());
+        assert!(log.since(9).is_none());
+
+        log.push(WireDelta::default());
+        // Version 1 has dropped out of a log of three.
+        assert!(log.since(0).is_none());
+        assert!(log.since(1).is_some());
+    }
+}
