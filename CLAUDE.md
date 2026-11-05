@@ -13,10 +13,19 @@ The full plan lives in `docs/plan/` (read the file for the area you touch before
 
 ## Current state
 
-- v0.1 (built 30 Oct 2026) is the base: about 7,500 lines of Rust, 52 tests. If the Rust workspace is not in this folder yet, import it from `braid.bundle` (keep its history) before anything else.
-- v0.1 crates: `braid-git`, `braid-prov`, `braid-ws`, `braid-cli`, `braidd`, plus the Oxc-based JS/TS diff. Binaries: `braid` (CLI) and `braidd` (daemon on 127.0.0.1:7471).
-- Works from the CLI: workspaces (`braid ws init`, `braid status`; M1 replaces `braid ws init` with `braid init` and keeps the old name as an alias), worktrees and collision checks (`braid wt`), capture from Claude Code, Codex and Cursor hooks, provenance sealed as Git AI Standard v3 notes that survive rebase, amend, squash and cherry-pick (`braid carry` after forge squash-merges), `braid blame`, `braid diff` with export surface and cross-repo blast radius, an MCP server with 8 tools, a Claude Code plugin.
-- Current milestone: **M0 Foundations** (2–13 Nov 2026), then **M1 Map**. Tasks are in `docs/plan/05-execution.md`, section "The next two weeks".
+- v0.1 (the 30 Oct 2026 spike) was lost before it reached GitHub. Braid was rebuilt from `docs/plan/` on 5 Nov 2026, covering M0 Foundations and M1 Map.
+- Crates:
+  - `braid-ws`: `braid.toml`, repo discovery, the `~/.braid` registry;
+  - `braid-git`: git reads through the CLI;
+  - `braid-graph`: stable IDs, SQLite, the indexer, the Changes lens;
+  - `braid-map`: the layout, wasm-buildable, with a stability and shape test on a recorded corpus;
+  - `braid-stream`: the protocol;
+  - `braidd`: the daemon on 127.0.0.1:7471;
+  - `braid-cli`: `braid init`, `status`, `open` and `stop`, with `braid ws init` as an alias.
+- Also: `ui/` is the Svelte 5 map app with Braid's own WebGL2 renderer (ADR-006); `desktop/` is the Tauri 2 shell (its own Cargo workspace).
+- CI checks fmt, clippy and tests on macOS and Linux, cargo-deny, an npm licence gate, the wasm build, DCO sign-off, the 500 KB budget, Playwright screenshots in both themes and the desktop build.
+- Not rebuilt yet from v0.1: capture from Claude Code, Codex and Cursor hooks; provenance in git notes; `braid blame`, `braid carry` and `braid diff` (Oxc); worktrees and collision checks; the MCP server; the Claude Code plugin. They come with the next milestone: M2 Fleet, plus provenance.
+- Tasks and dates are in `docs/plan/05-execution.md`. Decisions that changed the plan: ADR-006 (own renderer instead of deck.gl) and ADR-011 (git CLI, in-memory search, HTTP for the CLI).
 
 ## Architecture in brief
 
@@ -24,8 +33,8 @@ The full plan lives in `docs/plan/` (read the file for the area you touch before
 - Everything is a node or edge in the **Braid Graph** (code, work, people and tools). Nodes have random stable IDs (ULID) that survive renames and moves; never derive an ID from a path.
 - Storage: derived data in SQLite under `~/.braid` (rebuildable); sealed provenance in `refs/notes/ai` (Git AI compatible); Braid's own links in `refs/notes/braid`; intents and tasks as Markdown files in `.braid/intents/` in the repo; shared map anchors in `.braid/map.json`.
 - Updates flow: source event → append-only event log → incremental graph update (salsa) → derived views → versioned diffs over one WebSocket stream.
-- The map is a containment map (nested regions), anchored at the top tiers, ordered strip treemap inside packages. Links are drawn on demand. Rendering: deck.gl on WebGL2; WebGPU only as a later upgrade.
-- New crates planned: `braid-graph`, `braid-map` (also built for WebAssembly), `braid-story`, `braid-intent`, `braid-stream`; plus `ui/` (Svelte 5 + TypeScript + Vite) and `desktop/` (Tauri 2).
+- The map is a containment map (nested regions), anchored at the top tiers, ordered strip treemap inside repos. Links are drawn on demand. Rendering: Braid's own WebGL2 renderer (ADR-006); WebGPU only as a later upgrade.
+- Crates still to come: `braid-story` (change stories), `braid-intent` (v1), and provenance capture rebuilt from v0.1.
 
 ## Rules
 

@@ -46,20 +46,20 @@ Fourteen tasks, in this order. The first three take an evening; the spike and th
 
 **Foundations (M0)**
 
-- [ ] Import v0.1 into `~/Documents/experiments/Braid` from `braid.bundle`, keeping its history, and push to `samsamurai301/braid` (public, not announced)
-- [ ] Check that the `CLAUDE.md` and the `docs/` folder written today are in the repo, and commit them
-- [ ] Turn on CI: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `cargo-deny` for Rust licences, plus a JavaScript licence checker for npm packages
-- [ ] Add the licence files, a DCO check, `CONTRIBUTING.md` and `SECURITY.md`
-- [ ] Write ADR-001 to ADR-010 from Phase 3 into `docs/adr/`
-- [ ] Install Braid's own Claude Code plugin in the Braid repo, so Braid records its own development from day one
+- [x] Import v0.1 into `~/Documents/experiments/Braid` from `braid.bundle`, keeping its history, and push to `samsamurai301/braid` (public, not announced). v0.1 was lost, so Braid was rebuilt from this plan on 5 Nov instead (branch `rebuild/m0-m1`).
+- [x] Check that the `CLAUDE.md` and the `docs/` folder written today are in the repo, and commit them
+- [ ] Turn on CI: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `cargo-deny` for Rust licences, plus a JavaScript licence checker for npm packages. The workflow is written; it's on once its first run is green on GitHub.
+- [x] Add the licence files, a DCO check, `CONTRIBUTING.md` and `SECURITY.md`
+- [x] Write ADR-001 to ADR-010 from Phase 3 into `docs/adr/` (plus ADR-011 for the rebuild)
+- [ ] Install Braid's own Claude Code plugin in the Braid repo, so Braid records its own development from day one. The plugin was part of v0.1; it returns with agent capture.
 
 **Layout spike**
 
-- [ ] Pick three real codebases: Braid itself, one work codebase, one large open-source TypeScript repo of about 10,000 files
-- [ ] Build a commit-replay harness that measures how far untouched files move
-- [ ] Implement the ordered strip treemap with anchors, then circle packing and a Voronoi treemap for comparison
-- [ ] Render each in a throwaway page to judge readability, not only the number
-- [ ] Write ADR-003's result: which layout, and the measured stability
+- [x] Pick three real codebases: Braid itself, one work codebase, one large open-source TypeScript repo of about 10,000 files. The committed corpus uses three public repos (hono, vite, excalidraw), because the Braid repo is public; private repos were tested locally only.
+- [x] Build a commit-replay harness that measures how far untouched files move
+- [x] Implement the ordered strip treemap with anchors, then circle packing and a Voronoi treemap for comparison. The strip treemap passed by a wide margin, so the alternatives weren't built (ADR-003).
+- [x] Render each in a throwaway page to judge readability, not only the number. Rendering a real monorepo found slivers, so the test now measures shape too.
+- [x] Write ADR-003's result: which layout, and the measured stability
 
 **Validation**
 
