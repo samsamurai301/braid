@@ -1,0 +1,60 @@
+//! Braid workspaces: the `braid.toml` manifest, repo discovery and the
+//! local registry of workspaces in `~/.braid`.
+
+mod discover;
+mod home;
+mod init;
+mod manifest;
+mod registry;
+
+use std::path::PathBuf;
+
+pub use discover::{FoundRepo, discover_repos};
+pub use home::braid_home;
+pub use init::{InitReport, init_workspace};
+pub use manifest::{Group, MANIFEST_FILE, Manifest, RepoEntry, WorkspaceMeta, find_manifest};
+pub use registry::{Registry, RegistryEntry};
+
+/// How deep `braid init` looks for repos by default.
+pub const DEFAULT_DEPTH: usize = 4;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("{path} is not valid: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+    #[error("{path} is not valid: {reason}")]
+    Invalid { path: PathBuf, reason: String },
+    #[error("can't write TOML: {0}")]
+    Serialize(#[from] toml::ser::Error),
+    #[error("HOME is not set. Set BRAID_HOME to choose where Braid keeps its data.")]
+    NoHome,
+    #[error("No git repos in {0}.")]
+    NoRepos(PathBuf),
+    #[error("No braid.toml in {0} or any folder above it. Run `braid init` first.")]
+    NoManifest(PathBuf),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn io_err(path: impl Into<PathBuf>) -> impl FnOnce(std::io::Error) -> Error {
+    let path = path.into();
+    move |source| Error::Io { path, source }
+}
+
+/// Writes `contents` to `path` through a temporary file, so readers never
+/// see half a file.
+pub(crate) fn write_atomic(path: &std::path::Path, contents: &str) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, contents).map_err(io_err(&tmp))?;
+    std::fs::rename(&tmp, path).map_err(io_err(path))
+}
