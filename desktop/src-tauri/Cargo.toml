@@ -1,0 +1,30 @@
+[package]
+name = "braid-desktop"
+description = "The Braid desktop app: a thin Tauri shell around braidd and the web UI"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+repository = "https://github.com/samsamurai301/braid"
+publish = false
+
+# Its own workspace: Tauri's dependency tree stays out of the core build.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+braid-ws = { path = "../../crates/braid-ws", version = "0.2.0" }
+tauri = { version = "2", features = [] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

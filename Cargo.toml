@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The Tauri shell is its own workspace, built by its own CI job.
+exclude = ["desktop"]
 
 [workspace.package]
 version = "0.2.0"
@@ -10,11 +12,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/samsamurai301/braid"
 
 [workspace.dependencies]
-braid-ws = { path = "crates/braid-ws" }
-braid-git = { path = "crates/braid-git" }
-braid-graph = { path = "crates/braid-graph" }
-braid-map = { path = "crates/braid-map" }
-braid-stream = { path = "crates/braid-stream" }
+braid-ws = { path = "crates/braid-ws", version = "0.2.0" }
+braid-git = { path = "crates/braid-git", version = "0.2.0" }
+braid-graph = { path = "crates/braid-graph", version = "0.2.0" }
+braid-map = { path = "crates/braid-map", version = "0.2.0" }
+braid-stream = { path = "crates/braid-stream", version = "0.2.0" }
 
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }

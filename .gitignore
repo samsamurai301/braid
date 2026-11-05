@@ -61,3 +61,7 @@ playwright-report/
 # Design skill: local caches (the surface briefs are committed)
 .impeccable/hook.cache.json
 .impeccable/questions/
+
+# The desktop loading page is source; only its copied tokens are generated.
+!/desktop/dist/
+/desktop/dist/tokens.css

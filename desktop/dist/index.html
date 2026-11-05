@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Braid</title>
+    <!-- Copied from ui/src/styles/tokens.css by the build. -->
+    <link rel="stylesheet" href="tokens.css" />
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: grid;
+        place-items: center;
+        background: var(--surface);
+        color: var(--ink-muted);
+        font: var(--body);
+      }
+      p {
+        max-width: 44ch;
+        margin: 0;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="status" role="status">Starting Braid…</p>
+  </body>
+</html>
