@@ -10,6 +10,8 @@ use std::path::Path;
 use braid_map::{Options, Rect, State, Tree, TreeNode, file_weight, layout};
 
 const TARGET: f64 = 0.05;
+/// Regions longer than 8:1 are hard to read and to hit; keep them rare.
+const MAX_SLIVERS: f64 = 0.01;
 
 /// Builds the containment tree for a file set: folders first, then files,
 /// each by name, like the daemon orders children.
@@ -36,6 +38,7 @@ fn tree(files: &BTreeMap<String, u64>) -> (Tree<String>, HashMap<String, usize>)
         }
     }
     let mut nodes = vec![TreeNode {
+        inset: true,
         key: "d:".to_string(),
         children: vec![],
         weight: 0.0,
@@ -56,6 +59,7 @@ fn tree(files: &BTreeMap<String, u64>) -> (Tree<String>, HashMap<String, usize>)
         for (is_dir, path) in list {
             let i = nodes.len();
             nodes.push(TreeNode {
+                inset: true,
                 key: format!("{}:{path}", if is_dir { "d" } else { "f" }),
                 children: vec![],
                 weight: if is_dir {
@@ -82,6 +86,25 @@ struct Result {
     mean: f64,
     worst_commit: f64,
     commits: usize,
+    /// Share of regions (files and folders) longer than 8:1 at the end.
+    slivers: f64,
+    median_aspect: f64,
+}
+
+/// Region shapes: share of slivers (over 8:1) and the median aspect.
+fn shapes(rects: &[Rect]) -> (f64, f64) {
+    let mut aspects: Vec<f64> = rects
+        .iter()
+        .skip(1)
+        .filter(|r| r.w > 0.0 && r.h > 0.0)
+        .map(|r| (r.w / r.h).max(r.h / r.w))
+        .collect();
+    if aspects.is_empty() {
+        return (0.0, 1.0);
+    }
+    aspects.sort_by(f64::total_cmp);
+    let slivers = aspects.iter().filter(|a| **a > 8.0).count() as f64 / aspects.len() as f64;
+    (slivers, aspects[aspects.len() / 2])
 }
 
 fn replay(path: &Path) -> Result {
@@ -100,6 +123,7 @@ fn replay(path: &Path) -> Result {
     let mut prev: HashMap<String, Rect> = idx.iter().map(|(p, i)| (p.clone(), rects[*i])).collect();
 
     let (mut sum, mut count, mut worst) = (0.0f64, 0usize, 0.0f64);
+    let mut last = rects;
     let commits = corpus["commits"].as_array().unwrap();
     for commit in commits {
         let mut touched = HashSet::new();
@@ -143,11 +167,15 @@ fn replay(path: &Path) -> Result {
         if ccount > 0 {
             worst = worst.max(csum / ccount as f64);
         }
+        last = rects;
         sum += csum;
         count += ccount;
         prev = next;
     }
+    let (slivers, median_aspect) = shapes(&last);
     Result {
+        slivers,
+        median_aspect,
         name: path.file_stem().unwrap().to_string_lossy().into_owned(),
         mean: if count > 0 { sum / count as f64 } else { 0.0 },
         worst_commit: worst,
@@ -156,7 +184,7 @@ fn replay(path: &Path) -> Result {
 }
 
 #[test]
-fn untouched_files_move_under_five_percent_on_average() {
+fn untouched_files_stay_put_and_regions_stay_readable() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
     let mut corpora: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -173,15 +201,24 @@ fn untouched_files_move_under_five_percent_on_average() {
     for path in corpora {
         let r = replay(&path);
         println!(
-            "{:<12} {:>3} commits  mean {:>6.3}%  worst commit {:>6.3}%",
+            "{:<12} {:>3} commits  mean {:>6.3}%  worst commit {:>6.3}%  slivers {:>5.1}%  median aspect {:.2}",
             r.name,
             r.commits,
             r.mean * 100.0,
-            r.worst_commit * 100.0
+            r.worst_commit * 100.0,
+            r.slivers * 100.0,
+            r.median_aspect
         );
         if r.mean >= TARGET {
-            failures.push(r.name);
+            failures.push(format!(
+                "{}: moves {:.2}% on average",
+                r.name,
+                r.mean * 100.0
+            ));
+        }
+        if r.slivers >= MAX_SLIVERS {
+            failures.push(format!("{}: {:.1}% slivers", r.name, r.slivers * 100.0));
         }
     }
-    assert!(failures.is_empty(), "over 5% on average: {failures:?}");
+    assert!(failures.is_empty(), "{failures:?}");
 }

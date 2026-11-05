@@ -226,6 +226,7 @@ mod tests {
             weight: 0.0,
             anchor: Some(String::new()),
             header: false,
+            inset: false,
         }];
         for (name, w) in repos {
             nodes.push(TreeNode {
@@ -234,6 +235,7 @@ mod tests {
                 weight: *w,
                 anchor: Some(format!("r/{name}")),
                 header: true,
+                inset: true,
             });
         }
         Tree { nodes }
@@ -300,8 +302,7 @@ mod tests {
             &opts,
         );
         let after = layout(&tree(&[("api", 50.0)]), &[], &mut state, &opts);
-        let inner = after[0].inner(false);
-        assert!((after[1].area() - inner.area()).abs() < 1e-6);
+        assert!((after[1].area() - after[0].area()).abs() < 1e-6);
     }
 
     #[test]

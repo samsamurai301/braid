@@ -112,6 +112,9 @@ pub struct TreeNode<K> {
     pub anchor: Option<String>,
     /// Reserve room for a label at the top of this region.
     pub header: bool,
+    /// Keep a gutter around the children. Off for levels that aren't drawn
+    /// (the workspace, a lone group), so they waste no space.
+    pub inset: bool,
 }
 
 /// What carries over between layouts: anchors (shared through git) and the
@@ -183,7 +186,11 @@ pub fn layout<K: Clone + Eq + Hash>(
         if node.children.is_empty() {
             continue;
         }
-        let inner = rects[i].inner(node.header);
+        let inner = if node.inset {
+            rects[i].inner(node.header)
+        } else {
+            rects[i]
+        };
         let anchored = node
             .children
             .iter()
@@ -294,6 +301,7 @@ mod tests {
             weight,
             anchor: None,
             header: false,
+            inset: true,
         }
     }
 
@@ -304,6 +312,7 @@ mod tests {
             weight: 0.0,
             anchor: None,
             header: true,
+            inset: true,
         }
     }
 

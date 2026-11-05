@@ -42,6 +42,12 @@ pub fn compute(graph: &Graph, state: &mut State<NodeId>) -> HashMap<NodeId, Rect
             NodeKind::Group => several_groups,
             _ => true,
         };
+        // The workspace and a lone group aren't drawn: no gutter for them.
+        let inset = match n.kind {
+            NodeKind::Workspace => false,
+            NodeKind::Group => several_groups,
+            _ => true,
+        };
         Some(TreeNode {
             key: id,
             children: Vec::new(),
@@ -52,6 +58,7 @@ pub fn compute(graph: &Graph, state: &mut State<NodeId>) -> HashMap<NodeId, Rect
             },
             anchor,
             header,
+            inset,
         })
     };
 
