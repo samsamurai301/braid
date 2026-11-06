@@ -7,14 +7,30 @@ use std::path::{Path, PathBuf};
 
 use braid_agents::{Agent, EditBase, EventKind, HookEvent, Session, State, WaitReason, parse};
 
-fn dir(agent: Agent) -> PathBuf {
-    let sub = match agent {
-        Agent::ClaudeCode => "claude-code/2.1.267",
-        Agent::Codex => "codex/docs-2026-11-06",
-    };
+/// Recorded fixtures, or docs-based ones where no recording exists.
+const FOLDERS: [(Agent, &str, usize); 3] = [
+    (Agent::ClaudeCode, "claude-code/2.1.267", 19),
+    (Agent::Codex, "codex/0.167.0", 5),
+    (Agent::Codex, "codex/docs-2026-11-06", 9),
+];
+
+fn folder(sub: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(sub)
+}
+
+fn dir(agent: Agent) -> PathBuf {
+    folder(match agent {
+        Agent::ClaudeCode => "claude-code/2.1.267",
+        Agent::Codex => "codex/docs-2026-11-06",
+    })
+}
+
+fn recorded_codex(name: &str) -> HookEvent {
+    let path = folder("codex/0.167.0").join(name);
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    parse(Agent::Codex, &bytes).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 fn load(agent: Agent, name: &str) -> HookEvent {
@@ -25,9 +41,9 @@ fn load(agent: Agent, name: &str) -> HookEvent {
 
 #[test]
 fn every_fixture_parses() {
-    for agent in [Agent::ClaudeCode, Agent::Codex] {
+    for (agent, sub, at_least) in FOLDERS {
         let mut n = 0;
-        for entry in std::fs::read_dir(dir(agent)).unwrap() {
+        for entry in std::fs::read_dir(folder(sub)).unwrap() {
             let path = entry.unwrap().path();
             let bytes = std::fs::read(&path).unwrap();
             let e = parse(agent, &bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -35,8 +51,75 @@ fn every_fixture_parses() {
             assert_eq!(e.cwd, PathBuf::from("/home/dev/acme/web"));
             n += 1;
         }
-        assert!(n >= 9, "{agent:?} has only {n} fixtures");
+        assert!(n >= at_least, "{sub} has only {n} fixtures");
     }
+}
+
+#[test]
+fn a_recorded_codex_session_parses_and_plays_through() {
+    let start = recorded_codex("session-start.json");
+    assert_eq!(start.kind, EventKind::SessionStart);
+    assert_eq!(start.model.as_deref(), Some("gpt-5.6-luna"));
+    assert_eq!(
+        recorded_codex("user-prompt-submit.json").kind,
+        EventKind::Prompt
+    );
+
+    let pre = recorded_codex("pre-tool-use-apply-patch.json");
+    assert_eq!(pre.kind, EventKind::ToolStart);
+    assert!(pre.edits.is_empty());
+    assert_eq!(
+        pre.files,
+        vec![
+            PathBuf::from("/home/dev/acme/web/hello.ts"),
+            PathBuf::from("/home/dev/acme/web/cart.ts")
+        ]
+    );
+
+    // One apply_patch, two files: only what it inserted is claimed.
+    let post = recorded_codex("post-tool-use-apply-patch.json");
+    assert_eq!(post.kind, EventKind::ToolEnd);
+    assert_eq!(post.edits.len(), 2);
+    assert_eq!(
+        post.edits[0].path,
+        PathBuf::from("/home/dev/acme/web/hello.ts")
+    );
+    assert_eq!(
+        post.edits[0].inserted,
+        vec!["export function hello(): string { return 'hi'; }"]
+    );
+    assert_eq!(
+        post.edits[1].path,
+        PathBuf::from("/home/dev/acme/web/cart.ts")
+    );
+    assert_eq!(
+        post.edits[1].inserted,
+        vec!["  return items.reduce((sum, item) => sum + item.price, 0);"]
+    );
+    assert_eq!(post.edits[1].removed, vec!["  return 0;"]);
+
+    let mut s = Session::new(&start, 0);
+    for (i, n) in [
+        "session-start.json",
+        "user-prompt-submit.json",
+        "pre-tool-use-apply-patch.json",
+        "post-tool-use-apply-patch.json",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.apply(&recorded_codex(n), i as i64 * 1000);
+    }
+    assert_eq!(s.state, State::Working);
+    assert_eq!((s.added, s.removed), (2, 1));
+    assert_eq!(s.model.as_deref(), Some("gpt-5.6-luna"));
+    // A headless run ends without a Stop.
+    s.apply(&recorded_codex("session-end.json"), 10_000);
+    assert_eq!(s.state, State::Ended);
+    assert_eq!(
+        s.key,
+        braid_prov::session_key("codex", "01a1b072-8aa7-7e91-b5f5-4731a54df856")
+    );
 }
 
 #[test]

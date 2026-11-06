@@ -326,21 +326,29 @@ fn a_claude_code_session_is_captured_sealed_and_carried_with_braidd_down() {
 }
 
 #[test]
-fn a_codex_session_is_captured_and_survives_a_squash() {
+fn a_recorded_codex_session_is_captured_and_survives_a_squash() {
     let env = Env::new();
     env.install();
     env.git(&["checkout", "-qb", "feat"]);
+    // What the recorded apply_patch did to the files.
     std::fs::write(
         env.web.join("hello.ts"),
-        "export function hello(): string {\n  return 'hi';\n}\n",
+        "export function hello(): string { return 'hi'; }\n",
     )
     .unwrap();
-    env.hook("codex", "codex/docs-2026-11-06", "session-start.docs.json");
-    env.hook(
-        "codex",
-        "codex/docs-2026-11-06",
-        "post-tool-use-apply-patch-add.docs.json",
-    );
+    std::fs::write(
+        env.web.join("cart.ts"),
+        "export function total(items) {\n  return items.reduce((sum, item) => sum + item.price, 0);\n}\n",
+    )
+    .unwrap();
+    for name in [
+        "session-start.json",
+        "user-prompt-submit.json",
+        "pre-tool-use-apply-patch.json",
+        "post-tool-use-apply-patch.json",
+    ] {
+        env.hook("codex", "codex/0.167.0", name);
+    }
     env.git(&["add", "-A"]);
     env.git(&["commit", "-qm", "hello"]);
     std::fs::write(env.web.join("notes.md"), "by hand\n").unwrap();
@@ -348,14 +356,15 @@ fn a_codex_session_is_captured_and_survives_a_squash() {
     env.git(&["commit", "-qm", "notes"]);
     env.git(&["reset", "-q", "--soft", "main"]);
     env.git(&["commit", "-qm", "squashed"]);
-    assert_eq!(env.blame("hello.ts"), "aaa");
+    assert_eq!(env.blame("hello.ts"), "a");
+    assert_eq!(env.blame("cart.ts"), "?a?");
     assert_eq!(env.blame("notes.md"), "?");
     let out = env
         .braid(&["blame"])
-        .arg(env.web.join("hello.ts"))
+        .arg(env.web.join("cart.ts"))
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("3 of 3 lines by agents (100%)"), "{text}");
-    assert!(text.contains("Codex · gpt-5.5-codex"), "{text}");
+    assert!(text.contains("1 of 3 lines by agents (33%)"), "{text}");
+    assert!(text.contains("Codex · gpt-5.6-luna"), "{text}");
 }

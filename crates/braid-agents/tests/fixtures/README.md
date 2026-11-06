@@ -13,11 +13,17 @@ Every agent hook format Braid reads has a fixture here (CLAUDE.md). The tests in
   a headless run can't produce them: Claude Code's `PermissionRequest` and
   `Notification` only fire when an interactive session asks a person. They follow
   the documented examples field for field.
+- `codex/0.167.0/` was **recorded** on 6 Nov 2026 from Codex CLI 0.167.0: one
+  headless run (`codex exec -m gpt-5.6-luna`) in a scratch repo whose
+  `.codex/hooks.json` sent every event to the same saving script, after the person
+  trusted the folder and its hooks in Codex (`/hooks`). Paths were rewritten as
+  above. A headless run asks for no permission and ends with `SessionEnd`, not
+  `Stop`.
 - `codex/docs-2026-11-06/` is **built from Codex's hook documentation**
-  (learn.chatgpt.com/docs/hooks, read on 6 Nov 2026, Codex CLI 0.146.0
-  installed). Codex runs a hook only after a person trusts it in `/hooks`, so a
-  headless recording needs a one-off trust bypass; that run hasn't been made yet.
-  The `apply_patch` text follows Codex's patch format (`*** Begin Patch`).
+  (learn.chatgpt.com/docs/hooks, read the same day) for what a headless run can't
+  produce: `PermissionRequest`, `Stop`, a Bash `PostToolUse`, and a patch that
+  moves and deletes files. The recording confirmed its `apply_patch` shape: the
+  patch text is in `tool_input.command`, paths are relative to `cwd`.
 
 When an agent releases a new hook format, add a folder for that version rather
 than editing these.

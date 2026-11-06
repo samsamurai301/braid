@@ -122,29 +122,38 @@ fn a_recorded_claude_code_session_is_sealed_and_blamed() {
 }
 
 #[test]
-fn a_codex_patch_is_sealed_and_blamed() {
+fn a_recorded_codex_patch_is_sealed_and_blamed() {
     let (_tmp, root, ledger) = setup();
     let mut resolver = Resolver::default();
+    // What apply_patch did, then its hook.
     std::fs::write(
         root.join("hello.ts"),
-        "export function hello(): string {\n  return 'hi';\n}\n",
+        "export function hello(): string { return 'hi'; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("cart.ts"),
+        "export function total(items) {\n  return items.reduce((sum, item) => sum + item.price, 0);\n}\n",
     )
     .unwrap();
     let e = parse(
         Agent::Codex,
-        &fixture(
-            "codex/docs-2026-11-06",
-            "post-tool-use-apply-patch-add.docs.json",
-            &root,
-        ),
+        &fixture("codex/0.167.0", "post-tool-use-apply-patch.json", &root),
     )
     .unwrap();
-    record(&ledger, &mut resolver, &e, None, None).unwrap();
+    let got = record(&ledger, &mut resolver, &e, None, None).unwrap();
+    assert_eq!(got.len(), 2);
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-qm", "codex"]);
     let repo = braid_git::Repo::open(&root).unwrap();
-    carry::post_commit(Some(&ledger), &repo).unwrap();
-    assert_eq!(kinds(&ledger, &root, "hello.ts"), "aaa");
+    let report = carry::post_commit(Some(&ledger), &repo).unwrap().unwrap();
+    assert_eq!((report.ai, report.unknown), (2, 0));
+    assert_eq!(kinds(&ledger, &root, "hello.ts"), "a");
+    assert_eq!(kinds(&ledger, &root, "cart.ts"), "?a?");
     let line = &blame(Some(&ledger), &repo, "hello.ts", None).unwrap()[0];
-    assert_eq!(line.agent.as_ref().unwrap().model, "gpt-5.5-codex");
+    let agent = line.agent.as_ref().unwrap();
+    assert_eq!(
+        (agent.tool.as_str(), agent.model.as_str()),
+        ("codex", "gpt-5.6-luna")
+    );
 }

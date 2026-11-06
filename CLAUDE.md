@@ -26,7 +26,7 @@ The full plan lives in `docs/plan/` (read the file for the area you touch before
   - `braid-cli`: `braid init`, `status`, `open`, `stop`, `blame`, `install`, `uninstall`, and the hidden shims `braid hook` and `braid git-hook`; `braid ws init` stays as an alias.
 - Also: `ui/` is the Svelte 5 map app with Braid's own WebGL2 renderer (ADR-006): the Changes and AI share lenses, agent markers, and the agents panel (inbox and fleet); `desktop/` is the Tauri 2 shell (its own Cargo workspace).
 - CI checks fmt, clippy and tests on macOS and Linux, cargo-deny, an npm licence gate, the wasm build, DCO sign-off, the 500 KB budget, Playwright screenshots in both themes and the desktop build.
-- Not built yet: the watcher's grade B fill for edits made through shell commands, the Agents (activity) lens, notes push/fetch refspecs, `braid carry` for forge squash-merges, `braid diff` (Oxc), worktrees and collision checks, the MCP server, the Claude Code plugin package, Cursor. Codex hook fixtures are built from its docs, not recorded yet (see the fixtures README).
+- Not built yet: the watcher's grade B fill for edits made through shell commands, the Agents (activity) lens, notes push/fetch refspecs, `braid carry` for forge squash-merges, `braid diff` (Oxc), worktrees and collision checks, the MCP server, the Claude Code plugin package, Cursor. Hook fixtures for Claude Code 2.1.267 and Codex 0.167.0 are recorded; events a headless run can't produce come from the docs (see the fixtures README).
 - Tasks and dates are in `docs/plan/05-execution.md`. Decisions that changed the plan: ADR-006 (own renderer instead of deck.gl), ADR-011 (git CLI, in-memory search, HTTP for the CLI) and ADR-012 (capture and the provenance ledger).
 
 ## Architecture in brief

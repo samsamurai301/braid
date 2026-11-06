@@ -1,0 +1,14 @@
+{
+  "session_id": "01a1b072-8aa7-7e91-b5f5-4731a54df856",
+  "turn_id": "01a1b072-8c42-7b63-9808-577c96d840c5",
+  "transcript_path": "/home/dev/.codex/sessions/2026/11/06/rollout-2026-11-06T11-40-59-01a1b072-8aa7-7e91-b5f5-4731a54df856.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5.6-luna",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "apply_patch",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Add File: hello.ts\n+export function hello(): string { return 'hi'; }\n*** Update File: cart.ts\n@@\n-  return 0;\n+  return items.reduce((sum, item) => sum + item.price, 0);\n*** End Patch"
+  },
+  "tool_use_id": "exec-51664677-a521-4238-83fd-222ae4a2a5e3"
+}

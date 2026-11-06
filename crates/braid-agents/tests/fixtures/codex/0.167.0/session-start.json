@@ -1,0 +1,9 @@
+{
+  "session_id": "01a1b072-8aa7-7e91-b5f5-4731a54df856",
+  "transcript_path": "/home/dev/.codex/sessions/2026/11/06/rollout-2026-11-06T11-40-59-01a1b072-8aa7-7e91-b5f5-4731a54df856.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "hook_event_name": "SessionStart",
+  "model": "gpt-5.6-luna",
+  "permission_mode": "bypassPermissions",
+  "source": "startup"
+}
