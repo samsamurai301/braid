@@ -846,6 +846,33 @@ fn sealing_merges_into_another_tools_note_on_the_commit() {
     });
 }
 
+/// File names git quotes: a quote, a tab, a newline, and one that reads
+/// like the note's own divider. Each is sealed and read back.
+#[test]
+fn files_with_awkward_names_are_sealed_and_blamed() {
+    each_tool(|lab| {
+        let names = [
+            "src/my \"q\" file.ts",
+            "src/tab\there.ts",
+            "src/new\nline.ts",
+            "---",
+        ];
+        for name in names {
+            lab.agent_write(name, CART);
+        }
+        let c = lab.commit("awkward");
+        for name in names {
+            assert_eq!(lab.kinds(name), "aaa", "{name:?}");
+        }
+        let log = lab.note(&c).unwrap();
+        let mut noted: Vec<&str> = log.files.iter().map(|(p, _)| p.as_str()).collect();
+        noted.sort_unstable();
+        let mut want = names.to_vec();
+        want.sort_unstable();
+        assert_eq!(noted, want);
+    });
+}
+
 /// Notes arrive with fetched refs. One whose ranges claim far more lines
 /// than its files have must cost no more than its size: blame and sealing
 /// walk runs only as far as the file goes, and a note over the cap is

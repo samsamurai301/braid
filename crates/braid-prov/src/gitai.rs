@@ -336,20 +336,53 @@ impl AuthorshipLog {
     }
 }
 
-/// Paths with spaces, tabs or newlines are wrapped in double quotes.
+/// Paths with spaces, tabs, line breaks or quotes are wrapped in double
+/// quotes, as the standard says, and so is a path that would read as the
+/// divider. Inside the quotes a backslash, newline or carriage return is
+/// escaped (`\\`, `\n`, `\r`), so a path is always one line; Git AI writes
+/// other paths the same way.
 fn quote_path(path: &str) -> String {
-    if path.contains([' ', '\t', '\n']) {
-        format!("\"{path}\"")
-    } else {
-        path.to_string()
+    if !path.contains([' ', '\t', '\n', '\r', '"']) && path != "---" {
+        return path.to_string();
     }
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('"');
+    for c in path.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn unquote_path(line: &str) -> String {
-    line.strip_prefix('"')
-        .and_then(|l| l.strip_suffix('"'))
-        .unwrap_or(line)
-        .to_string()
+    let Some(inner) = line.strip_prefix('"').and_then(|l| l.strip_suffix('"')) else {
+        return line.to_string();
+    };
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            // Not an escape Braid writes: keep it as it is.
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -410,6 +443,37 @@ mod tests {
         assert!(log.to_text().contains("\"future_field\""));
         assert!(log.to_text().contains("\"overriden_lines\""));
         assert!(log.to_text().contains("\n\"src/my file.rs\"\n"));
+    }
+
+    #[test]
+    fn any_path_survives_the_attestation_section() {
+        let paths = [
+            "plain.ts",
+            "src/my file.ts",
+            "tab\there.ts",
+            "new\nline.ts",
+            "cr\r.ts",
+            "my \"q\" file.ts",
+            "\"quoted\"",
+            "back\\slash.ts",
+            "back\\ slash and space\\",
+            "---",
+            "  two spaces.ts",
+        ];
+        let mut log = AuthorshipLog::new("abc");
+        for p in paths {
+            log.add_lines(p, "s_1::t_2", [1, 2]);
+        }
+        let text = log.to_text();
+        // Each file is one line of the attestation section, then its entry.
+        let attest = text.split("\n---\n").next().unwrap();
+        assert_eq!(attest.lines().count(), paths.len() * 2, "{text}");
+        let back = AuthorshipLog::parse(&text).unwrap();
+        let got: Vec<&str> = back.files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(got, paths);
+        // What Git AI itself writes still reads the same.
+        assert_eq!(unquote_path("\"src/my file.rs\""), "src/my file.rs");
+        assert_eq!(unquote_path("plain\\n.ts"), "plain\\n.ts");
     }
 
     #[test]
