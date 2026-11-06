@@ -6,9 +6,10 @@
 //!    (newest source first: "the last session wins");
 //! 2. the same, in a file this commit doesn't touch (moved or renamed);
 //! 3. a pending ledger line with the same hash in the same file (newest
-//!    first), else in a file this commit doesn't touch and the line is gone
-//!    from; unless the newest source already had the line: then it came
-//!    from the source, and stays unknown if the source claimed nothing;
+//!    first), else in a file this commit doesn't touch whose pending lines
+//!    are gone from it and mostly here (moved or renamed); unless the
+//!    newest source already had the line: then it came from the source,
+//!    and stays unknown if the source claimed nothing;
 //! 4. a pending or source AI line it closely resembles: mixed;
 //! 5. nothing: no claim, the line stays unknown.
 
@@ -430,33 +431,69 @@ struct Matched {
     from_sources: usize,
 }
 
-/// The pending lines of files outside `own` that are gone from their file
-/// on disk (with multiplicity, the oldest copies first), by hash. A line
-/// still in its own file is that file's; one that's gone may have moved
-/// with its file: renamed before it was committed, or by a squashed
+/// For each file outside `own`, its pending lines that are gone from it on
+/// disk (with multiplicity: the newest copies are the ones still there). A
+/// line still in its own file is that file's; one that's gone may have
+/// moved with its file, renamed before it was committed or by a squashed
 /// branch.
-fn gone_elsewhere(
+fn gone_by_path(
     worktree: &Path,
     pending: &[Pending],
     by_path: &HashMap<&str, Vec<usize>>,
     own: &HashSet<&str>,
-) -> ByHash {
-    let mut gone = Vec::new();
+) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
     for (path, ids) in by_path {
         if own.contains(path) {
             continue;
         }
         let mut have = present_hashes(&worktree.join(path));
-        // Newest first: the newest copies are the ones still there.
-        for &i in ids {
-            match have.get_mut(&pending[i].hash) {
-                Some(n) if *n > 0 => *n -= 1,
-                _ => gone.push(i),
-            }
+        let gone: Vec<usize> = ids
+            .iter()
+            .copied()
+            .filter(|&i| match have.get_mut(&pending[i].hash) {
+                Some(n) if *n > 0 => {
+                    *n -= 1;
+                    false
+                }
+                _ => true,
+            })
+            .collect();
+        if !gone.is_empty() {
+            out.push(gone);
         }
     }
-    gone.sort_unstable();
-    ByHash::new(gone.into_iter().map(|i| (pending[i].hash, i)))
+    out
+}
+
+/// The gone pending lines `file` may take: those of a file whose gone
+/// lines at least half reappear in it, one of them long enough to tell
+/// lines apart. That is a file moved or renamed whole, not a stray `}` or
+/// blank line of a file someone deleted.
+fn moved_into(file: &AddedLines, gone: &[Vec<usize>], pending: &[Pending]) -> ByHash {
+    let mut lines: HashMap<i64, usize> = HashMap::new();
+    for (_, text) in &file.lines {
+        *lines.entry(line_hash(text)).or_default() += 1;
+    }
+    let mut take = Vec::new();
+    for ids in gone {
+        let mut left = lines.clone();
+        let (mut overlap, mut telling) = (0, false);
+        for &i in ids {
+            if let Some(n) = left.get_mut(&pending[i].hash)
+                && *n > 0
+            {
+                *n -= 1;
+                overlap += 1;
+                telling |= pending[i].fingerprint().eligible();
+            }
+        }
+        if telling && overlap * 2 >= ids.len() {
+            take.extend(ids.iter().copied());
+        }
+    }
+    take.sort_unstable();
+    ByHash::new(take.into_iter().map(|i| (pending[i].hash, i)))
 }
 
 fn match_lines(
@@ -517,7 +554,7 @@ fn match_lines(
         .iter()
         .flat_map(|a| std::iter::once(a.path.as_str()).chain(a.old_path.as_deref()))
         .collect();
-    let mut pending_elsewhere: Option<ByHash> = None;
+    let mut gone: Option<Vec<Vec<usize>>> = None;
     // Each file's candidates: pending and source lines, newest first,
     // across its path and the path it was renamed from.
     let candidates: Vec<(Vec<usize>, Vec<usize>)> = added
@@ -549,6 +586,7 @@ fn match_lines(
         let (pend, src) = &candidates[f];
         let mut pend_exact = ByHash::new(pend.iter().map(|&i| (pending[i].hash, i)));
         let mut src_exact = ByHash::new(src.iter().map(|&i| (sources[i].hash, i)));
+        let mut moved: Option<ByHash> = None;
         for (line_no, text) in &file.lines {
             let h = line_hash(text);
             // 1. Sources, same file; 2. sources, a file this commit doesn't
@@ -581,11 +619,14 @@ fn match_lines(
                 continue;
             }
             // 3. The ledger, same file; then a file this commit doesn't
-            // touch, for a line that is gone from it.
+            // touch whose lines moved here.
             let hit = pend_exact.take(h, &used_pending).or_else(|| {
-                pending_elsewhere
+                moved
                     .get_or_insert_with(|| {
-                        gone_elsewhere(worktree, pending, &pending_by_path, &own)
+                        let gone = gone.get_or_insert_with(|| {
+                            gone_by_path(worktree, pending, &pending_by_path, &own)
+                        });
+                        moved_into(file, gone, pending)
                     })
                     .take(h, &used_pending)
             });

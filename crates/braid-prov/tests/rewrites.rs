@@ -579,6 +579,15 @@ fn a_pending_line_still_in_its_file_is_not_lent_to_another() {
         lab.git(&["commit", "-qm", "b only"]);
         assert_eq!(lab.kinds("src/b.ts"), "?");
         assert_eq!(lab.kinds("src/a.ts"), "a");
+
+        // Nor is a stray `}` of a file someone deleted: that file didn't
+        // move here.
+        lab.agent_write("src/gone.ts", CART);
+        std::fs::remove_file(lab.dir.join("src/gone.ts")).unwrap();
+        lab.human_write("src/c.ts", "export function mine() {\n  return 1;\n}\n");
+        lab.git(&["add", "src/c.ts"]);
+        lab.git(&["commit", "-qm", "c"]);
+        assert_eq!(lab.kinds("src/c.ts"), "???");
     });
 }
 
