@@ -292,6 +292,49 @@ fn codex_patches_become_edits_and_requests_become_waits() {
     assert_eq!(s.key, braid_prov::session_key("codex", "thr_6e2f0b1c9a"));
 }
 
+/// A fixture with its `tool_input` changed, as bytes.
+fn with_input(agent: Agent, name: &str, input: serde_json::Value) -> Vec<u8> {
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir(agent).join(name)).unwrap()).unwrap();
+    v["tool_input"] = input;
+    serde_json::to_vec(&v).unwrap()
+}
+
+#[test]
+fn permission_requests_never_carry_credentials() {
+    for (agent, name) in [
+        (Agent::ClaudeCode, "permission-request-bash.docs.json"),
+        (Agent::Codex, "permission-request-bash.docs.json"),
+    ] {
+        for (cmd, secret) in [
+            (
+                "git clone https://x-access-token:ghs_abc@github.com/o/r.git",
+                "ghs_abc",
+            ),
+            ("mysql -u root -phunter2", "hunter2"),
+            ("curl -H 'X-Api-Key: 9f8e7d6c5b4a' u", "9f8e7d6c5b4a"),
+        ] {
+            let bytes = with_input(agent, name, serde_json::json!({ "command": cmd }));
+            let e = parse(agent, &bytes).unwrap();
+            let summary = e.summary.unwrap();
+            assert!(summary.starts_with("Wants to run "), "{summary}");
+            assert!(!summary.contains(secret), "{summary}");
+        }
+    }
+    let bytes = with_input(
+        Agent::ClaudeCode,
+        "permission-request-bash.docs.json",
+        serde_json::json!({ "url": "https://admin:hunter2@intranet.example.com/x" }),
+    );
+    let mut v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    v["tool_name"] = "WebFetch".into();
+    let e = parse(Agent::ClaudeCode, &serde_json::to_vec(&v).unwrap()).unwrap();
+    assert_eq!(
+        e.summary.as_deref(),
+        Some("Wants to fetch intranet.example.com")
+    );
+}
+
 #[test]
 fn bad_payloads_are_refused_not_guessed() {
     assert!(parse(Agent::ClaudeCode, b"not json").is_err());
