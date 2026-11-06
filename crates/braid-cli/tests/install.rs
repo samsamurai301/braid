@@ -338,3 +338,42 @@ fn a_link_to_a_file_not_there_yet_is_written_through_and_left_as_it_was() {
     assert!(is_link(&env.settings()));
     assert!(!dotfiles.join("claude.json").exists());
 }
+
+fn settings_json(env: &Env) -> serde_json::Value {
+    serde_json::from_str(&read(&env.settings())).unwrap()
+}
+
+#[test]
+fn an_edit_between_two_installs_survives_uninstall() {
+    let env = Env::new();
+    env.write_settings("{\n  \"model\": \"opus\"\n}\n");
+    ok(&env.braid(&["install", "--yes"]));
+    // The user changes a setting and, while at it, drops Braid's hooks;
+    // installing again puts them back.
+    let mut doc = settings_json(&env);
+    doc["theme"] = serde_json::json!("dark");
+    doc.as_object_mut().unwrap().remove("hooks");
+    std::fs::write(env.settings(), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    ok(&env.braid(&["install", "--yes"]));
+    assert!(read(&env.settings()).contains(" hook claude-code"));
+
+    let out = ok(&env.braid(&["uninstall", "--yes"]));
+    assert!(out.contains("remove only Braid's hooks"), "{out}");
+    assert_eq!(
+        settings_json(&env),
+        serde_json::json!({ "model": "opus", "theme": "dark" })
+    );
+}
+
+#[test]
+fn a_file_deleted_between_two_installs_is_deleted_again_by_uninstall() {
+    let env = Env::new();
+    env.write_settings("{\n  \"model\": \"opus\"\n}\n");
+    ok(&env.braid(&["install", "--yes"]));
+    std::fs::remove_file(env.settings()).unwrap();
+    ok(&env.braid(&["install", "--yes"]));
+    assert!(read(&env.settings()).contains(" hook claude-code"));
+
+    ok(&env.braid(&["uninstall", "--yes"]));
+    assert!(!env.settings().exists());
+}

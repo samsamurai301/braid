@@ -69,6 +69,11 @@ struct Record {
     /// File names inside the install folder.
     original: String,
     written: String,
+    /// Someone else changed the file between two installs, so the original
+    /// is no longer what to go back to: uninstall only takes Braid's hooks
+    /// out.
+    #[serde(default)]
+    edited: bool,
 }
 
 /// One planned change.
@@ -691,24 +696,42 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
         let id = file_id(&c.path);
         let original = format!("{id}.orig");
         let written = format!("{id}.written");
-        if !state.files.contains_key(&c.path) {
-            // First touch: keep the original bytes as they are.
-            if let Some(b) = &c.before {
-                write_backup(&dir.join(&original), b, &c.path)?;
+        match state.files.get_mut(&c.path) {
+            None => {
+                // First touch: keep the original bytes as they are.
+                if let Some(b) = &c.before {
+                    write_backup(&dir.join(&original), b, &c.path)?;
+                }
+                state.files.insert(
+                    c.path.clone(),
+                    Record {
+                        kind: c.kind,
+                        existed: c.before.is_some(),
+                        original: original.clone(),
+                        written: written.clone(),
+                        edited: false,
+                    },
+                );
             }
-            state.files.insert(
-                c.path.clone(),
-                Record {
-                    kind: c.kind,
-                    existed: c.before.is_some(),
-                    original: original.clone(),
-                    written: written.clone(),
-                },
-            );
-            // Recorded before the file changes, so a crash right after still
-            // leaves uninstall what it needs.
-            save_state(&dir, &state)?;
+            // Removed since Braid wrote it: what Braid writes now is all
+            // Braid's, and uninstall should leave no file again.
+            Some(rec) if c.before.is_none() => {
+                rec.existed = false;
+                rec.edited = false;
+            }
+            Some(rec) => {
+                // Changed by someone else since Braid last wrote it: putting
+                // the original back would throw their change away. A git hook
+                // is rewritten whole, so it stays Braid's file.
+                let last = read_existing(&dir.join(&rec.written)).ok().flatten();
+                if c.kind != Kind::GitHook && last != c.before {
+                    rec.edited = true;
+                }
+            }
         }
+        // Recorded before the file changes, so a crash right after still
+        // leaves uninstall what it needs.
+        save_state(&dir, &state)?;
         write_file(&c.path, &c.after, c.kind == Kind::GitHook)?;
         write_private(&dir.join(&written), &c.after)?;
     }
@@ -733,7 +756,7 @@ pub fn uninstall(dry_run: bool, yes: bool) -> anyhow::Result<()> {
                 // Without the copy of what Braid wrote it can't tell whether
                 // the file changed since, so it only takes its hooks out.
                 let written = read_existing(&dir.join(&rec.written)).ok().flatten();
-                if written.as_deref() == Some(now.as_slice()) {
+                if !rec.edited && written.as_deref() == Some(now.as_slice()) {
                     if rec.existed {
                         Step::Restore
                     } else {
