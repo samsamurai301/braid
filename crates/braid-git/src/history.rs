@@ -536,11 +536,12 @@ fn header_path(rest: &str, prefix: &str) -> Option<String> {
     if rest == "/dev/null" {
         return None;
     }
+    // Paths with spaces get a trailing tab, quoted or not.
+    let rest = rest.strip_suffix('\t').unwrap_or(rest);
     let raw = if rest.starts_with('"') {
         unquote_c(rest)
     } else {
-        // Paths with spaces get a trailing tab.
-        rest.strip_suffix('\t').unwrap_or(rest).to_string()
+        rest.to_string()
     };
     Some(raw.strip_prefix(prefix).unwrap_or(&raw).to_string())
 }
@@ -553,15 +554,20 @@ fn hunk_new_start(rest: &str) -> Option<u32> {
 
 /// Undoes git's C-style path quoting (`"a\tb\303\251"`).
 pub fn unquote_c(s: &str) -> String {
-    let inner = s
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(s);
+    let (inner, quoted) = match s.strip_prefix('"') {
+        Some(rest) => (rest, true),
+        None => (s, false),
+    };
     let bytes = inner.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
+        // The closing quote: what follows (git's tab after a path with a
+        // space) isn't part of the path.
+        if quoted && b == b'"' {
+            break;
+        }
         if b != b'\\' || i + 1 >= bytes.len() {
             out.push(b);
             i += 1;
@@ -589,8 +595,10 @@ pub fn unquote_c(s: &str) -> String {
             .get(i + 1..i + 4)
             .filter(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)));
         if let Some(d) = octal {
-            let v = (d[0] - b'0') * 64 + (d[1] - b'0') * 8 + (d[2] - b'0');
-            out.push(v);
+            // git writes at most `\377`; anything higher keeps its low byte.
+            let v =
+                u32::from(d[0] - b'0') * 64 + u32::from(d[1] - b'0') * 8 + u32::from(d[2] - b'0');
+            out.push((v & 0xff) as u8);
             i += 4;
         } else {
             out.push(b);
@@ -721,6 +729,25 @@ deleted file mode 100644\n\
     fn c_quoted_paths_unquote_to_bytes() {
         assert_eq!(unquote_c("\"na\\303\\257ve\""), "na\u{ef}ve");
         assert_eq!(unquote_c("\"a\\tb\\\\c\\\"\""), "a\tb\\c\"");
+        // What follows the closing quote isn't part of the path.
+        assert_eq!(unquote_c("\"my \\\"q\\\" file.ts\"\t"), "my \"q\" file.ts");
+        // Out of range octal doesn't overflow.
+        assert_eq!(unquote_c("\"\\777\"").len(), "\u{fffd}".len());
+    }
+
+    #[test]
+    fn a_quoted_path_with_a_space_keeps_its_trailing_tab_out() {
+        // git quotes a path with a quote in it, and adds a tab after any
+        // path with a space.
+        let raw = "diff --git \"a/my \\\"q\\\" file.ts\" \"b/my \\\"q\\\" file.ts\"\n\
+new file mode 100644\n\
+--- /dev/null\n\
++++ \"b/my \\\"q\\\" file.ts\"\t\n\
+@@ -0,0 +1 @@\n\
++x\n";
+        let got = parse_added(raw.as_bytes());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, "my \"q\" file.ts");
     }
 
     #[test]

@@ -324,6 +324,23 @@ fn notes_of_reads_several_refs_at_once_even_with_fanout() {
 }
 
 #[test]
+fn added_lines_and_blame_read_a_path_git_quotes_with_a_tab_after_it() {
+    let (tmp, repo) = new_repo();
+    let name = "my \"q\" file.ts";
+    write(tmp.path(), name, "one\ntwo\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "quoted"]);
+    let head = repo.resolve("HEAD").unwrap().unwrap();
+    let added = repo.added_lines(None, &head).unwrap();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].path, name);
+    assert_eq!(added[0].lines, vec![(1, "one".into()), (2, "two".into())]);
+    let blamed = repo.blame(Some("HEAD"), name).unwrap();
+    assert_eq!(blamed.len(), 2);
+    assert_eq!(blamed[0].orig_path, name);
+}
+
+#[test]
 fn stashes_and_blobs_read_what_a_stash_put_aside() {
     let (tmp, repo) = new_repo();
     write(tmp.path(), "a.ts", "x\n");
