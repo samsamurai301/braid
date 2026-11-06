@@ -112,11 +112,17 @@ pub fn post_commit(ledger: Option<&Ledger>, repo: &Repo) -> Result<Option<SealRe
     // finished by `git commit` or `cherry-pick --continue`, which remove
     // `CHERRY_PICK_HEAD` before post-commit runs and log `commit
     // (cherry-pick): …`.
-    let picked = std::fs::read_to_string(git_dir.join("CHERRY_PICK_HEAD"))
+    let mut picked = std::fs::read_to_string(git_dir.join("CHERRY_PICK_HEAD"))
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| picked_from(&meta.message));
+        .filter(|s| !s.is_empty());
+    // A `-x` line may name a commit this clone never had.
+    if picked.is_none()
+        && let Some(sha) = picked_from(&meta.message)
+        && repo.resolve(&sha)?.is_some()
+    {
+        picked = Some(sha);
+    }
     if subject.starts_with("cherry-pick")
         || subject.starts_with("commit (cherry-pick)")
         || picked.is_some()

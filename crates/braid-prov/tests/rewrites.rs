@@ -487,6 +487,22 @@ fn cherry_pick_carries_attribution_to_the_new_commit() {
     });
 }
 
+/// A `-x` line naming a commit this clone never had (a patch picked
+/// elsewhere) is no reason to fail: the commit is sealed from the ledger.
+#[test]
+fn a_cherry_pick_line_naming_a_missing_commit_is_ignored() {
+    each_tool(|lab| {
+        lab.agent_write("src/p.ts", CART);
+        lab.git(&["add", "-A"]);
+        lab.git(&[
+            "commit",
+            "-qm",
+            "patch\n\n(cherry picked from commit 0123456789abcdef0123456789abcdef01234567)",
+        ]);
+        assert_eq!(lab.kinds("src/p.ts"), "aaa");
+    });
+}
+
 /// A cherry-pick that stops on a conflict is finished by `git commit` or
 /// `cherry-pick --continue`; either way `CHERRY_PICK_HEAD` is gone by
 /// post-commit and the reflog says `commit (cherry-pick): …`. With `-x`

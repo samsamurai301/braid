@@ -249,7 +249,8 @@ pub(crate) fn seal_commit(
         }
     }
     let beyond = match sources.last() {
-        Some(newest) => Some(beyond_source(repo, newest, &meta.sha)?),
+        // A source git can't diff (one this clone lacks) gates nothing.
+        Some(newest) => beyond_source(repo, newest, &meta.sha).ok(),
         None => None,
     };
 
