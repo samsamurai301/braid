@@ -338,7 +338,25 @@ impl Worker {
                         self.dirty.insert(ws);
                     }
                 }
+                // Files an agent created show up on the map a moment after
+                // its hook: place live sessions again so markers find them.
+                let live: Vec<Session> = fleet
+                    .sessions
+                    .values()
+                    .filter(|s| s.state != State::Ended)
+                    .cloned()
+                    .collect();
                 drop(fleet);
+                for s in live {
+                    let p = self.place(&s, false);
+                    let mut fleet = lock(&self.app.agents.fleet);
+                    if fleet.placed.get(&s.id) != Some(&p) {
+                        if let Some(ws) = &p.ws {
+                            self.dirty.insert(ws.clone());
+                        }
+                        fleet.placed.insert(s.id.clone(), p);
+                    }
+                }
                 if let Some(log) = lock(&self.app.agents.log).as_ref() {
                     let _ = log.prune(now);
                 }
