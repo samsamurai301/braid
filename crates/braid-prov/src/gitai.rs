@@ -15,6 +15,10 @@ use crate::{Error, Result};
 
 pub const SCHEMA_VERSION: &str = "authorship/3.0.0";
 
+/// The most lines one note may claim across its files; a note claiming
+/// more is refused as unreadable rather than expanded.
+pub const MAX_NOTE_LINES: u64 = 4_000_000;
+
 /// The agent behind a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentId {
@@ -167,6 +171,7 @@ impl AuthorshipLog {
             )));
         }
         let mut files: Vec<(String, Vec<Entry>)> = Vec::new();
+        let mut total: u64 = 0;
         for line in attest {
             if line.trim().is_empty() {
                 continue;
@@ -176,6 +181,12 @@ impl AuthorshipLog {
                     return Err(Error::Note(format!("entry `{entry}`")));
                 };
                 let ranges: Ranges = ranges.trim().parse().map_err(Error::Note)?;
+                total += ranges.len();
+                if total > MAX_NOTE_LINES {
+                    return Err(Error::Note(format!(
+                        "the note claims over {MAX_NOTE_LINES} lines"
+                    )));
+                }
                 let Some((_, entries)) = files.last_mut() else {
                     return Err(Error::Note("entry before any file".into()));
                 };
@@ -283,7 +294,7 @@ impl AuthorshipLog {
         };
         let entries = &mut self.files[idx].1;
         match entries.iter_mut().find(|e| e.key == key) {
-            Some(e) => e.ranges = Ranges::from_lines(e.ranges.lines().chain(lines)),
+            Some(e) => e.ranges = e.ranges.union(&Ranges::from_lines(lines)),
             None => entries.push(Entry {
                 key: key.to_string(),
                 ranges: Ranges::from_lines(lines),
@@ -418,5 +429,23 @@ mod tests {
         let old = text.replace("authorship/3.0.0", "authorship/2.0.0");
         assert!(AuthorshipLog::parse(&old).is_err());
         assert!(AuthorshipLog::parse("a.ts\n  x 1\n").is_err());
+    }
+
+    #[test]
+    fn a_note_claiming_millions_of_lines_is_refused() {
+        let meta =
+            "---\n{\"schema_version\": \"authorship/3.0.0\", \"base_commit_sha\": \"abc\"}\n";
+        let one = format!("a.ts\n  s_1::t_1 1-999999\n{meta}");
+        assert_eq!(
+            AuthorshipLog::parse(&one).unwrap().files[0].1[0]
+                .ranges
+                .len(),
+            999_999
+        );
+        let files: String = (0..5)
+            .map(|i| format!("f{i}.ts\n  s_1::t_1 1-999999\n"))
+            .collect();
+        assert!(AuthorshipLog::parse(&format!("{files}{meta}")).is_err());
+        assert!(AuthorshipLog::parse(&format!("a.ts\n  s_1::t_1 1-4000000000\n{meta}")).is_err());
     }
 }

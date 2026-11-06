@@ -846,6 +846,50 @@ fn sealing_merges_into_another_tools_note_on_the_commit() {
     });
 }
 
+/// Notes arrive with fetched refs. One whose ranges claim far more lines
+/// than its files have must cost no more than its size: blame and sealing
+/// walk runs only as far as the file goes, and a note over the cap is
+/// treated as unreadable (its lines stay unknown).
+#[test]
+fn a_note_claiming_millions_of_lines_costs_nothing() {
+    each_tool(|lab| {
+        lab.human_write("src/x.ts", "export const a = 1;\nexport const b = 2;\n");
+        let c = lab.commit("x");
+        let note = |ranges: &str, files: usize| {
+            let attest: String = (0..files)
+                .map(|i| {
+                    let path = if i == 0 {
+                        "src/x.ts".to_string()
+                    } else {
+                        format!("src/f{i}.ts")
+                    };
+                    format!("{path}\n  9f86d081884c7d65 {ranges}\n")
+                })
+                .collect();
+            format!(
+                "{attest}---\n{{\"schema_version\": \"authorship/3.0.0\", \"base_commit_sha\": \"{c}\", \"prompts\": {{\"9f86d081884c7d65\": {{\"agent_id\": {{\"tool\": \"cursor\", \"id\": \"c\", \"model\": \"m\"}}}}}}}}\n"
+            )
+        };
+        let started = std::time::Instant::now();
+        // Under the cap: read as runs, and both lines are cursor's.
+        lab.repo.set_note(AI_REF, &c, &note("1-999999", 3)).unwrap();
+        assert_eq!(authors(lab, "src/x.ts"), ["cursor", "cursor"]);
+        let eager = Blamer::eager(lab.repo.clone()).unwrap();
+        assert_eq!(eager.blame(Some(&lab.ledger), "src/x.ts").unwrap().len(), 2);
+        // A rebase carries them by reading only the two lines there are.
+        lab.git(&["commit", "-q", "--amend", "-m", "x, again"]);
+        assert_eq!(authors(lab, "src/x.ts"), ["cursor", "cursor"]);
+        // Over it: unreadable, so unknown.
+        let head = lab.head();
+        lab.repo
+            .set_note(AI_REF, &head, &note("1-999999", 6))
+            .unwrap();
+        assert_eq!(authors(lab, "src/x.ts"), ["?", "?"]);
+        let ms = started.elapsed().as_millis();
+        assert!(ms < 5000, "took {ms} ms");
+    });
+}
+
 #[test]
 fn sealing_never_removes_or_rewrites_a_note_braid_did_not_write() {
     each_tool(|lab| {

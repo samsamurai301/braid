@@ -116,57 +116,70 @@ impl Carried {
 fn read_source(repo: &Repo, commit: &str) -> Result<(Vec<Attributed>, Option<Metadata>)> {
     let (ai, braid) = read_notes(repo, commit)?;
     let braid = braid.unwrap_or_default();
-    let mut by_path: BTreeMap<String, Vec<(u32, String, Kind)>> = BTreeMap::new();
+    // Path → (lines, key, kind), as runs: a note's ranges are only walked
+    // as far as the file has lines.
+    let mut by_path: BTreeMap<String, Vec<(Ranges, String, Kind)>> = BTreeMap::new();
     if let Some(log) = &ai {
-        for (path, line, key) in log.lines() {
-            let kind = if key.starts_with("h_") {
-                Kind::Human
-            } else {
-                Kind::Ai
-            };
-            by_path
-                .entry(path.to_string())
-                .or_default()
-                .push((line, key.to_string(), kind));
+        for (path, entries) in &log.files {
+            for e in entries {
+                let kind = if e.key.starts_with("h_") {
+                    Kind::Human
+                } else {
+                    Kind::Ai
+                };
+                by_path.entry(path.clone()).or_default().push((
+                    e.ranges.clone(),
+                    e.key.clone(),
+                    kind,
+                ));
+            }
         }
     }
-    for (path, line, key) in braid.mixed_lines() {
-        by_path
-            .entry(path)
-            .or_default()
-            .push((line, key, Kind::Mixed));
+    for (path, by_key) in &braid.mixed {
+        for (key, ranges) in by_key {
+            if let Ok(r) = ranges.parse::<Ranges>() {
+                by_path
+                    .entry(path.clone())
+                    .or_default()
+                    .push((r, key.clone(), Kind::Mixed));
+            }
+        }
     }
+    let specs: Vec<String> = by_path.keys().map(|p| format!("{commit}:{p}")).collect();
+    let texts = repo.blobs(&specs)?;
     let mut out = Vec::new();
-    for (path, claims) in by_path {
-        let Some(bytes) = repo.show_file(commit, &path)? else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&bytes);
+    for ((path, claims), text) in by_path.into_iter().zip(texts) {
+        let Some(text) = text else { continue };
         let lines: Vec<&str> = text.lines().collect();
-        for (line, key, kind) in claims {
-            let Some(content) = lines.get(line.saturating_sub(1) as usize) else {
-                continue;
-            };
+        let last = u32::try_from(lines.len()).unwrap_or(u32::MAX);
+        for (ranges, key, kind) in claims {
             let (agent, person) = match ai.as_ref().and_then(|l| l.author(&key)) {
                 Some(Author::Agent(a)) => (Some(a), None),
                 Some(Author::Human(p)) => (None, Some(p)),
                 None => (braid.session(&key).map(|s| s.agent.clone()), None),
             };
             let grade = braid.grade(&key).unwrap_or(Grade::C);
-            let fp = Fingerprint::of(content);
-            out.push(Attributed {
-                path: path.clone(),
-                hash: line_hash(content),
-                sim: fp.sim,
-                tokens: fp.tokens,
-                kind,
-                grade,
-                braid_session: braid.session(&key).and_then(|s| s.session.clone()),
-                record: ai.as_ref().and_then(|l| l.record(&key)),
-                key,
-                agent,
-                person,
-            });
+            let braid_session = braid.session(&key).and_then(|s| s.session.clone());
+            let record = ai.as_ref().and_then(|l| l.record(&key));
+            for line in ranges.lines_upto(last) {
+                let Some(content) = lines.get(line.saturating_sub(1) as usize) else {
+                    continue;
+                };
+                let fp = Fingerprint::of(content);
+                out.push(Attributed {
+                    path: path.clone(),
+                    hash: line_hash(content),
+                    sim: fp.sim,
+                    tokens: fp.tokens,
+                    kind,
+                    grade,
+                    braid_session: braid_session.clone(),
+                    record: record.clone(),
+                    key: key.clone(),
+                    agent: agent.clone(),
+                    person: person.clone(),
+                });
+            }
         }
     }
     Ok((out, ai.map(|l| l.meta)))

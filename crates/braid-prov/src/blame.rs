@@ -13,6 +13,7 @@ use crate::braid_note::BraidNote;
 use crate::gitai::{Author, AuthorshipLog};
 use crate::hash::{ByHash, Fingerprint, FuzzyIndex, line_hash};
 use crate::ledger::{Ledger, Pending};
+use crate::ranges::Ranges;
 use crate::seal::read_notes;
 use crate::{AI_REF, AgentId, BRAID_REF, Grade, Kind, Result};
 
@@ -70,8 +71,10 @@ pub fn counts(lines: &[LineAuthor]) -> Counts {
 struct Noted {
     ai: Option<AuthorshipLog>,
     braid: BraidNote,
-    /// (path, line) → (key, kind)
-    index: HashMap<(String, u32), (String, Kind)>,
+    /// path → (lines, key, kind), in order of precedence: the last that
+    /// holds a line wins, and Git AI lines come after mixed ones. Kept as
+    /// runs, so a note's line count costs nothing.
+    index: HashMap<String, Vec<(Ranges, String, Kind)>>,
 }
 
 impl Noted {
@@ -82,21 +85,46 @@ impl Noted {
 
     fn new(ai: Option<AuthorshipLog>, braid: Option<BraidNote>) -> Noted {
         let braid = braid.unwrap_or_default();
-        let mut index = HashMap::new();
-        for (path, line, key) in braid.mixed_lines() {
-            index.insert((path, line), (key, Kind::Mixed));
+        let mut index: HashMap<String, Vec<(Ranges, String, Kind)>> = HashMap::new();
+        for (path, by_key) in &braid.mixed {
+            for (key, ranges) in by_key {
+                if let Ok(r) = ranges.parse::<Ranges>()
+                    && !r.is_empty()
+                {
+                    index
+                        .entry(path.clone())
+                        .or_default()
+                        .push((r, key.clone(), Kind::Mixed));
+                }
+            }
         }
         if let Some(log) = &ai {
-            for (path, line, key) in log.lines() {
-                let kind = if key.starts_with("h_") {
-                    Kind::Human
-                } else {
-                    Kind::Ai
-                };
-                index.insert((path.to_string(), line), (key.to_string(), kind));
+            for (path, entries) in &log.files {
+                for e in entries.iter().filter(|e| !e.ranges.is_empty()) {
+                    let kind = if e.key.starts_with("h_") {
+                        Kind::Human
+                    } else {
+                        Kind::Ai
+                    };
+                    index.entry(path.clone()).or_default().push((
+                        e.ranges.clone(),
+                        e.key.clone(),
+                        kind,
+                    ));
+                }
             }
         }
         Noted { ai, braid, index }
+    }
+
+    /// Who the notes say wrote `line` of `path`.
+    fn claim(&self, path: &str, line: u32) -> Option<(&str, Kind)> {
+        self.index
+            .get(path)?
+            .iter()
+            .rev()
+            .find(|(r, _, _)| r.contains(line))
+            .map(|(_, key, kind)| (key.as_str(), *kind))
     }
 }
 
@@ -179,7 +207,7 @@ impl Blamer {
             .collect();
         for (commit, noted) in notes.iter() {
             if history.contains(commit) {
-                out.extend(noted.index.keys().map(|(p, _)| p.clone()));
+                out.extend(noted.index.keys().cloned());
             }
         }
         Ok(out)
@@ -288,8 +316,8 @@ impl Blamer {
                 out.push(author);
                 continue;
             };
-            if let Some((key, kind)) = noted.index.get(&(b.orig_path, b.orig_line)) {
-                author.kind = *kind;
+            if let Some((key, kind)) = noted.claim(&b.orig_path, b.orig_line) {
+                author.kind = kind;
                 author.grade = noted.braid.grade(key).unwrap_or(Grade::C);
                 match noted.ai.as_ref().and_then(|l| l.author(key)) {
                     Some(Author::Agent(a)) => author.agent = Some(a),
