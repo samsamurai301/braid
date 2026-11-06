@@ -304,6 +304,27 @@ fn a_commit_seals_agent_lines_and_leaves_the_rest_unknown() {
 }
 
 #[test]
+fn sealing_a_commit_again_changes_nothing() {
+    each_tool(|lab| {
+        lab.agent_write("src/cart.ts", CART);
+        lab.human_write("src/cart.ts", &format!("{CART}// reviewed\n"));
+        lab.agent_write("src/m.ts", CART);
+        lab.human_write("src/m.ts", &CART.replace("item.price", "item.cost"));
+        let c = lab.commit("cart");
+        assert_eq!(lab.kinds("src/m.ts"), "ama");
+        let ai = lab.repo.note(AI_REF, &c).unwrap();
+        let braid = lab.repo.note(BRAID_REF, &c).unwrap();
+        assert!(ai.is_some() && braid.is_some());
+        // braidd sealed it and then the shim did too, or a hook ran twice.
+        carry::handle(Some(&lab.ledger), &lab.repo, &GitHook::PostCommit).unwrap();
+        assert_eq!(lab.repo.note(AI_REF, &c).unwrap(), ai);
+        assert_eq!(lab.repo.note(BRAID_REF, &c).unwrap(), braid);
+        assert_eq!(lab.kinds("src/cart.ts"), "aaa?");
+        assert_eq!(lab.kinds("src/m.ts"), "ama");
+    });
+}
+
+#[test]
 fn amend_keeps_attribution_and_drops_the_old_note() {
     each_tool(|lab| {
         lab.agent_write("src/cart.ts", CART);

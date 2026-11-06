@@ -107,6 +107,19 @@ pub fn post_commit(ledger: Option<&Ledger>, repo: &Repo) -> Result<Option<SealRe
     }
     let parent = meta.parents.first().cloned();
 
+    // Already sealed (braidd sealed it and then the shim did, or a hook ran
+    // twice): its own notes are the answer, so sealing again changes
+    // nothing. The ledger's lines for it were spent the first time.
+    if repo.note(BRAID_REF, &head)?.is_some() {
+        return Ok(Some(seal_commit(
+            ledger,
+            repo,
+            &meta,
+            std::slice::from_ref(&head),
+            Sources::Certain,
+        )?));
+    }
+
     // A cherry-pick that went through has `CHERRY_PICK_HEAD` and a
     // `cherry-pick: …` reflog entry. One that stopped on a conflict is
     // finished by `git commit` or `cherry-pick --continue`, which remove
