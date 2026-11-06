@@ -1,8 +1,10 @@
 //! What each git hook means for provenance (ADR-012).
 //!
 //! - `post-commit`: seal the new commit from the ledger. A cherry-pick also
-//!   takes its source commit; a commit after `reset` may take the commits
-//!   the reset dropped. During a rebase nothing happens here.
+//!   takes its source commit (`CHERRY_PICK_HEAD`, else the `-x` line, else
+//!   a noted commit with the same author and date), including one finished
+//!   after a conflict; a commit after `reset` may take the commits the
+//!   reset dropped. During a rebase nothing happens here.
 //! - `post-rewrite`: seal every rewritten commit again from the commits it
 //!   replaced, by content. An `amend` inside a rebase is skipped: the
 //!   rebase's own mapping, at its end, covers it.
@@ -104,11 +106,20 @@ pub fn post_commit(ledger: Option<&Ledger>, repo: &Repo) -> Result<Option<SealRe
     }
     let parent = meta.parents.first().cloned();
 
+    // A cherry-pick that went through has `CHERRY_PICK_HEAD` and a
+    // `cherry-pick: …` reflog entry. One that stopped on a conflict is
+    // finished by `git commit` or `cherry-pick --continue`, which remove
+    // `CHERRY_PICK_HEAD` before post-commit runs and log `commit
+    // (cherry-pick): …`.
     let picked = std::fs::read_to_string(git_dir.join("CHERRY_PICK_HEAD"))
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    if subject.starts_with("cherry-pick") || picked.is_some() {
+        .filter(|s| !s.is_empty())
+        .or_else(|| picked_from(&meta.message));
+    if subject.starts_with("cherry-pick")
+        || subject.starts_with("commit (cherry-pick)")
+        || picked.is_some()
+    {
         let sources = match picked {
             Some(p) => vec![p],
             None => same_author_and_date(repo, &meta, parent.as_deref())?,
@@ -150,6 +161,18 @@ pub fn post_commit(ledger: Option<&Ledger>, repo: &Repo) -> Result<Option<SealRe
         &sources,
         Sources::Likely,
     )?))
+}
+
+/// The source `cherry-pick -x` names in the message: the last
+/// `(cherry picked from commit <sha>)` line.
+fn picked_from(message: &str) -> Option<String> {
+    message.lines().rev().find_map(|l| {
+        let sha = l
+            .trim()
+            .strip_prefix("(cherry picked from commit ")?
+            .strip_suffix(')')?;
+        (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_string())
+    })
 }
 
 /// Noted commits with this commit's author and author date that aren't

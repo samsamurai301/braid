@@ -53,6 +53,13 @@ struct Lab {
 }
 
 fn run_git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
+    let (ok, out) = try_git(dir, args, env);
+    assert!(ok, "git {args:?}: {out}");
+    out
+}
+
+/// Runs git and says whether it succeeded, with its output.
+fn try_git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -74,13 +81,21 @@ fn run_git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    if out.status.success() {
+        (
+            true,
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        )
+    } else {
+        (
+            false,
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    }
 }
 
 impl Lab {
@@ -141,6 +156,12 @@ impl Lab {
 
     fn git_env(&self, args: &[&str], env: &[(&str, &str)]) -> String {
         run_git(&self.dir, args, env)
+    }
+
+    /// Runs git expecting it to stop, as a conflict does.
+    fn git_stops(&self, args: &[&str]) {
+        let (ok, out) = try_git(&self.dir, args, &[]);
+        assert!(!ok, "git {args:?} was expected to stop: {out}");
     }
 
     fn read(&self, path: &str) -> String {
@@ -390,6 +411,45 @@ fn cherry_pick_carries_attribution_to_the_new_commit() {
         // The source keeps its note.
         assert!(lab.note(&c).is_some());
     });
+}
+
+/// A cherry-pick that stops on a conflict is finished by `git commit` or
+/// `cherry-pick --continue`; either way `CHERRY_PICK_HEAD` is gone by
+/// post-commit and the reflog says `commit (cherry-pick): …`. With `-x`
+/// the message names the source even when the author date changed.
+#[test]
+fn a_cherry_pick_finished_after_a_conflict_carries_attribution() {
+    let finishes: [(&str, &[&str]); 3] = [
+        ("", &["commit", "-q", "--no-edit"]),
+        ("", &["cherry-pick", "--continue"]),
+        (
+            "-x",
+            &["commit", "-q", "--no-edit", "--date=2001-02-03T04:05:06"],
+        ),
+    ];
+    for (pick, finish) in finishes {
+        each_tool(|lab| {
+            lab.human_write("c.txt", "base\n");
+            lab.commit("c base");
+            lab.git(&["checkout", "-qb", "feat"]);
+            lab.agent_write("src/y.ts", CART);
+            lab.human_write("c.txt", "feat\n");
+            let c = lab.commit("feat");
+            lab.git(&["checkout", "-q", "main"]);
+            lab.human_write("c.txt", "main\n");
+            lab.commit("main");
+            let pick: Vec<&str> = ["cherry-pick", pick, &c]
+                .into_iter()
+                .filter(|a| !a.is_empty())
+                .collect();
+            lab.git_stops(&pick);
+            lab.human_write("c.txt", "resolved\n");
+            lab.git(&["add", "-A"]);
+            lab.git(finish);
+            assert_ne!(lab.head(), c);
+            assert_eq!(lab.kinds("src/y.ts"), "aaa", "{pick:?}, then {finish:?}");
+        });
+    }
 }
 
 #[test]
