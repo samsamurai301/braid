@@ -1,0 +1,8 @@
+{
+  "session_id": "thr_6e2f0b1c9a",
+  "transcript_path": "/home/dev/.codex/sessions/2026/11/06/rollout-thr_6e2f0b1c9a.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "model": "gpt-5.5-codex",
+  "hook_event_name": "SessionStart",
+  "source": "startup"
+}

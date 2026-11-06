@@ -1,0 +1,17 @@
+{
+  "session_id": "thr_6e2f0b1c9a",
+  "transcript_path": "/home/dev/.codex/sessions/2026/11/06/rollout-thr_6e2f0b1c9a.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "model": "gpt-5.5-codex",
+  "hook_event_name": "PostToolUse",
+  "turn_id": "turn_1",
+  "tool_name": "apply_patch",
+  "tool_use_id": "call_1",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Add File: hello.ts\n+export function hello(): string {\n+  return 'hi';\n+}\n*** End Patch\n"
+  },
+  "tool_response": {
+    "success": true
+  },
+  "permission_mode": "workspace-write"
+}

@@ -1,0 +1,8 @@
+{
+  "session_id": "2c423559-5961-4c8f-916e-a1c17eeadd19",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-web/2c423559-5961-4c8f-916e-a1c17eeadd19.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "hook_event_name": "Notification",
+  "message": "Claude is waiting for your input",
+  "notification_type": "idle_prompt"
+}

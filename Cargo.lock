@@ -156,6 +156,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "braid-agents"
+version = "0.2.0"
+dependencies = [
+ "braid-git",
+ "braid-prov",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "ulid",
+]
+
+[[package]]
 name = "braid-cli"
 version = "0.2.0"
 dependencies = [

@@ -1,0 +1,37 @@
+{
+  "session_id": "bfacad57-9164-40df-a9e1-d94cc566caa4",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-web/bfacad57-9164-40df-a9e1-d94cc566caa4.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "prompt_id": "f6e8e530-d73d-4b3c-8e4d-09b72eba3016",
+  "permission_mode": "acceptEdits",
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "/home/dev/acme/web/README.md",
+    "content": "# demo\nA small cart module.\n"
+  },
+  "tool_response": {
+    "type": "update",
+    "filePath": "/home/dev/acme/web/README.md",
+    "content": "# demo\nA small cart module.\n",
+    "structuredPatch": [
+      {
+        "oldStart": 1,
+        "oldLines": 1,
+        "newStart": 1,
+        "newLines": 2,
+        "lines": [
+          " # demo",
+          "+A small cart module."
+        ]
+      }
+    ],
+    "originalFile": "# demo\n",
+    "userModified": false
+  },
+  "tool_use_id": "toolu_01K7LygGFR9xJtp6ZcoPXg2C",
+  "duration_ms": 5
+}

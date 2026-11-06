@@ -1,0 +1,9 @@
+{
+  "session_id": "2c423559-5961-4c8f-916e-a1c17eeadd19",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-web/2c423559-5961-4c8f-916e-a1c17eeadd19.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "prompt_id": "2fe8b17c-86e1-44dd-941e-0ff5856bf66c",
+  "permission_mode": "acceptEdits",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "Do exactly these three steps and nothing else. 1) Create a new file hello.ts containing: export function hello(): string { return 'hi'; } 2) Edit cart.ts so total returns items.reduce((sum, item) => sum + item.price, 0) instead of 0. 3) Run the shell command: npm test"
+}

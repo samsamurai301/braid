@@ -1,0 +1,16 @@
+{
+  "session_id": "2c423559-5961-4c8f-916e-a1c17eeadd19",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-web/2c423559-5961-4c8f-916e-a1c17eeadd19.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "prompt_id": "2fe8b17c-86e1-44dd-941e-0ff5856bf66c",
+  "permission_mode": "acceptEdits",
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Read",
+  "tool_input": {
+    "file_path": "/home/dev/acme/web/cart.ts"
+  },
+  "tool_use_id": "toolu_01B5N3jy2vfzs1CDEzkHGGGT"
+}

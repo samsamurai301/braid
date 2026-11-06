@@ -1,0 +1,25 @@
+{
+  "session_id": "2c423559-5961-4c8f-916e-a1c17eeadd19",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-web/2c423559-5961-4c8f-916e-a1c17eeadd19.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "permission_mode": "default",
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "npm test",
+    "description": "Run the test suite"
+  },
+  "permission_suggestions": [
+    {
+      "type": "addRules",
+      "rules": [
+        {
+          "toolName": "Bash",
+          "ruleContent": "npm test"
+        }
+      ],
+      "behavior": "allow",
+      "destination": "localSettings"
+    }
+  ]
+}
