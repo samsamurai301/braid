@@ -1,7 +1,7 @@
 <script lang="ts">
   import Info from '@lucide/svelte/icons/info';
   import { app } from '../app.svelte.ts';
-  import { formatNumber } from '../format.ts';
+  import { formatCount } from '../format.ts';
   import { AUTHORSHIP, CHANGE_STEPS, LENSES, percent } from '../map/lens.ts';
 
   let open = $state(false);
@@ -27,7 +27,11 @@
         {/each}
         {#if root && root.lines > 0}
           <span class="what">
-            Agents wrote {percent(root.ai, root.lines)}% of {formatNumber(root.lines)} lines
+            {#if root.ai + root.mixed + root.human === 0}
+              No evidence yet for any of {formatCount(root.lines, 'line')}
+            {:else}
+              Agents wrote {percent(root.ai, root.lines)}% of {formatCount(root.lines, 'line')}
+            {/if}
           </span>
         {/if}
       </div>

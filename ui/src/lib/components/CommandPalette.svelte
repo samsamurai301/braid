@@ -46,7 +46,6 @@
       {
         id: 'a:inbox',
         label: 'Show the inbox',
-        hint: 'A',
         kind: 'action',
         run: () => app.openAgents('inbox'),
       },

@@ -9,7 +9,7 @@
   import { api } from '../api.ts';
   import { app } from '../app.svelte.ts';
   import { accessibleName, markerClass, title } from '../agents.ts';
-  import { ago, facts, formatNumber } from '../format.ts';
+  import { ago, facts, formatCount, formatNumber } from '../format.ts';
   import { AUTHORSHIP, percent, unknownLines } from '../map/lens.ts';
   import { isContainer, type Kind, type MapNode, type NodeDetails } from '../types.ts';
 
@@ -131,16 +131,20 @@
         <div
           class="bd-ribbon"
           role="img"
-          aria-label={ribbon.map((r) => `${r.label}: ${formatNumber(r.lines)} lines`).join(', ')}
+          aria-label={ribbon.map((r) => `${r.label}: ${formatCount(r.lines, 'line')}`).join('; ')}
         >
           {#each ribbon as r (r.kind)}
             <i class="bd-auth bd-auth--{r.kind}" style:flex={r.lines} title="{r.title}: {formatNumber(r.lines)}"></i>
           {/each}
         </div>
         <p class="numbers">
-          {percent(node.ai, node.lines)}% by agents · {formatNumber(node.ai)} of {formatNumber(node.lines)} lines{#if node.mixed}
-            · {formatNumber(node.mixed)} changed by a person afterwards{/if}{#if node.human}
-            · {formatNumber(node.human)} by people{/if}
+          {#if node.ai + node.mixed + node.human === 0}
+            No evidence yet for any of these {formatCount(node.lines, 'line')}
+          {:else}
+            {percent(node.ai, node.lines)}% by agents · {formatNumber(node.ai)} of {formatCount(node.lines, 'line')}{#if node.mixed}
+              · {formatNumber(node.mixed)} changed by a person afterwards{/if}{#if node.human}
+              · {formatNumber(node.human)} by people{/if}
+          {/if}
         </p>
         <div class="bd-authkey">
           {#each AUTHORSHIP as a (a.kind)}
