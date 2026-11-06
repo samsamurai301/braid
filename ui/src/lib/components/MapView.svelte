@@ -7,8 +7,9 @@
   import { css, readPalette, type Palette } from '../map/palette.ts';
   import { Renderer } from '../map/renderer.ts';
   import { buildScene } from '../map/scene.ts';
-  import { isContainer, type MapNode } from '../types.ts';
+  import { isContainer, type MapNode, type Session } from '../types.ts';
   import { describe, facts } from '../format.ts';
+  import { accessibleName, markerClass, markerHost } from '../agents.ts';
 
   /** Containers this big on screen get their children loaded. */
   const OPEN_PX = 64;
@@ -38,6 +39,26 @@
   let cardTimer: ReturnType<typeof setTimeout> | null = null;
   let drag: { x: number; y: number; view: View; moved: boolean } | null = null;
   let dragging = $state(false);
+
+  interface Marker {
+    id: string;
+    x: number;
+    y: number;
+    label: string;
+    cls: string;
+    mono: string;
+    session: Session | null;
+    glide: boolean;
+  }
+  /** Agents on the map, placed each frame from the camera. */
+  let markers = $state<Marker[]>([]);
+  let markerKey = '';
+  /** Which region each session's marker last sat on, and since when. */
+  const hosts = new Map<string, { host: string; at: number }>();
+  const MARKER = 28;
+  const MARKER_GAP = 4;
+  const MARKER_PAD = 6;
+  const GLIDE_MS = 200;
 
   const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -85,6 +106,86 @@
     const dpr = devicePixelRatio || 1;
     renderer.draw([cam.x - origin[0], cam.y - origin[1]], cam.scale, cam.width, cam.height, dpr, palette);
     drawLabels(dpr);
+    placeMarkers();
+  }
+
+  /** Puts each live session's marker on its region's top-right corner. */
+  function placeMarkers(): void {
+    const graph = app.graph;
+    const live = app.sessions.filter((s) => s.state !== 'ended' && s.target.length > 0);
+    const side = (id: string) => {
+      const n = graph.get(id);
+      return n ? Math.min(n.rect[2], n.rect[3]) * cam.scale : 0;
+    };
+    const now = performance.now();
+    const groups = new Map<string, Session[]>();
+    for (const s of live) {
+      const host = markerHost(graph, s, side);
+      if (!host) continue;
+      const prev = hosts.get(s.id);
+      if (!prev || prev.host !== host) hosts.set(s.id, { host, at: prev ? now : -Infinity });
+      const g = groups.get(host);
+      if (g) g.push(s);
+      else groups.set(host, [s]);
+    }
+    for (const id of [...hosts.keys()]) if (!live.some((s) => s.id === id)) hosts.delete(id);
+
+    const out: Marker[] = [];
+    let gliding = false;
+    for (const [host, list] of groups) {
+      const n = graph.get(host);
+      if (!n) continue;
+      const [sx, sy] = cam.toScreen(n.rect[0], n.rect[1]);
+      const sw = n.rect[2] * cam.scale;
+      const sh = n.rect[3] * cam.scale;
+      if (sx > cam.width || sy > cam.height || sx + sw < 0 || sy + sh < 0) continue;
+      // Corner of the part in view, so a marker stays on screen like a label.
+      const right = Math.min(sx + sw, cam.width) - MARKER_PAD;
+      const top = Math.max(sy, 0) + MARKER_PAD;
+      list.sort((a, b) => Number(b.inbox) - Number(a.inbox) || a.started - b.started);
+      const shown = list.length > 3 ? list.slice(0, 2) : list;
+      shown.forEach((s, i) => {
+        const glide = now - (hosts.get(s.id)?.at ?? -Infinity) < GLIDE_MS + 20;
+        gliding ||= glide;
+        out.push({
+          id: s.id,
+          x: right - MARKER - i * (MARKER + MARKER_GAP),
+          y: top,
+          label: accessibleName(s),
+          cls: markerClass(s),
+          mono: s.monogram,
+          session: s,
+          glide,
+        });
+      });
+      if (list.length > 3) {
+        out.push({
+          id: `more:${host}`,
+          x: right - MARKER - 2 * (MARKER + MARKER_GAP),
+          y: top,
+          label: `${list.length - 2} more agents here`,
+          cls: 'bd-agent bd-agent--done',
+          mono: `+${list.length - 2}`,
+          session: null,
+          glide: false,
+        });
+      }
+    }
+    const key = out.map((m) => `${m.id}:${Math.round(m.x)}:${Math.round(m.y)}:${m.cls}:${m.label}:${m.glide}`).join('|');
+    if (key !== markerKey) {
+      markerKey = key;
+      markers = out;
+    }
+    if (gliding) setTimeout(request, GLIDE_MS + 40);
+  }
+
+  function pickMarker(m: Marker): void {
+    if (m.session) {
+      app.showSession(m.session);
+      app.openAgents(m.session.inbox ? 'inbox' : 'fleet');
+    } else {
+      app.openAgents('fleet');
+    }
   }
 
   function frameRoot(root: MapNode): void {
@@ -380,6 +481,12 @@
     };
   });
 
+  // Sessions moved or changed state: place their markers again.
+  $effect(() => {
+    void app.sessions;
+    request();
+  });
+
   // Data, selection, hover or lens changed: rebuild instances.
   $effect(() => {
     void app.rev;
@@ -454,6 +561,21 @@
     </div>
   {/if}
 
+  <div class="markers" role="group" aria-label="Agents on the map">
+    {#each markers as m (m.id)}
+      <button
+        class="{m.cls} marker"
+        class:glide={m.glide}
+        style:transform="translate({m.x}px, {m.y}px)"
+        aria-label={m.label}
+        title={m.label}
+        onpointerdown={(e) => e.stopPropagation()}
+        ondblclick={(e) => e.stopPropagation()}
+        onclick={() => pickMarker(m)}>{m.mono}</button
+      >
+    {/each}
+  </div>
+
   <div class="sr-only" aria-live="polite">{announcement}</div>
 </div>
 
@@ -510,6 +632,28 @@
   .facts {
     color: var(--ink-muted);
     font-variant-numeric: tabular-nums;
+  }
+  .markers {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .marker {
+    position: absolute;
+    left: 0;
+    top: 0;
+    padding: 0;
+    border: 0;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+  .marker.glide {
+    transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .marker:focus-visible {
+    outline: var(--stroke-strong) solid var(--accent);
+    outline-offset: 2px;
   }
   .failure {
     position: absolute;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import InboxIcon from '@lucide/svelte/icons/inbox';
   import PanelRight from '@lucide/svelte/icons/panel-right';
   import Search from '@lucide/svelte/icons/search';
   import { app } from '../app.svelte.ts';
@@ -33,6 +34,14 @@
   function go(n: MapNode): void {
     app.select(n.id);
     app.controls?.flyTo(n.id);
+  }
+
+  const waiting = $derived(app.sessions.filter((s) => s.inbox).length);
+  const live = $derived(app.sessions.filter((s) => s.state !== 'ended').length);
+
+  function toggleAgents(): void {
+    if (app.agents) app.agents = false;
+    else app.openAgents(waiting > 0 ? 'inbox' : app.agentsTab);
   }
 
   function openPalette(mode: 'search' | 'workspaces'): void {
@@ -107,6 +116,24 @@
       <span class="totals" title="Lines changed in the last 24 hours, across {formatNumber(root.files)} files">
         <strong>{formatNumber(root.changes)}</strong> {root.changes === 1 ? 'line' : 'lines'} changed in 24 h
       </span>
+    {/if}
+    {#if app.phase === 'ready'}
+      <button
+        class="agents-toggle bd-btn bd-btn--ghost"
+        aria-pressed={app.agents}
+        aria-label={waiting > 0 ? `Agents panel, ${waiting} need${waiting === 1 ? 's' : ''} you` : 'Agents panel'}
+        aria-keyshortcuts="A"
+        title="Agents: inbox and fleet (A)"
+        onclick={toggleAgents}
+      >
+        <InboxIcon size={20} strokeWidth={1.5} aria-hidden="true" />
+        <span class="agents-label">Agents</span>
+        {#if waiting > 0}
+          <span class="bd-badge bd-badge--warn">{waiting} need{waiting === 1 ? 's' : ''} you</span>
+        {:else if live > 0}
+          <span class="live">{live} live</span>
+        {/if}
+      </button>
     {/if}
     <button
       class="panel-toggle bd-btn bd-btn--ghost"
@@ -255,10 +282,24 @@
     justify-content: center;
     color: var(--ink-muted);
   }
-  .panel-toggle[aria-pressed='true'] {
+  .panel-toggle[aria-pressed='true'],
+  .agents-toggle[aria-pressed='true'] {
     background: var(--accent-soft);
     color: var(--ink);
   }
+  .agents-toggle {
+    color: var(--ink-muted);
+    padding: 0 var(--space-2);
+  }
+  .agents-label {
+    color: var(--ink);
+  }
+  .live {
+    font: var(--code-sm);
+    color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .agents-toggle:focus-visible,
   .panel-toggle:focus-visible,
   .crumb:focus-visible,
   .ws:focus-visible {
@@ -272,6 +313,8 @@
     }
   }
   @media (max-width: 860px) {
+    .agents-label,
+    .live,
     .search-text,
     .search kbd {
       display: none;

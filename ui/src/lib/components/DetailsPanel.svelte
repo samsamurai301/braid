@@ -8,6 +8,7 @@
   import X from '@lucide/svelte/icons/x';
   import { api } from '../api.ts';
   import { app } from '../app.svelte.ts';
+  import { accessibleName, markerClass, title } from '../agents.ts';
   import { ago, facts, formatNumber } from '../format.ts';
   import { AUTHORSHIP, percent, unknownLines } from '../map/lens.ts';
   import { isContainer, type Kind, type MapNode, type NodeDetails } from '../types.ts';
@@ -81,6 +82,9 @@
     return AUTHORSHIP.map((a) => ({ ...a, lines: counts[a.kind] ?? 0 })).filter((a) => a.lines > 0);
   });
 
+  /** Sessions working in or below this node. */
+  const here = $derived(node ? app.sessions.filter((s) => s.state !== 'ended' && s.target.includes(node.id)) : []);
+
   async function copyPath(): Promise<void> {
     if (!node) return;
     try {
@@ -147,6 +151,23 @@
           Unknown lines have no evidence either way and are never counted as human. <code>braid blame</code> shows each
           line with its evidence grade.
         </p>
+      </section>
+    {/if}
+
+    {#if here.length}
+      <section>
+        <h3>Agents here</h3>
+        <ul class="rows">
+          {#each here as s (s.id)}
+            <li>
+              <button class="row agent" aria-label={accessibleName(s)} onclick={() => app.showSession(s)}>
+                <span class={markerClass(s)} aria-hidden="true">{s.monogram}</span>
+                <span class="name">{title(s)}</span>
+                <span class="num">{s.file ?? ''}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
       </section>
     {/if}
 
@@ -328,6 +349,16 @@
   .numbers {
     margin: 0;
     font-variant-numeric: tabular-nums;
+  }
+  .agent {
+    align-items: center;
+    justify-content: flex-start;
+  }
+  .agent .num {
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .commits li {
     display: grid;

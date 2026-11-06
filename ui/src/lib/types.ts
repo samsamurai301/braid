@@ -25,10 +25,51 @@ export interface MapNode {
   human: number;
 }
 
+export type SessionState = 'idle' | 'working' | 'waiting' | 'ready' | 'ended';
+
+/** One agent session, as braid-stream sends it. */
+export interface Session {
+  id: string;
+  /** `claude-code` or `codex`. */
+  agent: string;
+  /** "Claude Code", "Codex". */
+  name: string;
+  /** "CC", "CX". */
+  monogram: string;
+  model: string | null;
+  state: SessionState;
+  reason: 'permission' | 'input' | null;
+  /** "Wants to run npm test". */
+  summary: string | null;
+  /** The state is Braid's guess. */
+  guessed: boolean;
+  seen: boolean;
+  /** Waiting on the person, or finished and not seen. */
+  inbox: boolean;
+  repo: string | null;
+  repo_name: string | null;
+  branch: string | null;
+  worktree: string | null;
+  cwd: string;
+  /** Node IDs from the workspace down to where its marker goes. */
+  target: string[];
+  file: string | null;
+  files: string[];
+  edited: number;
+  added: number;
+  removed: number;
+  /** Unix milliseconds. */
+  started: number;
+  since: number;
+  last: number;
+  focusable: boolean;
+}
+
 export type ServerMsg =
   | { t: 'snapshot'; ws: string; version: number; root: string; world: [number, number]; nodes: MapNode[] }
   | { t: 'diff'; ws: string; from: number; to: number; upserts: MapNode[]; removes: string[] }
   | { t: 'nodes'; ws: string; version: number; nodes: MapNode[] }
+  | { t: 'sessions'; ws: string; sessions: Session[] }
   | { t: 'error'; message: string };
 
 export type ClientMsg =

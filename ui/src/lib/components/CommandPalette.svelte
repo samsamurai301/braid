@@ -6,6 +6,7 @@
   import Package from '@lucide/svelte/icons/package';
   import Search from '@lucide/svelte/icons/search';
   import Zap from '@lucide/svelte/icons/zap';
+  import { context, needs } from '../agents.ts';
   import { api } from '../api.ts';
   import { app } from '../app.svelte.ts';
   import type { Hit, Kind } from '../types.ts';
@@ -43,6 +44,14 @@
       { id: 'a:changes', label: 'Changes lens', hint: '1', kind: 'action', run: () => (app.lens = 'changes') },
       { id: 'a:ai', label: 'AI share lens', hint: '2', kind: 'action', run: () => (app.lens = 'ai') },
       {
+        id: 'a:inbox',
+        label: 'Show the inbox',
+        hint: 'A',
+        kind: 'action',
+        run: () => app.openAgents('inbox'),
+      },
+      { id: 'a:fleet', label: 'Show the fleet', kind: 'action', run: () => app.openAgents('fleet') },
+      {
         id: 'a:panel',
         label: app.panel ? 'Hide details' : 'Show details',
         hint: 'I',
@@ -63,6 +72,18 @@
       { id: 'a:light', label: 'Theme: light', kind: 'action', run: () => app.setTheme('light') },
       { id: 'a:dark', label: 'Theme: dark', kind: 'action', run: () => app.setTheme('dark') },
     ];
+    for (const s of app.sessions.filter((x) => x.inbox)) {
+      list.push({
+        id: `s:${s.id}`,
+        label: `${s.name}: ${needs(s)}`,
+        detail: context(s),
+        kind: 'action',
+        run: () => {
+          app.showSession(s);
+          app.openAgents('inbox');
+        },
+      });
+    }
     for (const w of app.workspaces) {
       if (w.id === app.ws) continue;
       list.push({

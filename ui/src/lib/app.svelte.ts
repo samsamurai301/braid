@@ -4,7 +4,7 @@ import { api, currentToken, signIn } from './api.ts';
 import { Graph } from './graph.ts';
 import type { LensId } from './map/lens.ts';
 import { Stream, type StreamStatus } from './stream.ts';
-import type { ServerMsg, WorkspaceInfo } from './types.ts';
+import type { ServerMsg, Session, WorkspaceInfo } from './types.ts';
 
 export type Theme = 'system' | 'light' | 'dark';
 export type Phase = 'starting' | 'signin' | 'expired' | 'unreachable' | 'empty' | 'ready';
@@ -45,6 +45,13 @@ class App {
   theme = $state<Theme>(loadTheme());
   /** The palette opens on workspaces instead of search. */
   paletteMode = $state<'search' | 'workspaces'>('search');
+  /** Agent sessions in this workspace, as the daemon last sent them. */
+  sessions = $state<Session[]>([]);
+  /** The floating agents panel (inbox and fleet). */
+  agents = $state(false);
+  agentsTab = $state<'inbox' | 'fleet'>('inbox');
+  /** The session last picked from a marker or a card. */
+  session = $state<string | null>(null);
 
   controls: MapControls | null = null;
   private stream: Stream | null = null;
@@ -93,6 +100,8 @@ class App {
     this.selected = null;
     this.hovered = null;
     this.panel = false;
+    this.sessions = [];
+    this.session = null;
     this.ws = id;
     this.phase = 'ready';
     this.rev++;
@@ -109,6 +118,10 @@ class App {
   private onMessage(msg: ServerMsg): void {
     if (msg.t === 'error') {
       this.message = msg.message;
+      return;
+    }
+    if (msg.t === 'sessions') {
+      if (msg.ws === this.ws) this.sessions = msg.sessions;
       return;
     }
     if (this.graph.apply(msg) === 'gap') {
@@ -157,6 +170,29 @@ class App {
     } catch {
       // Not persisted; still applied.
     }
+  }
+
+  /** Picks a session: shows where it works on the map. */
+  showSession(s: Session): void {
+    this.session = s.id;
+    const target = s.target[s.target.length - 1];
+    if (target) this.flyTo(target, s.target);
+  }
+
+  /** Opens the agents panel on a tab. */
+  openAgents(tab: 'inbox' | 'fleet' = this.agentsTab): void {
+    this.agentsTab = tab;
+    this.agents = true;
+  }
+
+  /** Takes a finished turn out of the inbox. It tells the agent nothing. */
+  async seen(id: string): Promise<void> {
+    await api(`/v1/sessions/${encodeURIComponent(id)}/seen`, { method: 'POST' });
+  }
+
+  /** Brings the session's terminal forward. Answering happens there. */
+  async jump(id: string): Promise<{ focused: boolean; message: string; cwd: string }> {
+    return api(`/v1/sessions/${encodeURIComponent(id)}/focus`, { method: 'POST' });
   }
 
   async tidy(): Promise<void> {

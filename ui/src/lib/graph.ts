@@ -47,6 +47,7 @@ export class Graph {
         for (const id of msg.removes) this.remove(id);
         this.version = msg.to;
         return 'ok';
+      case 'sessions':
       case 'error':
         return 'ok';
     }

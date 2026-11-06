@@ -4,6 +4,7 @@
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import DetailsPanel from './lib/components/DetailsPanel.svelte';
   import Legend from './lib/components/Legend.svelte';
+  import AgentsPanel from './lib/components/AgentsPanel.svelte';
   import MapView from './lib/components/MapView.svelte';
   import StatusLayer from './lib/components/StatusLayer.svelte';
   import TopBar from './lib/components/TopBar.svelte';
@@ -104,7 +105,9 @@
     if (app.palette || typing(e.target) || app.phase !== 'ready') return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target as HTMLElement | null;
-    const onMap = !target || target === document.body || !!target.closest?.('.map');
+    // Buttons on the map (agent markers) keep their own Enter and Space.
+    const onMap =
+      !target || target === document.body || (!!target.closest?.('.map') && !target.closest?.('button'));
     const arrows: Record<string, Dir> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
     const dir = arrows[e.key];
     if (dir && onMap) {
@@ -140,8 +143,20 @@
       case '2':
         app.lens = 'ai';
         break;
+      case 'a':
+      case 'A':
+        if (app.agents) app.agents = false;
+        else {
+          app.openAgents();
+          queueMicrotask(() => document.querySelector<HTMLElement>('.agents [role="tab"][aria-selected="true"]')?.focus());
+        }
+        break;
       case 'Escape':
-        if (app.panel) app.panel = false;
+        if (app.agents && target?.closest?.('.agents')) {
+          app.agents = false;
+          document.querySelector<HTMLElement>('.map')?.focus();
+        } else if (app.panel) app.panel = false;
+        else if (app.agents) app.agents = false;
         else if (onMap) up();
         break;
       case 'Enter':
@@ -172,6 +187,9 @@
       <ZoomControls />
       {#if app.panel}
         <DetailsPanel />
+      {/if}
+      {#if app.agents}
+        <AgentsPanel />
       {/if}
     {/if}
     <StatusLayer />

@@ -5,6 +5,7 @@ import { Graph } from '../src/lib/graph.ts';
 import type { MapNode, ServerMsg } from '../src/lib/types.ts';
 
 const fixture = new URL('../../crates/braid-stream/tests/fixtures/snapshot.msgpack', import.meta.url);
+const sessionsFixture = new URL('../../crates/braid-stream/tests/fixtures/sessions.msgpack', import.meta.url);
 
 function node(id: string, kind: MapNode['kind'], parent: string | null, name: string, changes = 0): MapNode {
   return { id, kind, parent, name, path: name, lines: 10, files: kind === 'file' ? 1 : 0, changes, binary: false, kids: 0, rect: [0, 0, 10, 10], ai: 0, mixed: 0, human: 0 };
@@ -28,6 +29,30 @@ describe('the stream protocol', () => {
     expect(g.depth('R')).toBe(1);
     expect(g.depth('F')).toBe(2);
     expect(g.displayPath('F')).toBe('web/src/useCart.ts');
+  });
+});
+
+describe('the sessions frame', () => {
+  it('decodes the fleet braid-stream encodes, and leaves the map alone', () => {
+    const msg = decode(readFileSync(sessionsFixture)) as ServerMsg;
+    expect(msg.t).toBe('sessions');
+    if (msg.t !== 'sessions') return;
+    const [cc, cx] = msg.sessions;
+    expect(cc).toMatchObject({
+      name: 'Claude Code',
+      monogram: 'CC',
+      state: 'waiting',
+      reason: 'permission',
+      summary: 'Wants to run npm test',
+      inbox: true,
+      worktree: 'cart',
+      target: ['W', 'G', 'R', 'F'],
+      focusable: true,
+    });
+    expect(cx).toMatchObject({ agent: 'codex', state: 'working', model: null, reason: null, inbox: false });
+    const g = new Graph();
+    expect(g.apply(msg)).toBe('ok');
+    expect(g.nodes.size).toBe(0);
   });
 });
 
