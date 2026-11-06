@@ -324,6 +324,45 @@ fn notes_of_reads_several_refs_at_once_even_with_fanout() {
 }
 
 #[test]
+fn stashes_and_blobs_read_what_a_stash_put_aside() {
+    let (tmp, repo) = new_repo();
+    write(tmp.path(), "a.ts", "x\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "first"]);
+    assert!(repo.stashes(10).unwrap().is_empty());
+    write(tmp.path(), "a.ts", "x\nstashed\n");
+    write(tmp.path(), "new.ts", "untracked\n");
+    git(tmp.path(), &["stash", "-q", "-u"]);
+    write(tmp.path(), "a.ts", "x\nsecond\n");
+    git(tmp.path(), &["stash", "-q"]);
+    let stashes = repo.stashes(10).unwrap();
+    assert_eq!(stashes.len(), 2);
+    let (newest, oldest) = (&stashes[0], &stashes[1]);
+    let specs = vec![
+        format!("{newest}:a.ts"),
+        format!("{oldest}:a.ts"),
+        format!("{oldest}^3:new.ts"),
+        format!("{newest}^3:new.ts"),
+        "HEAD:a.ts".to_string(),
+        "HEAD:with\nnewline".to_string(),
+        "HEAD:missing.ts".to_string(),
+    ];
+    assert_eq!(
+        repo.blobs(&specs).unwrap(),
+        vec![
+            Some("x\nsecond\n".to_string()),
+            Some("x\nstashed\n".to_string()),
+            Some("untracked\n".to_string()),
+            None,
+            Some("x\n".to_string()),
+            None,
+            None,
+        ]
+    );
+    assert_eq!(repo.stashes(1).unwrap(), vec![newest.clone()]);
+}
+
+#[test]
 fn blame_sees_committed_and_working_tree_lines() {
     let (tmp, repo) = new_repo();
     write(tmp.path(), "a.ts", "one\ntwo\n");

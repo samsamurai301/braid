@@ -210,21 +210,19 @@ impl Repo {
         // directories once it holds many notes ("fanout"); ask for each
         // depth and take the one that exists.
         const DEPTHS: usize = 5;
-        let mut input = String::new();
+        let mut specs = Vec::with_capacity(refs.len() * DEPTHS);
         for r in refs {
             for depth in 0..DEPTHS {
-                input.push_str(r);
-                input.push(':');
+                let mut spec = format!("{r}:");
                 for d in 0..depth {
-                    input.push_str(&commit[d * 2..d * 2 + 2]);
-                    input.push('/');
+                    spec.push_str(&commit[d * 2..d * 2 + 2]);
+                    spec.push('/');
                 }
-                input.push_str(&commit[depth * 2..]);
-                input.push('\n');
+                spec.push_str(&commit[depth * 2..]);
+                specs.push(spec);
             }
         }
-        let out = self.run_with_input(&["cat-file", "--batch"], input.as_bytes(), &[0])?;
-        let objects = parse_batch(&out);
+        let objects = self.blobs(&specs)?;
         Ok(refs
             .iter()
             .enumerate()
@@ -235,6 +233,51 @@ impl Repo {
                     .take(DEPTHS)
                     .find_map(|o| o.clone())
             })
+            .collect())
+    }
+
+    /// The text of several blobs named `<rev>:<path>`, in one git call: one
+    /// entry per spec, None where there's no such blob. A spec with a
+    /// newline can't be asked for and gets None.
+    pub fn blobs(&self, specs: &[String]) -> Result<Vec<Option<String>>> {
+        let asked: Vec<&String> = specs.iter().filter(|s| !s.contains('\n')).collect();
+        if asked.is_empty() {
+            return Ok(vec![None; specs.len()]);
+        }
+        let mut input = String::new();
+        for s in &asked {
+            input.push_str(s);
+            input.push('\n');
+        }
+        let out = self.run_with_input(&["cat-file", "--batch"], input.as_bytes(), &[0])?;
+        let mut found = parse_batch(&out).into_iter();
+        Ok(specs
+            .iter()
+            .map(|s| {
+                if s.contains('\n') {
+                    None
+                } else {
+                    found.next().flatten()
+                }
+            })
+            .collect())
+    }
+
+    /// The stash entries, newest first, at most `limit`: each a commit
+    /// whose tree is the stashed working tree, with the index as its second
+    /// parent and untracked files (`-u`) as its third.
+    pub fn stashes(&self, limit: usize) -> Result<Vec<String>> {
+        let count = format!("-n{limit}");
+        let Some(out) =
+            self.run_ok(&["reflog", "show", &count, "--format=%H", "refs/stash", "--"])?
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.len() == 40)
+            .map(str::to_string)
             .collect())
     }
 

@@ -571,6 +571,59 @@ fn an_exact_match_is_never_taken_by_a_close_one() {
     });
 }
 
+const SEVEN: &str = "// top\n// 1\n// 2\n// 3\n// 4\n// 5\n// bottom\n";
+const AGENT_TWO: &str = "export const agentOne = 1;\nexport const agentTwo = 2;\n";
+
+/// `git stash`, a commit, `git stash pop`: the agent's lines were off the
+/// disk while the commit was sealed, and must still be the agent's after.
+#[test]
+fn stashed_agent_work_survives_a_commit_made_meanwhile() {
+    each_tool(|lab| {
+        lab.human_write("src/f.ts", SEVEN);
+        lab.commit("f");
+        lab.agent_append("src/f.ts", AGENT_TWO);
+        lab.git(&["stash", "-q"]);
+        lab.human_write("src/f.ts", &SEVEN.replace("top", "TOP"));
+        lab.commit("typo");
+        lab.git(&["stash", "pop", "-q"]);
+        assert_eq!(lab.kinds("src/f.ts"), "???????aa");
+        lab.commit("agent work");
+        assert_eq!(lab.kinds("src/f.ts"), "???????aa");
+
+        // Once the stash is gone, so are lines that never came back.
+        lab.agent_append("src/f.ts", "export const dropped = 3;\n");
+        lab.git(&["stash", "-q"]);
+        lab.git(&["stash", "drop", "-q"]);
+        lab.human_write(
+            "src/f.ts",
+            &format!("{}{AGENT_TWO}// more\n", SEVEN.replace("top", "TOP")),
+        );
+        lab.commit("more");
+        assert!(lab.ledger.pending(&lab.dir, None).unwrap().is_empty());
+    });
+}
+
+/// `rebase --autostash` puts the agent's uncommitted lines aside while it
+/// replays commits, and back after.
+#[test]
+fn autostashed_agent_work_survives_a_rebase() {
+    each_tool(|lab| {
+        lab.human_write("src/f.ts", SEVEN);
+        lab.commit("f");
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.human_write("src/f.ts", &SEVEN.replace("top", "TOP"));
+        lab.commit("typo");
+        lab.git(&["checkout", "-q", "main"]);
+        lab.human_write("other.md", "x\n");
+        lab.commit("other");
+        lab.git(&["checkout", "-q", "feat"]);
+        lab.agent_append("src/f.ts", AGENT_TWO);
+        lab.git(&["rebase", "-q", "--autostash", "main"]);
+        assert_eq!(lab.kinds("src/f.ts"), "???????aa");
+        assert_eq!(lab.ledger.pending(&lab.dir, None).unwrap().len(), 2);
+    });
+}
+
 #[test]
 fn uncommitted_agent_lines_show_in_blame() {
     each_tool(|lab| {

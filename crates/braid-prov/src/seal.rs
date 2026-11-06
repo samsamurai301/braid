@@ -11,7 +11,7 @@
 //! 4. a pending or source AI line it closely resembles: mixed;
 //! 5. nothing: no claim, the line stays unknown.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use braid_git::{AddedLines, CommitMeta, Repo};
 use serde_json::{Map, Value};
@@ -252,13 +252,107 @@ pub(crate) fn seal_commit(
     let report = write_notes(repo, &meta.sha, &added, &result.claims, &carried, ledger)?;
     if let Some(l) = ledger {
         l.consume(&result.consumed)?;
-        let touched: HashSet<&str> = added.iter().map(|a| a.path.as_str()).collect();
-        for path in touched {
-            let present = present_hashes(&worktree.join(path));
-            l.prune(&worktree, path, &present)?;
-        }
+        prune_touched(l, repo, &added)?;
     }
     Ok(report)
+}
+
+/// At most this many stash entries are read when pruning.
+const MAX_STASHES: usize = 50;
+
+/// Drops the pending lines of the files a commit touched that are gone from
+/// them. Gone from the disk isn't enough: `git stash`, and the autostash of
+/// `rebase --autostash` and `merge --autostash`, take uncommitted work off
+/// the disk for a while, and a commit made meanwhile would forget it. A
+/// line still in a stash's version of the file (its working tree, index or
+/// untracked files) stays pending until the stash is popped or dropped and
+/// a later commit to the file finds it gone for good. Stashes are read only
+/// when the disk alone would drop something.
+fn prune_touched(l: &Ledger, repo: &Repo, added: &[AddedLines]) -> Result<()> {
+    let worktree = repo.root();
+    let touched: BTreeSet<&str> = added.iter().map(|a| a.path.as_str()).collect();
+    let mut present: Vec<(&str, HashMap<i64, usize>)> = touched
+        .iter()
+        .map(|p| (*p, present_hashes(&worktree.join(p))))
+        .collect();
+    let mut short: Vec<&str> = Vec::new();
+    for (path, have) in &present {
+        if !covered(&l.pending(worktree, Some(path))?, have) {
+            short.push(path);
+        }
+    }
+    if !short.is_empty() {
+        let stashed = stashed_versions(repo, &short)?;
+        for (path, have) in &mut present {
+            for version in stashed.get(*path).into_iter().flatten() {
+                for (h, n) in version {
+                    let c = have.entry(*h).or_default();
+                    *c = (*c).max(*n);
+                }
+            }
+        }
+    }
+    for (path, have) in &present {
+        l.prune(worktree, path, have)?;
+    }
+    Ok(())
+}
+
+/// Whether every pending line has a copy in `present`, with multiplicity.
+fn covered(pending: &[Pending], present: &HashMap<i64, usize>) -> bool {
+    let mut left = present.clone();
+    pending.iter().all(|p| match left.get_mut(&p.hash) {
+        Some(n) if *n > 0 => {
+            *n -= 1;
+            true
+        }
+        _ => false,
+    })
+}
+
+/// Path → line hash counts of each stashed version of it.
+fn stashed_versions(
+    repo: &Repo,
+    paths: &[&str],
+) -> Result<HashMap<String, Vec<HashMap<i64, usize>>>> {
+    let mut stashes = repo.stashes(MAX_STASHES)?;
+    let git_dir = repo.git_dir()?;
+    for f in [
+        "rebase-merge/autostash",
+        "rebase-apply/autostash",
+        "MERGE_AUTOSTASH",
+    ] {
+        if let Ok(s) = std::fs::read_to_string(git_dir.join(f)) {
+            let s = s.trim();
+            if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                stashes.push(s.to_string());
+            }
+        }
+    }
+    let mut out: HashMap<String, Vec<HashMap<i64, usize>>> = HashMap::new();
+    if stashes.is_empty() {
+        return Ok(out);
+    }
+    let mut specs = Vec::new();
+    let mut whose = Vec::new();
+    for s in &stashes {
+        // The working tree, the index, the untracked files.
+        for rev in [s.clone(), format!("{s}^2"), format!("{s}^3")] {
+            for p in paths {
+                specs.push(format!("{rev}:{p}"));
+                whose.push(*p);
+            }
+        }
+    }
+    for (text, path) in repo.blobs(&specs)?.into_iter().zip(whose) {
+        let Some(text) = text else { continue };
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        for line in text.lines() {
+            *counts.entry(line_hash(line)).or_default() += 1;
+        }
+        out.entry(path.to_string()).or_default().push(counts);
+    }
+    Ok(out)
 }
 
 /// Path → line hash → how many of the lines a commit adds its newest
