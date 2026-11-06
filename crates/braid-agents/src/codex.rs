@@ -37,7 +37,15 @@ pub fn parse(v: &Value) -> Result<HookEvent> {
     };
     let parsed = patch_text.as_deref().map(patch::parse).unwrap_or_default();
     let files: Vec<PathBuf> = parsed.iter().map(|f| absolute(&cwd, &f.path)).collect();
-    let edits = if kind == EventKind::ToolEnd {
+    // Only a patch that applied wrote anything. Lines from one that failed
+    // never landed: claiming them would later call a person's identical line
+    // AI, and their `-` lines would drop real pending AI lines. An outcome
+    // that can't be read counts as failed: unclaimed lines stay unknown,
+    // which is the honest answer, while a wrong claim is never undone.
+    let edits = if kind == EventKind::ToolEnd
+        && !parsed.is_empty()
+        && applied(v.get("tool_response")) == Some(true)
+    {
         parsed
             .into_iter()
             .filter(|f| !f.deleted)
@@ -81,6 +89,44 @@ pub fn parse(v: &Value) -> Result<HookEvent> {
         edits,
         summary,
     })
+}
+
+/// Whether a tool call succeeded, from its `tool_response`: the recorded
+/// text (`Exit code: 0 … Success.`), the documented `{"success": true}`, or
+/// an exit code. `None` when it doesn't say.
+fn applied(response: Option<&Value>) -> Option<bool> {
+    match response? {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) => {
+            if let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(s) {
+                return applied(Some(&v));
+            }
+            for line in s.lines().map(str::trim) {
+                if let Some(code) = line.strip_prefix("Exit code:") {
+                    return code.trim().parse::<i64>().ok().map(|c| c == 0);
+                }
+            }
+            s.lines()
+                .any(|l| l.trim_start().starts_with("Success."))
+                .then_some(true)
+        }
+        Value::Object(o) => {
+            if let Some(b) = o.get("success").and_then(Value::as_bool) {
+                return Some(b);
+            }
+            if o.get("error").is_some_and(|e| !e.is_null()) {
+                return Some(false);
+            }
+            let code = o
+                .get("exit_code")
+                .or_else(|| o.get("metadata").and_then(|m| m.get("exit_code")));
+            if let Some(c) = code.and_then(Value::as_i64) {
+                return Some(c == 0);
+            }
+            applied(o.get("output"))
+        }
+        _ => None,
+    }
 }
 
 /// The patch from `tool_input`, whichever shape it comes in.

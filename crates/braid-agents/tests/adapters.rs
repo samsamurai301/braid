@@ -296,10 +296,77 @@ fn codex_patches_become_edits_and_requests_become_waits() {
 /// A fixture changed in memory by `change`, parsed. For events no recording
 /// has: the change says what differs.
 fn derived(agent: Agent, name: &str, change: impl FnOnce(&mut serde_json::Value)) -> HookEvent {
+    derived_in(&dir(agent), agent, name, change)
+}
+
+fn derived_in(
+    dir: &Path,
+    agent: Agent,
+    name: &str,
+    change: impl FnOnce(&mut serde_json::Value),
+) -> HookEvent {
     let mut v: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir(agent).join(name)).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap();
     change(&mut v);
     parse(agent, &serde_json::to_vec(&v).unwrap()).unwrap()
+}
+
+#[test]
+fn a_codex_patch_counts_only_when_it_applied() {
+    let recorded = |response: serde_json::Value| {
+        derived_in(
+            &folder("codex/0.167.0"),
+            Agent::Codex,
+            "post-tool-use-apply-patch.json",
+            |v| v["tool_response"] = response,
+        )
+    };
+    let docs = |response: Option<serde_json::Value>| {
+        derived(
+            Agent::Codex,
+            "post-tool-use-apply-patch-add.docs.json",
+            |v| match response {
+                Some(r) => v["tool_response"] = r,
+                None => {
+                    v.as_object_mut().unwrap().remove("tool_response");
+                }
+            },
+        )
+    };
+    // As recorded and as documented: it applied.
+    assert_eq!(
+        recorded_codex("post-tool-use-apply-patch.json").edits.len(),
+        2
+    );
+    assert_eq!(
+        docs(Some(serde_json::json!({"success": true}))).edits.len(),
+        1
+    );
+
+    // It failed: none of its lines are in the files.
+    let failed = recorded(
+        "Exit code: 1\nWall time: 0 seconds\nOutput:\nFailed to find expected lines in cart.ts:\n  return 0;\n"
+            .into(),
+    );
+    assert!(failed.edits.is_empty());
+    // The marker still shows what it tried.
+    assert_eq!(failed.files.len(), 2);
+    assert!(
+        docs(Some(serde_json::json!({"success": false})))
+            .edits
+            .is_empty()
+    );
+    assert!(
+        docs(Some(
+            serde_json::json!({"success": false, "error": "patch rejected"})
+        ))
+        .edits
+        .is_empty()
+    );
+    // An outcome Braid can't read claims nothing.
+    assert!(docs(None).edits.is_empty());
+    assert!(docs(Some(serde_json::Value::Null)).edits.is_empty());
+    assert!(recorded("done".into()).edits.is_empty());
 }
 
 /// The recorded `PreToolUse` for `npm test`, as the `PostToolUse` (or
