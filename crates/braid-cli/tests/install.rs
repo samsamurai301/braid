@@ -377,3 +377,75 @@ fn a_file_deleted_between_two_installs_is_deleted_again_by_uninstall() {
     ok(&env.braid(&["uninstall", "--yes"]));
     assert!(!env.settings().exists());
 }
+
+/// The user's own edit: a setting added as the first line of the object.
+fn add_theme(text: &str, indent: &str) -> String {
+    text.replacen('{', &format!("{{\n{indent}\"theme\": \"dark\","), 1)
+}
+
+#[test]
+fn install_keeps_the_files_layout_and_uninstall_takes_out_only_braids_lines() {
+    // Each file's own layout, and empty things of the user's own (a hooks
+    // object, an event list, an entry with no hooks) Braid must not take.
+    let cases = [
+        (
+            "    ",
+            "{\n    \"permissions\": {\"allow\": [\"Bash(ls)\"]},\n    \"model\": \"opus\",\n    \"n\": 1.0e3,\n    \"hooks\": {\n        \"Stop\": [\n            {\n                \"hooks\": [\n                    {\n                        \"type\": \"command\",\n                        \"command\": \"say done\"\n                    }\n                ]\n            }\n        ]\n    }\n}\n",
+        ),
+        ("\t", "{\n\t\"model\": \"opus\"\n}"),
+        ("  ", "{\n  \"hooks\": {}\n}\n"),
+        (
+            "  ",
+            "{\n  \"hooks\": {\n    \"Notification\": [],\n    \"Stop\": [\n      {\n        \"matcher\": \"\",\n        \"hooks\": []\n      }\n    ]\n  },\n  \"model\": \"opus\"\n}\n",
+        ),
+    ];
+    for (indent, original) in cases {
+        let env = Env::new();
+        env.write_settings(original);
+        ok(&env.braid(&["install", "--yes"]));
+        let now = read(&env.settings());
+        assert!(now.contains(" hook claude-code"), "{now}");
+        // Braid's lines are indented the file's way.
+        for line in now.lines() {
+            let lead = &line[..line.len() - line.trim_start().len()];
+            assert_eq!(
+                lead.replace(indent, ""),
+                "",
+                "{indent:?} file got {line:?}:\n{now}"
+            );
+        }
+        // Every line the user wrote is still there, in order and unchanged,
+        // but for an empty list or object Braid's entries now go into.
+        let mut rest = now.as_str();
+        for line in original.lines() {
+            let line = line.split("{}").next().unwrap();
+            let line = line.split("[]").next().unwrap();
+            let at = rest
+                .find(line)
+                .unwrap_or_else(|| panic!("{line:?} is gone:\n{now}"));
+            rest = &rest[at + line.len()..];
+        }
+
+        // An edit of the user's makes uninstall take Braid's lines out
+        // rather than put the original back: the result is the original
+        // with the edit, byte for byte.
+        std::fs::write(env.settings(), add_theme(&now, indent)).unwrap();
+        ok(&env.braid(&["uninstall", "--yes"]));
+        assert_eq!(read(&env.settings()), add_theme(original, indent));
+    }
+}
+
+#[test]
+fn a_settings_file_braid_made_goes_when_only_braids_hooks_were_in_it() {
+    let env = Env::new();
+    ok(&env.braid(&["install", "--yes"]));
+    // The user changes one of Braid's hooks, nothing else.
+    let now = read(&env.settings());
+    std::fs::write(
+        env.settings(),
+        now.replacen("\"timeout\": 5", "\"timeout\": 9", 1),
+    )
+    .unwrap();
+    ok(&env.braid(&["uninstall", "--yes"]));
+    assert!(!env.settings().exists());
+}
