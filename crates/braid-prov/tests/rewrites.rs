@@ -1,0 +1,499 @@
+//! The rewrite corpus (03-architecture.md, "Testing strategy"): scripted
+//! histories against real git with expected blame per line, for a Claude
+//! Code and a Codex session each.
+//!
+//! The git hooks run the real provenance code while git runs them, because
+//! some of what it reads (`CHERRY_PICK_HEAD`, `.git/rebase-merge`) exists
+//! only at that moment: each hook re-runs this test binary on `hook_entry`.
+
+#![allow(clippy::unwrap_used)]
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use braid_git::Repo;
+use braid_prov::carry::{self, GitHook};
+use braid_prov::{
+    AI_REF, AgentId, AuthorshipLog, BRAID_REF, BraidNote, Capture, Grade, Kind, Ledger,
+    SessionInfo, blame, counts, inserted_lines, session_key,
+};
+
+/// What a hook does when git runs it; a no-op in a normal test run.
+#[test]
+fn hook_entry() {
+    let Ok(name) = std::env::var("BRAID_TEST_HOOK") else {
+        return;
+    };
+    let args: Vec<String> = std::env::var("BRAID_TEST_HOOK_ARGS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let mut stdin = String::new();
+    if name == "post-rewrite" {
+        std::io::stdin().read_to_string(&mut stdin).unwrap();
+    }
+    let home = PathBuf::from(std::env::var("BRAID_TEST_HOME").unwrap());
+    let ledger = Ledger::open_in(&home).unwrap();
+    let repo = Repo::open(&std::env::current_dir().unwrap()).unwrap();
+    let hook = GitHook::from_args(&name, &args, &stdin).unwrap();
+    carry::handle(Some(&ledger), &repo, &hook).unwrap();
+}
+
+const TOOLS: [(&str, &str); 2] = [("claude", "cc-session-1"), ("codex", "thr_codex_1")];
+
+struct Lab {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    dir: PathBuf,
+    repo: Repo,
+    ledger: Ledger,
+    session: SessionInfo,
+}
+
+fn run_git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Ana")
+        .env("GIT_AUTHOR_EMAIL", "ana@example.com")
+        .env("GIT_COMMITTER_NAME", "Ana")
+        .env("GIT_COMMITTER_EMAIL", "ana@example.com")
+        .env("GIT_EDITOR", "true")
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+impl Lab {
+    fn new(tool: &str, id: &str) -> Lab {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        run_git(&dir, &["init", "-q"], &[]);
+        let hooks = tmp.path().join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        for name in ["post-commit", "post-rewrite", "post-merge"] {
+            let script = format!(
+                "#!/bin/sh\nBRAID_TEST_HOOK={name} BRAID_TEST_HOOK_ARGS=\"$*\" BRAID_TEST_HOME='{home}' \
+                 '{exe}' --exact hook_entry --test-threads=1 -q --nocapture >>'{home}/hook.log' 2>&1 \
+                 || echo \"{name} $*: failed\" >> '{home}/hook-errors'\n",
+                home = home.display(),
+                exe = exe.display(),
+            );
+            let path = hooks.join(name);
+            std::fs::write(&path, script).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        run_git(
+            &dir,
+            &["config", "core.hooksPath", &hooks.display().to_string()],
+            &[],
+        );
+        let repo = Repo::open(&dir).unwrap();
+        let ledger = Ledger::open_in(&home).unwrap();
+        let session = SessionInfo {
+            key: session_key(tool, id),
+            agent: AgentId::new(tool, id, "test-model"),
+            braid_session: Some("01JTESTSESSION".into()),
+        };
+        let lab = Lab {
+            _tmp: tmp,
+            home,
+            dir,
+            repo,
+            ledger,
+            session,
+        };
+        lab.human_write("README.md", "# demo\n");
+        lab.commit("init");
+        lab
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        run_git(&self.dir, args, &[])
+    }
+
+    fn git_env(&self, args: &[&str], env: &[(&str, &str)]) -> String {
+        run_git(&self.dir, args, env)
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.dir.join(path)).unwrap_or_default()
+    }
+
+    fn human_write(&self, path: &str, text: &str) {
+        let full = self.dir.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+
+    /// An agent's tool call: what it inserted goes to the ledger.
+    fn agent_write(&self, path: &str, text: &str) {
+        let before = self.read(path);
+        self.human_write(path, text);
+        let (inserted, removed) = inserted_lines(&before, text);
+        self.ledger
+            .record(&Capture {
+                session: self.session.clone(),
+                worktree: self.dir.clone(),
+                path: path.to_string(),
+                inserted,
+                removed,
+            })
+            .unwrap();
+    }
+
+    fn agent_append(&self, path: &str, text: &str) {
+        let now = self.read(path);
+        self.agent_write(path, &format!("{now}{text}"));
+    }
+
+    fn commit(&self, msg: &str) -> String {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", msg]);
+        self.head()
+    }
+
+    fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    /// `a` AI, `m` mixed, `h` human, `?` unknown, per line of the working tree.
+    fn kinds(&self, path: &str) -> String {
+        self.no_hook_errors();
+        let lines = blame(Some(&self.ledger), &self.repo, path, None).unwrap();
+        for l in &lines {
+            match l.kind {
+                Kind::Ai | Kind::Mixed => {
+                    assert_eq!(l.grade, Grade::A, "{path}:{} grade", l.line);
+                    assert_eq!(l.agent.as_ref().unwrap().tool, self.session.agent.tool);
+                }
+                Kind::Unknown => assert_eq!(l.grade, Grade::U),
+                Kind::Human => {}
+            }
+        }
+        lines
+            .iter()
+            .map(|l| match l.kind {
+                Kind::Ai => 'a',
+                Kind::Mixed => 'm',
+                Kind::Human => 'h',
+                Kind::Unknown => '?',
+            })
+            .collect()
+    }
+
+    fn note(&self, commit: &str) -> Option<AuthorshipLog> {
+        self.repo
+            .note(AI_REF, commit)
+            .unwrap()
+            .map(|t| AuthorshipLog::parse(&t).unwrap())
+    }
+
+    fn no_hook_errors(&self) {
+        let errors = std::fs::read_to_string(self.home.join("hook-errors")).unwrap_or_default();
+        let log = std::fs::read_to_string(self.home.join("hook.log")).unwrap_or_default();
+        assert!(errors.is_empty(), "hooks failed: {errors}\n{log}");
+    }
+
+    /// Writes an interactive-rebase todo list and runs the rebase.
+    fn rebase_i(&self, onto: &str, todo: &str) {
+        let todo_file = self.home.join("todo");
+        std::fs::write(&todo_file, todo).unwrap();
+        let editor = format!("cp '{}'", todo_file.display());
+        self.git_env(
+            &["rebase", "-q", "-i", onto],
+            &[("GIT_SEQUENCE_EDITOR", &editor)],
+        );
+    }
+}
+
+const CART: &str = "export function total(items) {\n  return items.reduce((sum, item) => sum + item.price, 0);\n}\n";
+
+fn each_tool(f: impl Fn(&Lab)) {
+    for (tool, id) in TOOLS {
+        let lab = Lab::new(tool, id);
+        f(&lab);
+        lab.no_hook_errors();
+    }
+}
+
+#[test]
+fn a_commit_seals_agent_lines_and_leaves_the_rest_unknown() {
+    each_tool(|lab| {
+        lab.agent_write("src/cart.ts", CART);
+        lab.human_write("src/cart.ts", &format!("{CART}// reviewed\n"));
+        let c = lab.commit("cart");
+        assert_eq!(lab.kinds("src/cart.ts"), "aaa?");
+
+        let log = lab.note(&c).unwrap();
+        assert_eq!(log.meta.schema_version, "authorship/3.0.0");
+        assert_eq!(log.meta.base_commit_sha, c);
+        let rec = &log.meta.sessions[&lab.session.key];
+        assert_eq!(rec.agent_id, lab.session.agent);
+        let text = lab.repo.note(AI_REF, &c).unwrap().unwrap();
+        assert!(text.starts_with(&format!("src/cart.ts\n  {}::t_", lab.session.key)));
+        assert!(text.contains(" 1-3\n---\n"));
+        let braid = BraidNote::parse(&lab.repo.note(BRAID_REF, &c).unwrap().unwrap()).unwrap();
+        assert_eq!(braid.grade(&lab.session.key), Some(Grade::A));
+        assert_eq!(
+            braid.sessions[&lab.session.key].session.as_deref(),
+            Some("01JTESTSESSION")
+        );
+        // Sealed lines leave the ledger.
+        assert!(lab.ledger.pending(&lab.dir, None).unwrap().is_empty());
+        // Unknown is never counted as human.
+        let readme = blame(Some(&lab.ledger), &lab.repo, "README.md", None).unwrap();
+        assert_eq!(counts(&readme).human, 0);
+        assert_eq!(counts(&readme).unknown, 1);
+    });
+}
+
+#[test]
+fn amend_keeps_attribution_and_drops_the_old_note() {
+    each_tool(|lab| {
+        lab.agent_write("src/cart.ts", CART);
+        let old = lab.commit("cart");
+        lab.human_write("src/cart.ts", &format!("// cart\n{CART}// end\n"));
+        lab.agent_append("src/cart.ts", "export const VERSION = 2;\n");
+        lab.git(&["commit", "-qa", "--amend", "-m", "cart, amended"]);
+        let new = lab.head();
+        assert_ne!(old, new);
+        assert_eq!(lab.kinds("src/cart.ts"), "?aaa?a");
+        assert!(lab.note(&old).is_none());
+        assert!(lab.repo.note(BRAID_REF, &old).unwrap().is_none());
+        assert!(lab.note(&new).is_some());
+    });
+}
+
+#[test]
+fn rebase_onto_a_moved_base_recomputes_line_numbers() {
+    each_tool(|lab| {
+        lab.human_write("src/cart.ts", "// header\n// a\n// b\n// c\n");
+        lab.commit("base");
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.agent_append("src/cart.ts", CART);
+        lab.commit("feat");
+        lab.git(&["checkout", "-q", "main"]);
+        lab.human_write(
+            "src/cart.ts",
+            "// license\n// line 2\n// header\n// a\n// b\n// c\n",
+        );
+        lab.commit("license");
+        lab.git(&["checkout", "-q", "feat"]);
+        lab.git(&["rebase", "-q", "main"]);
+        assert_eq!(lab.kinds("src/cart.ts"), "??????aaa");
+        let log = lab.note(&lab.head()).unwrap();
+        assert_eq!(log.files[0].1[0].ranges.to_string(), "7-9");
+    });
+}
+
+#[test]
+fn squash_and_fixup_in_an_interactive_rebase_combine_attribution() {
+    each_tool(|lab| {
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.agent_write("src/x.ts", "export const a = 1;\nexport const b = 2;\n");
+        let c1 = lab.commit("one");
+        lab.agent_append("src/x.ts", "export const c = 3;\nexport const d = 4;\n");
+        let c2 = lab.commit("two");
+        lab.rebase_i("main", &format!("pick {c1}\nsquash {c2}\n"));
+        let squashed = lab.head();
+        assert_eq!(lab.git(&["rev-list", "--count", "main..HEAD"]), "1");
+        assert_eq!(lab.kinds("src/x.ts"), "aaaa");
+        assert!(lab.note(&squashed).is_some());
+
+        lab.agent_append("src/x.ts", "export const e = 5;\n");
+        lab.git(&["add", "-A"]);
+        lab.git(&["commit", "-q", &format!("--fixup={squashed}")]);
+        lab.git_env(
+            &["rebase", "-q", "-i", "--autosquash", "main"],
+            &[("GIT_SEQUENCE_EDITOR", "true")],
+        );
+        assert_eq!(lab.git(&["rev-list", "--count", "main..HEAD"]), "1");
+        assert_eq!(lab.kinds("src/x.ts"), "aaaaa");
+    });
+}
+
+#[test]
+fn reordering_commits_keeps_each_files_authors() {
+    each_tool(|lab| {
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.agent_write("src/p.ts", "export const p = 1;\nexport const q = 2;\n");
+        let c1 = lab.commit("agent");
+        lab.human_write("src/q.ts", "export const human = true;\n");
+        let c2 = lab.commit("person");
+        lab.rebase_i("main", &format!("pick {c2}\npick {c1}\n"));
+        assert_eq!(lab.kinds("src/p.ts"), "aa");
+        assert_eq!(lab.kinds("src/q.ts"), "?");
+    });
+}
+
+#[test]
+fn an_edit_stop_with_more_agent_work_is_attributed_after_the_rebase() {
+    each_tool(|lab| {
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.agent_write("src/e.ts", "export const one = 1;\n");
+        let c1 = lab.commit("one");
+        lab.rebase_i("main", &format!("edit {c1}\n"));
+        lab.agent_append("src/e.ts", "export const two = 2;\n");
+        lab.git(&["commit", "-qa", "--amend", "--no-edit"]);
+        lab.git(&["rebase", "--continue"]);
+        assert_eq!(lab.kinds("src/e.ts"), "aa");
+    });
+}
+
+#[test]
+fn cherry_pick_carries_attribution_to_the_new_commit() {
+    each_tool(|lab| {
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.agent_write("src/y.ts", CART);
+        let c = lab.commit("feat");
+        lab.git(&["checkout", "-q", "main"]);
+        lab.human_write("other.md", "unrelated\n");
+        lab.commit("other");
+        lab.git(&["cherry-pick", &c]);
+        assert_ne!(lab.head(), c);
+        assert_eq!(lab.kinds("src/y.ts"), "aaa");
+        // The source keeps its note.
+        assert!(lab.note(&c).is_some());
+    });
+}
+
+#[test]
+fn merge_squash_moves_attribution_into_the_next_commit() {
+    each_tool(|lab| {
+        lab.git(&["checkout", "-qb", "side"]);
+        lab.agent_write("src/z.ts", "export const z1 = 1;\n");
+        lab.commit("z1");
+        lab.agent_append("src/z.ts", "export const z2 = 2;\n");
+        lab.commit("z2");
+        lab.git(&["checkout", "-q", "main"]);
+        lab.git(&["merge", "-q", "--squash", "side"]);
+        lab.git(&["commit", "-q", "--no-edit"]);
+        assert_eq!(lab.kinds("src/z.ts"), "aa");
+    });
+}
+
+#[test]
+fn reset_soft_then_commit_keeps_attribution() {
+    each_tool(|lab| {
+        lab.agent_write("src/r.ts", "export const r1 = 1;\n");
+        lab.commit("r1");
+        lab.agent_append("src/r.ts", "export const r2 = 2;\n");
+        lab.commit("r2");
+        lab.git(&["reset", "-q", "--soft", "HEAD~2"]);
+        lab.git(&["commit", "-qm", "r squashed"]);
+        assert_eq!(lab.kinds("src/r.ts"), "aa");
+    });
+}
+
+#[test]
+fn a_hard_reset_does_not_lend_attribution_to_new_human_work() {
+    each_tool(|lab| {
+        lab.agent_write(
+            "src/h.ts",
+            "export function agentOnly(a) {\n  const x = a * 2;\n  const y = x + 1;\n  return y;\n}\n",
+        );
+        lab.commit("agent");
+        lab.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        lab.human_write("src/h.ts", "export function mine() {\n  return 1;\n}\n");
+        lab.commit("mine");
+        assert_eq!(lab.kinds("src/h.ts"), "???");
+    });
+}
+
+#[test]
+fn reformatting_never_takes_lines_from_their_authors() {
+    each_tool(|lab| {
+        lab.agent_write("src/f.ts", CART);
+        // Re-indented before the commit: still the agent's lines.
+        lab.human_write("src/f.ts", &CART.replace("  return", "    return"));
+        lab.commit("cart");
+        assert_eq!(lab.kinds("src/f.ts"), "aaa");
+        // A whitespace-only commit afterwards: blame ignores it.
+        lab.human_write("src/f.ts", &CART.replace("  return", "\treturn"));
+        lab.commit("tabs");
+        assert_eq!(lab.kinds("src/f.ts"), "aaa");
+    });
+}
+
+#[test]
+fn a_person_editing_an_agent_line_makes_it_mixed() {
+    each_tool(|lab| {
+        lab.agent_write("src/m.ts", CART);
+        lab.human_write("src/m.ts", &CART.replace("item.price", "item.cost"));
+        lab.commit("cart");
+        assert_eq!(lab.kinds("src/m.ts"), "ama");
+        // Mixed lines live in Braid's note, not in the Git AI one.
+        let c = lab.head();
+        let log = lab.note(&c).unwrap();
+        assert_eq!(log.files[0].1[0].ranges.to_string(), "1,3");
+        let braid = BraidNote::parse(&lab.repo.note(BRAID_REF, &c).unwrap().unwrap()).unwrap();
+        assert_eq!(braid.mixed_lines().len(), 1);
+        // A rebase carries mixed lines too.
+        lab.human_write("other.md", "x\n");
+        lab.commit("other");
+        lab.rebase_i("HEAD~2", &format!("pick {}\npick {c}\n", lab.head()));
+        assert_eq!(lab.kinds("src/m.ts"), "ama");
+    });
+}
+
+#[test]
+fn uncommitted_agent_lines_show_in_blame() {
+    each_tool(|lab| {
+        lab.agent_write("src/new.ts", "export const fresh = 1;\n");
+        lab.human_write("README.md", "# demo\nmore\n");
+        assert_eq!(lab.kinds("src/new.ts"), "a");
+        assert_eq!(lab.kinds("README.md"), "??");
+        lab.agent_append("README.md", "agent line\n");
+        assert_eq!(lab.kinds("README.md"), "??a");
+    });
+}
+
+/// The budget is 100 ms for 1,000 lines in a release build
+/// (03-architecture.md); debug builds get more room.
+#[test]
+fn sealing_a_thousand_agent_lines_is_quick() {
+    let lab = Lab::new("claude", "cc-big");
+    lab.git(&["config", "core.hooksPath", "/dev/null"]);
+    let text: String = (0..1000)
+        .map(|i| format!("export const value{i} = compute({i}, \"{i}\");\n"))
+        .collect();
+    lab.agent_write("src/big.ts", &text);
+    lab.commit("big");
+    let started = std::time::Instant::now();
+    let report = carry::post_commit(Some(&lab.ledger), &lab.repo)
+        .unwrap()
+        .unwrap();
+    let ms = started.elapsed().as_millis();
+    assert_eq!(report.ai, 1000);
+    let budget = if cfg!(debug_assertions) { 1000 } else { 100 };
+    assert!(ms < budget, "sealing 1,000 lines took {ms} ms");
+    eprintln!("sealed 1,000 lines in {ms} ms");
+}

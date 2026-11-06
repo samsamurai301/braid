@@ -17,6 +17,7 @@ braid-git = { path = "crates/braid-git", version = "0.2.0" }
 braid-graph = { path = "crates/braid-graph", version = "0.2.0" }
 braid-map = { path = "crates/braid-map", version = "0.2.0" }
 braid-stream = { path = "crates/braid-stream", version = "0.2.0" }
+braid-prov = { path = "crates/braid-prov", version = "0.2.0" }
 
 anyhow = "1"
 clap = { version = "4.5", features = ["derive"] }

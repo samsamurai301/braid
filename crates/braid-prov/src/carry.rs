@@ -1,0 +1,251 @@
+//! What each git hook means for provenance (ADR-012).
+//!
+//! - `post-commit`: seal the new commit from the ledger. A cherry-pick also
+//!   takes its source commit; a commit after `reset` may take the commits
+//!   the reset dropped. During a rebase nothing happens here.
+//! - `post-rewrite`: seal every rewritten commit again from the commits it
+//!   replaced, by content. An `amend` inside a rebase is skipped: the
+//!   rebase's own mapping, at its end, covers it.
+//! - `post-merge` after `merge --squash`: the squashed commits' attributions
+//!   go back into the ledger, so the commit that follows picks them up.
+
+use std::collections::HashSet;
+
+use braid_git::Repo;
+use serde::{Deserialize, Serialize};
+
+use crate::ledger::{Ledger, RestoredLine};
+use crate::seal::{SealReport, Sources, attributed, seal};
+use crate::{AI_REF, BRAID_REF, Kind, Result};
+
+/// A git hook, as `braid git-hook` passes it on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "hook", rename_all = "kebab-case")]
+pub enum GitHook {
+    PostCommit,
+    /// `kind` is `amend` or `rebase`; `mapping` is git's stdin.
+    PostRewrite {
+        kind: String,
+        mapping: String,
+    },
+    /// `squash` is git's flag.
+    PostMerge {
+        squash: bool,
+    },
+}
+
+impl GitHook {
+    /// Builds the event from a hook's name, arguments and stdin.
+    pub fn from_args(name: &str, args: &[String], stdin: &str) -> Option<GitHook> {
+        Some(match name {
+            "post-commit" => GitHook::PostCommit,
+            "post-rewrite" => GitHook::PostRewrite {
+                kind: args.first().cloned().unwrap_or_default(),
+                mapping: stdin.to_string(),
+            },
+            "post-merge" => GitHook::PostMerge {
+                squash: args.first().is_some_and(|a| a == "1"),
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// Runs a hook's provenance work. Returns what was sealed.
+pub fn handle(ledger: Option<&Ledger>, repo: &Repo, hook: &GitHook) -> Result<Vec<SealReport>> {
+    match hook {
+        GitHook::PostCommit => Ok(post_commit(ledger, repo)?.into_iter().collect()),
+        GitHook::PostRewrite { kind, mapping } => post_rewrite(ledger, repo, kind, mapping),
+        GitHook::PostMerge { squash } => {
+            if *squash {
+                post_squash_merge(ledger, repo)?;
+            }
+            Ok(Vec::new())
+        }
+    }
+}
+
+pub fn rebase_in_progress(repo: &Repo) -> Result<bool> {
+    let dir = repo.git_dir()?;
+    Ok(dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists())
+}
+
+pub fn post_commit(ledger: Option<&Ledger>, repo: &Repo) -> Result<Option<SealReport>> {
+    if rebase_in_progress(repo)? {
+        return Ok(None);
+    }
+    let Some(head) = repo.resolve("HEAD")? else {
+        return Ok(None);
+    };
+    let reflog = repo.reflog(24)?;
+    let subject = reflog
+        .first()
+        .filter(|(sha, _)| *sha == head)
+        .map(|(_, s)| s.as_str())
+        .unwrap_or("");
+    if subject.starts_with("commit (amend)") {
+        // post-rewrite follows with the old commit; it seals there.
+        return Ok(None);
+    }
+    let meta = repo.commit_meta(&head)?;
+    let parent = meta.parents.first().cloned();
+    let git_dir = repo.git_dir()?;
+
+    let picked = std::fs::read_to_string(git_dir.join("CHERRY_PICK_HEAD"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if subject.starts_with("cherry-pick") || picked.is_some() {
+        let sources = match picked {
+            Some(p) => vec![p],
+            None => same_author_and_date(repo, &meta, parent.as_deref())?,
+        };
+        return Ok(Some(seal(ledger, repo, &head, &sources, Sources::Certain)?));
+    }
+
+    // A reset before this commit (`reset --soft HEAD~3`, then commit) may
+    // have dropped commits whose lines this one now holds.
+    let mut tips = Vec::new();
+    for (i, (_, s)) in reflog.iter().enumerate().skip(1) {
+        if !s.starts_with("reset: moving to") {
+            break;
+        }
+        if let Some((tip, _)) = reflog.get(i + 1) {
+            tips.push(tip.clone());
+        }
+    }
+    let mut sources = Vec::new();
+    if !tips.is_empty() {
+        let noted = noted(repo)?;
+        let include: Vec<&str> = tips.iter().map(String::as_str).collect();
+        let exclude: Vec<&str> = parent.iter().map(String::as_str).collect();
+        let mut dropped = repo.rev_list(&include, &exclude, 500)?;
+        dropped.retain(|c| noted.contains(c) && *c != head);
+        dropped.reverse();
+        sources = dropped;
+    }
+    Ok(Some(seal(ledger, repo, &head, &sources, Sources::Likely)?))
+}
+
+/// Noted commits with this commit's author and author date that aren't
+/// already in its history: where a cherry-pick without `CHERRY_PICK_HEAD`
+/// came from.
+fn same_author_and_date(
+    repo: &Repo,
+    meta: &braid_git::CommitMeta,
+    parent: Option<&str>,
+) -> Result<Vec<String>> {
+    let noted: Vec<String> = noted(repo)?.into_iter().collect();
+    let mut out = Vec::new();
+    for (sha, author, at) in repo.author_idents(&noted)? {
+        if sha == meta.sha || author != meta.author || at != meta.author_time {
+            continue;
+        }
+        if let Some(p) = parent
+            && repo.is_ancestor(&sha, p)?
+        {
+            continue;
+        }
+        out.push(sha);
+    }
+    Ok(out)
+}
+
+fn noted(repo: &Repo) -> Result<HashSet<String>> {
+    let mut all: HashSet<String> = repo.noted_commits(AI_REF)?.into_iter().collect();
+    all.extend(repo.noted_commits(BRAID_REF)?);
+    Ok(all)
+}
+
+pub fn post_rewrite(
+    ledger: Option<&Ledger>,
+    repo: &Repo,
+    kind: &str,
+    mapping: &str,
+) -> Result<Vec<SealReport>> {
+    if kind == "amend" && rebase_in_progress(repo)? {
+        return Ok(Vec::new());
+    }
+    // old → new, grouped by new in the order git gave them (a squash maps
+    // several old commits to one new one).
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for line in mapping.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(old), Some(new)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        match groups.iter_mut().find(|(n, _)| n == new) {
+            Some((_, olds)) => olds.push(old.to_string()),
+            None => groups.push((new.to_string(), vec![old.to_string()])),
+        }
+    }
+    let mut out = Vec::new();
+    for (new, olds) in &groups {
+        if repo.resolve(new)?.is_none() {
+            continue;
+        }
+        out.push(seal(ledger, repo, new, olds, Sources::Certain)?);
+    }
+    if kind == "amend" {
+        // The standard: the old commit's note goes.
+        for (new, olds) in &groups {
+            for old in olds.iter().filter(|o| *o != new) {
+                repo.remove_note(AI_REF, old)?;
+                repo.remove_note(BRAID_REF, old)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `merge --squash`: the squashed commits' attributed lines become pending
+/// again in this worktree. Returns how many lines.
+pub fn post_squash_merge(ledger: Option<&Ledger>, repo: &Repo) -> Result<usize> {
+    let Some(ledger) = ledger else { return Ok(0) };
+    let msg = std::fs::read_to_string(repo.git_dir()?.join("SQUASH_MSG")).unwrap_or_default();
+    let mut commits: Vec<String> = msg
+        .lines()
+        .filter_map(|l| l.strip_prefix("commit "))
+        .map(str::trim)
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_string)
+        .collect();
+    // SQUASH_MSG lists the newest first; restore the oldest first so the
+    // newest is matched first.
+    commits.reverse();
+    let mut total = 0;
+    for c in commits {
+        let lines: Vec<RestoredLine> = attributed(repo, &c)?
+            .into_iter()
+            .filter(|a| a.kind != Kind::Human && a.key.starts_with("s_"))
+            .map(|a| {
+                if let Some(agent) = &a.agent {
+                    let session = a.key.split("::").next().unwrap_or(&a.key).to_string();
+                    let _ = ledger.record_session(&crate::SessionInfo {
+                        key: session,
+                        agent: agent.clone(),
+                        braid_session: a.braid_session.clone(),
+                    });
+                }
+                let (session, trace) = a
+                    .key
+                    .split_once("::")
+                    .map(|(s, t)| (s.to_string(), t.to_string()))
+                    .unwrap_or_else(|| (a.key.clone(), String::new()));
+                RestoredLine {
+                    path: a.path,
+                    hash: a.hash,
+                    sim: a.sim,
+                    tokens: a.tokens,
+                    kind: a.kind,
+                    grade: a.grade,
+                    session,
+                    trace,
+                }
+            })
+            .collect();
+        total += lines.len();
+        ledger.restore(repo.root(), &lines)?;
+    }
+    Ok(total)
+}

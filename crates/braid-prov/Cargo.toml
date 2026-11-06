@@ -1,0 +1,23 @@
+[package]
+name = "braid-prov"
+description = "Braid's provenance: the ledger of agent-written lines, Git AI notes sealed at commit, carried through rewrites, and blame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+braid-git.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+thiserror.workspace = true
+ulid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
