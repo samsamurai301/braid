@@ -7,7 +7,7 @@ import type { MapNode, ServerMsg } from '../src/lib/types.ts';
 const fixture = new URL('../../crates/braid-stream/tests/fixtures/snapshot.msgpack', import.meta.url);
 
 function node(id: string, kind: MapNode['kind'], parent: string | null, name: string, changes = 0): MapNode {
-  return { id, kind, parent, name, path: name, lines: 10, files: kind === 'file' ? 1 : 0, changes, binary: false, kids: 0, rect: [0, 0, 10, 10] };
+  return { id, kind, parent, name, path: name, lines: 10, files: kind === 'file' ? 1 : 0, changes, binary: false, kids: 0, rect: [0, 0, 10, 10], ai: 0, mixed: 0, human: 0 };
 }
 
 describe('the stream protocol', () => {
@@ -18,7 +18,7 @@ describe('the stream protocol', () => {
     expect(msg.version).toBe(3);
     expect(msg.world).toEqual([1600, 1000]);
     const file = msg.nodes.find((n) => n.kind === 'file');
-    expect(file).toMatchObject({ id: 'F', parent: 'R', name: 'useCart.ts', lines: 120, changes: 14, kids: 0 });
+    expect(file).toMatchObject({ id: 'F', parent: 'R', name: 'useCart.ts', lines: 120, changes: 14, kids: 0, ai: 40, mixed: 4, human: 0 });
     expect(file?.rect).toEqual([20, 40, 100, 50]);
     expect(msg.nodes.find((n) => n.kind === 'workspace')?.parent).toBeNull();
 

@@ -9,6 +9,7 @@
   import { api } from '../api.ts';
   import { app } from '../app.svelte.ts';
   import { ago, facts, formatNumber } from '../format.ts';
+  import { AUTHORSHIP, percent, unknownLines } from '../map/lens.ts';
   import { isContainer, type Kind, type MapNode, type NodeDetails } from '../types.ts';
 
   const icons: Record<Kind, typeof File> = {
@@ -68,6 +69,18 @@
     if (node && isContainer(node.kind) && node.kids > 0) app.openContainers([node.id]);
   });
 
+  /** Authorship segments for the ribbon, in reading order. */
+  const ribbon = $derived.by(() => {
+    if (!node) return [];
+    const counts: Record<string, number> = {
+      ai: node.ai,
+      mixed: node.mixed,
+      human: node.human,
+      unknown: unknownLines(node),
+    };
+    return AUTHORSHIP.map((a) => ({ ...a, lines: counts[a.kind] ?? 0 })).filter((a) => a.lines > 0);
+  });
+
   async function copyPath(): Promise<void> {
     if (!node) return;
     try {
@@ -107,6 +120,35 @@
         <Copy size={16} strokeWidth={1.5} aria-hidden="true" />{copied ? 'Copied' : 'Copy path'}
       </button>
     </div>
+
+    {#if node.lines > 0}
+      <section>
+        <h3>Authorship</h3>
+        <div
+          class="bd-ribbon"
+          role="img"
+          aria-label={ribbon.map((r) => `${r.label}: ${formatNumber(r.lines)} lines`).join(', ')}
+        >
+          {#each ribbon as r (r.kind)}
+            <i class="bd-auth bd-auth--{r.kind}" style:flex={r.lines} title="{r.title}: {formatNumber(r.lines)}"></i>
+          {/each}
+        </div>
+        <p class="numbers">
+          {percent(node.ai, node.lines)}% by agents · {formatNumber(node.ai)} of {formatNumber(node.lines)} lines{#if node.mixed}
+            · {formatNumber(node.mixed)} changed by a person afterwards{/if}{#if node.human}
+            · {formatNumber(node.human)} by people{/if}
+        </p>
+        <div class="bd-authkey">
+          {#each AUTHORSHIP as a (a.kind)}
+            <span title={a.title}><i class="bd-auth bd-auth--{a.kind}"></i>{a.label}</span>
+          {/each}
+        </div>
+        <p class="note">
+          Unknown lines have no evidence either way and are never counted as human. <code>braid blame</code> shows each
+          line with its evidence grade.
+        </p>
+      </section>
+    {/if}
 
     {#if hot.length}
       <section>
@@ -281,6 +323,10 @@
   .num {
     font: var(--code-sm);
     color: var(--ink-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .numbers {
+    margin: 0;
     font-variant-numeric: tabular-nums;
   }
   .commits li {

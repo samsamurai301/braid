@@ -41,6 +41,7 @@
   const actions = $derived.by((): Item[] => {
     const list: Item[] = [
       { id: 'a:changes', label: 'Changes lens', hint: '1', kind: 'action', run: () => (app.lens = 'changes') },
+      { id: 'a:ai', label: 'AI share lens', hint: '2', kind: 'action', run: () => (app.lens = 'ai') },
       {
         id: 'a:panel',
         label: app.panel ? 'Hide details' : 'Show details',

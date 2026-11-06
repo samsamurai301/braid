@@ -91,6 +91,7 @@
         aria-disabled={lens.unavailable ? 'true' : undefined}
         aria-describedby={lens.unavailable ? `why-${lens.id}` : undefined}
         title={lens.unavailable ?? `${lens.label} (${i + 1})`}
+        aria-keyshortcuts={lens.unavailable ? undefined : `${i + 1}`}
         onclick={() => {
           if (!lens.unavailable) app.lens = lens.id;
         }}>{lens.label}</button

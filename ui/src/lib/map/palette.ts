@@ -15,6 +15,10 @@ export interface Palette {
   warn: RGBA;
   ink: RGBA;
   lens: [RGBA, RGBA, RGBA, RGBA, RGBA];
+  human: RGBA;
+  ai: RGBA;
+  mixed: RGBA;
+  unknown: RGBA;
 }
 
 export function parseColor(value: string): RGBA {
@@ -48,6 +52,10 @@ export function readPalette(el: Element = document.documentElement): Palette {
     warn: c('warn'),
     ink: c('ink'),
     lens: [c('lens-1'), c('lens-2'), c('lens-3'), c('lens-4'), c('lens-5')],
+    human: c('human'),
+    ai: c('ai'),
+    mixed: c('mixed'),
+    unknown: c('unknown'),
   };
 }
 

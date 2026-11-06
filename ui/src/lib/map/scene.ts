@@ -2,7 +2,7 @@
 
 import type { Graph } from '../graph.ts';
 import type { MapNode } from '../types.ts';
-import { changeStep, type LensId } from './lens.ts';
+import { authorship, changeStep, type LensId } from './lens.ts';
 import type { Palette, RGBA } from './palette.ts';
 import { Outline, Pattern, Ring, STRIDE } from './renderer.ts';
 
@@ -21,17 +21,38 @@ export interface Scene {
   count: number;
 }
 
-/** The fill a node gets under the active lens. */
-export function fillOf(n: MapNode, depth: number, hasLoadedKids: boolean, lens: LensId, p: Palette): RGBA {
+export interface Style {
+  fill: RGBA;
+  pattern: number;
+}
+
+/** The fill and pattern a node gets under the active lens. */
+export function styleOf(n: MapNode, depth: number, hasLoadedKids: boolean, lens: LensId, p: Palette): Style {
   const base = depth % 2 === 1 ? p.regionA : p.regionB;
   // A lens paints leaves and collapsed containers; open containers keep
   // their paper so the nesting stays readable.
-  if (lens === 'changes' && (n.kind === 'file' || !hasLoadedKids)) {
+  const painted = n.kind === 'file' || !hasLoadedKids;
+  if (painted && lens === 'changes') {
     const step = changeStep(n.changes);
-    if (step > 0) return p.lens[step - 1] ?? base;
+    if (step > 0) return { fill: p.lens[step - 1] ?? base, pattern: Pattern.solid };
   }
-  return base;
+  if (painted && lens === 'ai') {
+    // Authorship is colour plus pattern: human solid, AI hatched, mixed
+    // dotted, unknown hollow.
+    switch (authorship(n)) {
+      case 'ai':
+        return { fill: p.ai, pattern: Pattern.hatch };
+      case 'mixed':
+        return { fill: p.mixed, pattern: Pattern.dots };
+      case 'human':
+        return { fill: p.human, pattern: Pattern.solid };
+      case 'unknown':
+        return { fill: p.unknown, pattern: Pattern.hollow };
+    }
+  }
+  return { fill: base, pattern: Pattern.solid };
 }
+
 
 export function buildScene(input: SceneInput, reuse?: Float32Array): Scene {
   const { graph, palette, lens, selected, hovered, origin } = input;
@@ -67,7 +88,7 @@ export function buildScene(input: SceneInput, reuse?: Float32Array): Scene {
     const skip = n.kind === 'group' && hiddenGroup;
     const childDepth = skip ? depth : depth + 1;
     if (!skip) {
-      const fill = fillOf(n, depth, !!kids && kids.size > 0, lens, palette);
+      const { fill, pattern } = styleOf(n, depth, !!kids && kids.size > 0, lens, palette);
       const o = count * STRIDE;
       data[o] = n.rect[0] - origin[0];
       data[o + 1] = n.rect[1] - origin[1];
@@ -77,7 +98,7 @@ export function buildScene(input: SceneInput, reuse?: Float32Array): Scene {
       data[o + 5] = fill[1];
       data[o + 6] = fill[2];
       data[o + 7] = fill[3];
-      data[o + 8] = Pattern.solid;
+      data[o + 8] = pattern;
       data[o + 9] = n.kind === 'file' ? Outline.line : Outline.strong;
       data[o + 10] = Ring.none;
       data[o + 11] = 0;

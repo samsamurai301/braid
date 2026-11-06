@@ -137,6 +137,9 @@
       case '1':
         app.lens = 'changes';
         break;
+      case '2':
+        app.lens = 'ai';
+        break;
       case 'Escape':
         if (app.panel) app.panel = false;
         else if (onMap) up();

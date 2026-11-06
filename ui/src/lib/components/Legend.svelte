@@ -1,26 +1,46 @@
 <script lang="ts">
   import Info from '@lucide/svelte/icons/info';
   import { app } from '../app.svelte.ts';
-  import { CHANGE_STEPS, LENSES } from '../map/lens.ts';
+  import { formatNumber } from '../format.ts';
+  import { AUTHORSHIP, CHANGE_STEPS, LENSES, percent } from '../map/lens.ts';
 
   let open = $state(false);
   const lens = $derived(LENSES.find((l) => l.id === app.lens) ?? LENSES[0]);
   const last = CHANGE_STEPS[CHANGE_STEPS.length - 1];
+  const root = $derived.by(() => {
+    void app.rev;
+    return app.graph.get(app.graph.root) ?? null;
+  });
 </script>
 
 <div class="legend" role="group" aria-label="Legend">
   {#if open && lens}
-    <p id="measured" class="measured">{lens.measured} Plain regions had no change.</p>
+    <p id="measured" class="measured">
+      {lens.measured}{app.lens === 'changes' ? ' Plain regions had no change.' : ''}
+    </p>
   {/if}
   <div class="row">
-    <div class="bd-legend">
-      <span class="tick">{CHANGE_STEPS[0]}</span>
-      {#each CHANGE_STEPS as step, i (step)}
-        <i class="bd-l{i + 1}" title="{step}+ lines"></i>
-      {/each}
-      <span class="tick">{last}+</span>
-      <span class="what">{lens?.legend}</span>
-    </div>
+    {#if app.lens === 'ai'}
+      <div class="bd-authkey key">
+        {#each AUTHORSHIP as a (a.kind)}
+          <span title={a.title}><i class="bd-auth bd-auth--{a.kind}"></i>{a.label}</span>
+        {/each}
+        {#if root && root.lines > 0}
+          <span class="what">
+            Agents wrote {percent(root.ai, root.lines)}% of {formatNumber(root.lines)} lines
+          </span>
+        {/if}
+      </div>
+    {:else}
+      <div class="bd-legend">
+        <span class="tick">{CHANGE_STEPS[0]}</span>
+        {#each CHANGE_STEPS as step, i (step)}
+          <i class="bd-l{i + 1}" title="{step}+ lines"></i>
+        {/each}
+        <span class="tick">{last}+</span>
+        <span class="what">{lens?.legend}</span>
+      </div>
+    {/if}
     <button
       class="info"
       aria-label="How it's measured"
@@ -60,6 +80,12 @@
   .bd-legend i {
     border-radius: 2px;
     box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+  .key {
+    gap: 2px var(--space-3);
+  }
+  .key .bd-auth {
+    margin-right: var(--space-1);
   }
   .tick {
     font: var(--code-sm);

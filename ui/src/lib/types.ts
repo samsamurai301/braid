@@ -18,6 +18,11 @@ export interface MapNode {
   /** Children on the server, loaded or not. */
   kids: number;
   rect: Rect;
+  /** Lines written by agents; by agents, then changed by a person; by people
+   * (on evidence). Summed for containers. The rest of `lines` is unknown. */
+  ai: number;
+  mixed: number;
+  human: number;
 }
 
 export type ServerMsg =
