@@ -61,7 +61,7 @@ struct InstallState {
     files: BTreeMap<PathBuf, Record>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Record {
     kind: Kind,
     /// Whether the file was there before Braid first touched it.
@@ -85,6 +85,39 @@ struct Plan {
     changes: Vec<Change>,
     /// Things Braid won't do itself, with what to do instead.
     notes: Vec<String>,
+    /// Files Braid can't read or write, left as they are.
+    problems: Vec<String>,
+}
+
+/// A file's bytes, or None when there is no file. Any other error (a file
+/// Braid may not read, say) stays an error: taking it for a missing file
+/// would overwrite it with no backup.
+fn read_existing(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Reads a file Braid is about to change: None when it doesn't exist, Err
+/// with the reason when Braid can't read it or may not write it.
+fn read_for_change(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let bytes = read_existing(path).map_err(|e| format!("can't read it ({e})"))?;
+    if bytes.is_some() {
+        // Replacing a file only needs its folder to be writable, so ask about
+        // the file itself: one the user can't write (owned by root, say)
+        // stays as it is.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("can't write it ({e})"))?;
+    }
+    Ok(bytes)
+}
+
+fn left_alone(path: &Path, why: &str) -> String {
+    format!("{}: {why}; left as it is.", path.display())
 }
 
 fn home_dir() -> anyhow::Result<PathBuf> {
@@ -211,7 +244,9 @@ fn to_bytes(doc: &Value) -> Vec<u8> {
     s.into_bytes()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn json_change(
+    plan: &mut Plan,
     path: PathBuf,
     kind: Kind,
     events: &[(&str, bool)],
@@ -220,7 +255,13 @@ fn json_change(
     agent: &str,
     name: &str,
 ) -> anyhow::Result<Option<Change>> {
-    let before = std::fs::read(&path).ok();
+    let before = match read_for_change(&path) {
+        Ok(b) => b,
+        Err(why) => {
+            plan.problems.push(left_alone(&path, &why));
+            return Ok(None);
+        }
+    };
     let mut doc: Value = match &before {
         Some(b) if !b.iter().all(u8::is_ascii_whitespace) => serde_json::from_slice(b)
             .with_context(|| format!("{} isn't valid JSON; fix it first", path.display()))?,
@@ -285,9 +326,13 @@ fn workspace_repos() -> anyhow::Result<Vec<(String, PathBuf)>> {
 }
 
 fn plan(exe: &Path) -> anyhow::Result<Plan> {
-    let mut changes = Vec::new();
-    let mut notes = Vec::new();
-    changes.extend(json_change(
+    let mut plan = Plan {
+        changes: Vec::new(),
+        notes: Vec::new(),
+        problems: Vec::new(),
+    };
+    if let Some(c) = json_change(
+        &mut plan,
         claude_settings()?,
         Kind::ClaudeCode,
         &CLAUDE_EVENTS,
@@ -295,8 +340,11 @@ fn plan(exe: &Path) -> anyhow::Result<Plan> {
         exe,
         "claude-code",
         "Claude Code",
-    )?);
+    )? {
+        plan.changes.push(c);
+    }
     if let Some(c) = json_change(
+        &mut plan,
         codex_hooks()?,
         Kind::Codex,
         &CODEX_EVENTS,
@@ -305,21 +353,21 @@ fn plan(exe: &Path) -> anyhow::Result<Plan> {
         "codex",
         "Codex",
     )? {
-        notes.push(
+        plan.notes.push(
             "Codex runs new hooks only after you trust them: open Codex and run /hooks.".into(),
         );
-        changes.push(c);
+        plan.changes.push(c);
     }
     for (name, path) in workspace_repos()? {
         let Ok(repo) = Repo::open(&path) else {
-            notes.push(format!(
+            plan.notes.push(format!(
                 "{name}: not a git repo at {}; skipped.",
                 path.display()
             ));
             continue;
         };
         if let Some(hp) = repo.config("core.hooksPath")? {
-            notes.push(format!(
+            plan.notes.push(format!(
                 "{name}: git hooks live in core.hooksPath ({hp}), which may be shared or tracked. \
                  Add `braid git-hook <hook> \"$@\"` to its post-commit, post-rewrite and post-merge yourself."
             ));
@@ -329,10 +377,10 @@ fn plan(exe: &Path) -> anyhow::Result<Plan> {
         for hook in GIT_HOOKS {
             let path = dir.join(hook);
             let script = git_script(exe, hook);
-            match std::fs::read(&path) {
-                Ok(existing) if String::from_utf8_lossy(&existing).contains(GIT_MARKER) => {
+            match read_for_change(&path) {
+                Ok(Some(existing)) if String::from_utf8_lossy(&existing).contains(GIT_MARKER) => {
                     if existing != script.as_bytes() {
-                        changes.push(Change {
+                        plan.changes.push(Change {
                             what: format!("{name}: update the {hook} git hook"),
                             path,
                             kind: Kind::GitHook,
@@ -341,12 +389,13 @@ fn plan(exe: &Path) -> anyhow::Result<Plan> {
                         });
                     }
                 }
-                Ok(_) => notes.push(format!(
+                Ok(Some(_)) => plan.notes.push(format!(
                     "{name}: {hook} already exists and isn't Braid's; add this line to {}: {} git-hook {hook} \"$@\"",
                     path.display(),
                     shell_quote(exe)
                 )),
-                Err(_) => changes.push(Change {
+                Err(why) => plan.problems.push(left_alone(&path, &why)),
+                Ok(None) => plan.changes.push(Change {
                     what: format!("{name}: add the {hook} git hook, which runs `braid git-hook {hook}`"),
                     path,
                     kind: Kind::GitHook,
@@ -356,7 +405,7 @@ fn plan(exe: &Path) -> anyhow::Result<Plan> {
             }
         }
     }
-    Ok(Plan { changes, notes })
+    Ok(plan)
 }
 
 /// The braid binary as hooks should call it.
@@ -428,7 +477,9 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
     let exe = exe();
     let plan = plan(&exe)?;
     if plan.changes.is_empty() {
-        println!("Braid's hooks are already installed.");
+        if plan.problems.is_empty() {
+            println!("Braid's hooks are already installed.");
+        }
     } else {
         println!("braid install will make these changes:\n");
         for c in &plan.changes {
@@ -447,8 +498,21 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
     for n in &plan.notes {
         println!("\nNote: {n}");
     }
+    for p in &plan.problems {
+        println!("\nNot changed: {p}");
+    }
+    let finish = || -> anyhow::Result<()> {
+        match plan.problems.len() {
+            0 => Ok(()),
+            n => bail!(
+                "{n} file{} left as {} (see above); fix that and run `braid install` again.",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "it is" } else { "they are" }
+            ),
+        }
+    };
     if dry_run || plan.changes.is_empty() {
-        return Ok(());
+        return finish();
     }
     println!();
     if !confirm("Make these changes?", yes)? {
@@ -482,42 +546,49 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
         save_state(&dir, &state)?;
     }
     println!("Done. {} files changed.", plan.changes.len());
-    Ok(())
+    finish()
 }
 
 pub fn uninstall(dry_run: bool, yes: bool) -> anyhow::Result<()> {
     let dir = install_dir()?;
-    let state = load_state(&dir);
+    let mut state = load_state(&dir);
     if state.files.is_empty() {
         println!("Nothing to undo: braid install hasn't changed anything here.");
         return Ok(());
     }
     println!("braid uninstall will undo these changes:\n");
-    let mut steps: Vec<(PathBuf, &Record, Step)> = Vec::new();
+    let mut steps: Vec<(PathBuf, Record, Step)> = Vec::new();
     for (path, rec) in &state.files {
-        let now = std::fs::read(path).ok();
-        let written = std::fs::read(dir.join(&rec.written)).ok();
-        let step = match (&now, &written) {
-            (None, _) => Step::Gone,
-            (Some(n), Some(w)) if n == w => {
-                if rec.existed {
-                    Step::Restore
+        let step = match read_existing(path) {
+            Err(e) => Step::Stuck(format!("can't read it ({e})")),
+            Ok(None) => Step::Gone,
+            Ok(Some(now)) => {
+                // Without the copy of what Braid wrote it can't tell whether
+                // the file changed since, so it only takes its hooks out.
+                let written = read_existing(&dir.join(&rec.written)).ok().flatten();
+                if written.as_deref() == Some(now.as_slice()) {
+                    if rec.existed {
+                        Step::Restore
+                    } else {
+                        Step::Delete
+                    }
+                } else if rec.kind == Kind::GitHook {
+                    Step::Leave
                 } else {
-                    Step::Delete
+                    Step::Strip
                 }
             }
-            (Some(_), _) if rec.kind == Kind::GitHook => Step::Leave,
-            (Some(_), _) => Step::Strip,
         };
-        let what = match step {
-            Step::Gone => "already gone; nothing to do",
-            Step::Restore => "put the original back, byte for byte",
-            Step::Delete => "delete it (it didn't exist before)",
-            Step::Strip => "changed since; remove only Braid's hooks and keep the rest",
-            Step::Leave => "changed since; left as it is",
+        let what = match &step {
+            Step::Gone => "already gone; nothing to do".to_string(),
+            Step::Restore => "put the original back, byte for byte".into(),
+            Step::Delete => "delete it (it didn't exist before)".into(),
+            Step::Strip => "changed since; remove only Braid's hooks and keep the rest".into(),
+            Step::Leave => "changed since; left as it is".into(),
+            Step::Stuck(why) => format!("{why}; left as it is, with its backup"),
         };
         println!("  {}\n    {what}", path.display());
-        steps.push((path.clone(), rec, step));
+        steps.push((path.clone(), rec.clone(), step));
     }
     if dry_run {
         return Ok(());
@@ -527,44 +598,72 @@ pub fn uninstall(dry_run: bool, yes: bool) -> anyhow::Result<()> {
         println!("Nothing changed.");
         return Ok(());
     }
+    let mut stuck = 0;
     for (path, rec, step) in steps {
-        match step {
-            Step::Restore => {
-                let orig = std::fs::read(dir.join(&rec.original))
-                    .with_context(|| format!("the original of {} is missing", path.display()))?;
-                write_file(&path, &orig, rec.kind == Kind::GitHook)?;
+        match undo(&dir, &path, &rec, &step) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(dir.join(&rec.original));
+                let _ = std::fs::remove_file(dir.join(&rec.written));
+                state.files.remove(&path);
             }
-            Step::Delete => std::fs::remove_file(&path)?,
-            Step::Strip => {
-                let bytes = std::fs::read(&path)?;
-                if let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) {
-                    let agent = if rec.kind == Kind::Codex {
-                        "codex"
-                    } else {
-                        "claude-code"
-                    };
-                    if remove_hooks(&mut doc, agent) {
-                        write_file(&path, &to_bytes(&doc), false)?;
-                    }
-                }
+            Err(e) => {
+                // Keep the record and the backup for another try.
+                eprintln!("braid: {}: {e:#}", path.display());
+                stuck += 1;
             }
-            Step::Gone | Step::Leave => {}
         }
-        let _ = std::fs::remove_file(dir.join(&rec.original));
-        let _ = std::fs::remove_file(dir.join(&rec.written));
     }
-    std::fs::remove_file(dir.join("state.json"))?;
+    if state.files.is_empty() {
+        std::fs::remove_file(dir.join("state.json"))?;
+    } else {
+        save_state(&dir, &state)?;
+    }
+    if stuck > 0 {
+        bail!(
+            "{stuck} file{} not undone (see above); fix that and run `braid uninstall` again.",
+            if stuck == 1 { "" } else { "s" }
+        );
+    }
     println!("Done.");
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+fn undo(dir: &Path, path: &Path, rec: &Record, step: &Step) -> anyhow::Result<()> {
+    match step {
+        Step::Restore => {
+            let orig = std::fs::read(dir.join(&rec.original))
+                .with_context(|| format!("the original of {} is missing", path.display()))?;
+            write_file(path, &orig, rec.kind == Kind::GitHook)?;
+        }
+        Step::Delete => std::fs::remove_file(path)?,
+        Step::Strip => {
+            let bytes = std::fs::read(path)?;
+            let mut doc = serde_json::from_slice::<Value>(&bytes)
+                .context("isn't valid JSON any more; take Braid's hooks out by hand")?;
+            let agent = if rec.kind == Kind::Codex {
+                "codex"
+            } else {
+                "claude-code"
+            };
+            if remove_hooks(&mut doc, agent) {
+                write_file(path, &to_bytes(&doc), false)?;
+            }
+        }
+        Step::Stuck(why) => bail!("{why}"),
+        Step::Gone | Step::Leave => {}
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum Step {
     Gone,
     Restore,
     Delete,
     Strip,
     Leave,
+    /// Braid can't tell what to do: the file can't be read.
+    Stuck(String),
 }
 
 #[cfg(test)]
