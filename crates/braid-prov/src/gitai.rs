@@ -106,6 +106,23 @@ pub enum Author {
     Human(String),
 }
 
+/// The metadata a note keeps for one attestation key, whole, so a rewrite
+/// can carry it to the new commit's note without losing fields.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeyRecord {
+    /// `sessions[s_…]`, for `s_…::t_…` keys.
+    Session(Box<SessionRecord>),
+    /// `humans[h_…]`.
+    Human(HumanRecord),
+    /// `prompts[key]`, for a legacy prompt hash.
+    Prompt(Value),
+}
+
+/// The session part of an attestation key: `s_…` of `s_…::t_…`.
+pub fn session_of(key: &str) -> &str {
+    key.split("::").next().unwrap_or(key)
+}
+
 impl AuthorshipLog {
     pub fn new(base_commit_sha: &str) -> AuthorshipLog {
         AuthorshipLog {
@@ -218,6 +235,70 @@ impl AuthorshipLog {
         let rec = self.meta.prompts.get(key)?;
         let agent: AgentId = serde_json::from_value(rec.get("agent_id")?.clone()).ok()?;
         Some(Author::Agent(agent))
+    }
+
+    /// The metadata record behind `key`, if the note has one.
+    pub fn record(&self, key: &str) -> Option<KeyRecord> {
+        if key.starts_with("h_") {
+            return self.meta.humans.get(key).cloned().map(KeyRecord::Human);
+        }
+        if key.starts_with("s_") {
+            return self
+                .meta
+                .sessions
+                .get(session_of(key))
+                .cloned()
+                .map(|s| KeyRecord::Session(Box::new(s)));
+        }
+        self.meta.prompts.get(key).cloned().map(KeyRecord::Prompt)
+    }
+
+    /// Adds the metadata record for `key` unless the note has one already.
+    pub fn keep_record(&mut self, key: &str, record: KeyRecord) {
+        match record {
+            KeyRecord::Session(s) => {
+                self.meta
+                    .sessions
+                    .entry(session_of(key).to_string())
+                    .or_insert(*s);
+            }
+            KeyRecord::Human(h) => {
+                self.meta.humans.entry(key.to_string()).or_insert(h);
+            }
+            KeyRecord::Prompt(p) => {
+                self.meta.prompts.entry(key.to_string()).or_insert(p);
+            }
+        }
+    }
+
+    /// Adds `lines` of `path` under `key`, merging with an entry the file
+    /// already has for that key.
+    pub fn add_lines(&mut self, path: &str, key: &str, lines: impl IntoIterator<Item = u32>) {
+        let idx = match self.files.iter().position(|(p, _)| p == path) {
+            Some(i) => i,
+            None => {
+                self.files.push((path.to_string(), Vec::new()));
+                self.files.len() - 1
+            }
+        };
+        let entries = &mut self.files[idx].1;
+        match entries.iter_mut().find(|e| e.key == key) {
+            Some(e) => e.ranges = Ranges::from_lines(e.ranges.lines().chain(lines)),
+            None => entries.push(Entry {
+                key: key.to_string(),
+                ranges: Ranges::from_lines(lines),
+            }),
+        }
+    }
+
+    /// Whether the metadata holds anything beyond the schema and base
+    /// commit: a version, prompts, sessions, people or unknown fields.
+    pub fn has_metadata(&self) -> bool {
+        self.meta.git_ai_version.is_some()
+            || !self.meta.prompts.is_empty()
+            || !self.meta.sessions.is_empty()
+            || !self.meta.humans.is_empty()
+            || !self.meta.extra.is_empty()
     }
 
     /// Legacy prompt records with an agent, by key.

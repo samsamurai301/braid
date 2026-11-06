@@ -254,6 +254,75 @@ fn notes_round_trip_and_list() {
     assert_eq!(repo.note("refs/notes/ai", &head).unwrap(), None);
 }
 
+fn git_out(dir: &Path, args: &[&str], input: &str) -> String {
+    use std::io::Write;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn notes_of_reads_several_refs_at_once_even_with_fanout() {
+    let (tmp, repo) = new_repo();
+    write(tmp.path(), "a.ts", "x\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "first"]);
+    let head = repo.resolve("HEAD").unwrap().unwrap();
+    let refs = ["refs/notes/ai", "refs/notes/braid", "refs/notes/none"];
+    assert_eq!(repo.notes_of(&refs, &head).unwrap(), vec![None, None, None]);
+    repo.set_note("refs/notes/braid", &head, "{\"braid\": 1}\n")
+        .unwrap();
+    // A notes tree with fanout, as git writes once it holds many notes:
+    // the note sits at `ab/cdef…`.
+    let blob = git_out(tmp.path(), &["hash-object", "-w", "--stdin"], "fanned\n");
+    let sub = git_out(
+        tmp.path(),
+        &["mktree"],
+        &format!("100644 blob {blob}\t{}\n", &head[2..]),
+    );
+    let root = git_out(
+        tmp.path(),
+        &["mktree"],
+        &format!("040000 tree {sub}\t{}\n", &head[..2]),
+    );
+    let commit = git_out(tmp.path(), &["commit-tree", &root, "-m", "notes"], "");
+    git(tmp.path(), &["update-ref", "refs/notes/ai", &commit]);
+    assert_eq!(
+        repo.note("refs/notes/ai", &head).unwrap().as_deref(),
+        Some("fanned\n")
+    );
+    assert_eq!(
+        repo.notes_of(&refs, &head).unwrap(),
+        vec![
+            Some("fanned\n".to_string()),
+            Some("{\"braid\": 1}\n".to_string()),
+            None
+        ]
+    );
+    // Not a full SHA: no notes, and no git call that could misread it.
+    assert_eq!(repo.notes_of(&refs[..1], "HEAD").unwrap(), vec![None]);
+}
+
 #[test]
 fn blame_sees_committed_and_working_tree_lines() {
     let (tmp, repo) = new_repo();

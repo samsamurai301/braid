@@ -198,6 +198,46 @@ impl Repo {
             .map(|o| String::from_utf8_lossy(&o).into_owned()))
     }
 
+    /// The notes several refs hold for one commit, in one git call: one
+    /// entry per ref, None where there is no note. `commit` must be a full
+    /// SHA; anything else gets no notes.
+    pub fn notes_of(&self, refs: &[&str], commit: &str) -> Result<Vec<Option<String>>> {
+        if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) || refs.is_empty() {
+            return Ok(vec![None; refs.len()]);
+        }
+        let commit = commit.to_ascii_lowercase();
+        // A notes tree names a note by the commit's SHA, split into 2-digit
+        // directories once it holds many notes ("fanout"); ask for each
+        // depth and take the one that exists.
+        const DEPTHS: usize = 5;
+        let mut input = String::new();
+        for r in refs {
+            for depth in 0..DEPTHS {
+                input.push_str(r);
+                input.push(':');
+                for d in 0..depth {
+                    input.push_str(&commit[d * 2..d * 2 + 2]);
+                    input.push('/');
+                }
+                input.push_str(&commit[depth * 2..]);
+                input.push('\n');
+            }
+        }
+        let out = self.run_with_input(&["cat-file", "--batch"], input.as_bytes(), &[0])?;
+        let objects = parse_batch(&out);
+        Ok(refs
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                objects
+                    .iter()
+                    .skip(i * DEPTHS)
+                    .take(DEPTHS)
+                    .find_map(|o| o.clone())
+            })
+            .collect())
+    }
+
     /// Writes (or replaces) the note for `commit`.
     pub fn set_note(&self, notes_ref: &str, commit: &str, text: &str) -> Result<()> {
         let r = format!("--ref={notes_ref}");
@@ -264,30 +304,11 @@ impl Repo {
             input.push('\n');
         }
         let out = self.run_with_input(&["cat-file", "--batch"], input.as_bytes(), &[0])?;
-        // Each object: "<sha> <type> <size>\n<content>\n".
-        let mut texts = Vec::with_capacity(pairs.len());
-        let mut rest: &[u8] = &out;
-        while !rest.is_empty() {
-            let Some(nl) = rest.iter().position(|b| *b == b'\n') else {
-                break;
-            };
-            let header = String::from_utf8_lossy(&rest[..nl]).into_owned();
-            rest = &rest[nl + 1..];
-            let size: usize = match header.split_whitespace().nth(2).map(str::parse) {
-                Some(Ok(n)) => n,
-                _ => {
-                    texts.push(String::new());
-                    continue;
-                }
-            };
-            let body = rest.get(..size).unwrap_or(rest);
-            texts.push(String::from_utf8_lossy(body).into_owned());
-            rest = rest.get(size + 1..).unwrap_or(&[]);
-        }
+        let texts = parse_batch(&out);
         Ok(pairs
             .into_iter()
             .zip(texts)
-            .map(|((_, commit), text)| (commit, text))
+            .map(|((_, commit), text)| (commit, text.unwrap_or_default()))
             .collect())
     }
 
@@ -357,6 +378,31 @@ impl Repo {
             .run_ok(&["ls-files", "--error-unmatch", "--", path])?
             .is_some())
     }
+}
+
+/// Parses `cat-file --batch` output: one entry per object asked for, the
+/// blob's text, or None for a missing object or one that isn't a blob.
+fn parse_batch(out: &[u8]) -> Vec<Option<String>> {
+    // Each object: "<sha> <type> <size>\n<content>\n", or "<name> missing\n".
+    let mut texts = Vec::new();
+    let mut rest: &[u8] = out;
+    while !rest.is_empty() {
+        let Some(nl) = rest.iter().position(|b| *b == b'\n') else {
+            break;
+        };
+        let header = String::from_utf8_lossy(&rest[..nl]).into_owned();
+        rest = &rest[nl + 1..];
+        let mut parts = header.split_whitespace().skip(1);
+        let (kind, size) = (parts.next(), parts.next().map(str::parse::<usize>));
+        let Some(Ok(size)) = size else {
+            texts.push(None);
+            continue;
+        };
+        let body = rest.get(..size).unwrap_or(rest);
+        texts.push((kind == Some("blob")).then(|| String::from_utf8_lossy(body).into_owned()));
+        rest = rest.get(size + 1..).unwrap_or(&[]);
+    }
+    texts
 }
 
 fn no_identity(stderr: &str) -> bool {

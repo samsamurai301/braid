@@ -12,10 +12,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use braid_git::Repo;
+use braid_git::{AddedLines, CommitMeta, Repo};
+use serde_json::{Map, Value};
 
 use crate::braid_note::{BraidNote, BraidSession};
-use crate::gitai::{Author, AuthorshipLog, Entry, HumanRecord, SessionRecord};
+use crate::gitai::{
+    Author, AuthorshipLog, HumanRecord, KeyRecord, Metadata, SessionRecord, session_of,
+};
 use crate::hash::{ByHash, Fingerprint, FuzzyIndex, line_hash};
 use crate::ledger::{Ledger, Pending};
 use crate::ranges::Ranges;
@@ -53,6 +56,8 @@ pub struct Attributed {
     pub agent: Option<AgentId>,
     pub person: Option<String>,
     pub braid_session: Option<String>,
+    /// The note's whole metadata record for `key`, carried as it is.
+    pub record: Option<KeyRecord>,
 }
 
 impl Attributed {
@@ -64,19 +69,48 @@ impl Attributed {
     }
 }
 
+/// Both notes of a commit as text, in one git call.
+fn note_texts(repo: &Repo, commit: &str) -> Result<(Option<String>, Option<String>)> {
+    let mut notes = repo.notes_of(&[AI_REF, BRAID_REF], commit)?.into_iter();
+    Ok((notes.next().flatten(), notes.next().flatten()))
+}
+
 /// Reads both notes of a commit, if they parse.
 pub fn read_notes(repo: &Repo, commit: &str) -> Result<(Option<AuthorshipLog>, Option<BraidNote>)> {
-    let ai = repo
-        .note(AI_REF, commit)?
-        .and_then(|t| AuthorshipLog::parse(&t).ok());
-    let braid = repo
-        .note(BRAID_REF, commit)?
-        .and_then(|t| BraidNote::parse(&t).ok());
-    Ok((ai, braid))
+    let (ai, braid) = note_texts(repo, commit)?;
+    Ok((
+        ai.and_then(|t| AuthorshipLog::parse(&t).ok()),
+        braid.and_then(|t| BraidNote::parse(&t).ok()),
+    ))
 }
 
 /// Every line a commit's notes attribute, with its content hash.
 pub fn attributed(repo: &Repo, commit: &str) -> Result<Vec<Attributed>> {
+    Ok(read_source(repo, commit)?.0)
+}
+
+/// What a note says about itself rather than about lines, carried to the
+/// commits a rewrite makes from it.
+#[derive(Clone, Debug, Default)]
+struct Carried {
+    git_ai_version: Option<String>,
+    extra: Map<String, Value>,
+}
+
+impl Carried {
+    /// Adds an older source's metadata: what a newer one said wins.
+    fn add(&mut self, meta: &Metadata) {
+        if self.git_ai_version.is_none() {
+            self.git_ai_version = meta.git_ai_version.clone();
+        }
+        for (k, v) in &meta.extra {
+            self.extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+}
+
+/// A source commit's attributed lines, and its Git AI note's metadata.
+fn read_source(repo: &Repo, commit: &str) -> Result<(Vec<Attributed>, Option<Metadata>)> {
     let (ai, braid) = read_notes(repo, commit)?;
     let braid = braid.unwrap_or_default();
     let mut by_path: BTreeMap<String, Vec<(u32, String, Kind)>> = BTreeMap::new();
@@ -125,13 +159,14 @@ pub fn attributed(repo: &Repo, commit: &str) -> Result<Vec<Attributed>> {
                 kind,
                 grade,
                 braid_session: braid.session(&key).and_then(|s| s.session.clone()),
+                record: ai.as_ref().and_then(|l| l.record(&key)),
                 key,
                 agent,
                 person,
             });
         }
     }
-    Ok(out)
+    Ok((out, ai.map(|l| l.meta)))
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +177,10 @@ struct Claim {
     agent: Option<AgentId>,
     person: Option<String>,
     braid_session: Option<String>,
+    /// The source note's metadata record for `key`, for a carried line.
+    record: Option<KeyRecord>,
+    /// Carried from a source commit rather than taken from the ledger.
+    carried: bool,
 }
 
 /// How to treat the source commits.
@@ -164,6 +203,17 @@ pub fn seal(
     how: Sources,
 ) -> Result<SealReport> {
     let meta = repo.commit_meta(commit)?;
+    seal_commit(ledger, repo, &meta, sources, how)
+}
+
+/// [`seal`] for a commit whose facts the caller has read already.
+pub(crate) fn seal_commit(
+    ledger: Option<&Ledger>,
+    repo: &Repo,
+    meta: &CommitMeta,
+    sources: &[String],
+    how: Sources,
+) -> Result<SealReport> {
     let added = repo.added_lines(meta.parents.first().map(String::as_str), &meta.sha)?;
     let worktree = repo.root().to_path_buf();
 
@@ -172,8 +222,13 @@ pub fn seal(
         None => Vec::new(),
     };
     let mut source_lines: Vec<Attributed> = Vec::new();
+    let mut carried = Carried::default();
     for s in sources.iter().rev() {
-        source_lines.extend(attributed(repo, s)?);
+        let (lines, note) = read_source(repo, s)?;
+        source_lines.extend(lines);
+        if let Some(note) = note {
+            carried.add(&note);
+        }
     }
 
     let mut result = match_lines(&added, &mut pending, &source_lines, ledger);
@@ -189,10 +244,11 @@ pub fn seal(
                 None => Vec::new(),
             };
             result = match_lines(&added, &mut fresh, &[], ledger);
+            carried = Carried::default();
         }
     }
 
-    let report = write_notes(repo, &meta.sha, &result.claims, ledger)?;
+    let report = write_notes(repo, &meta.sha, &added, &result.claims, &carried, ledger)?;
     if let Some(l) = ledger {
         l.consume(&result.consumed)?;
         let touched: HashSet<&str> = added.iter().map(|a| a.path.as_str()).collect();
@@ -201,11 +257,7 @@ pub fn seal(
             l.prune(&worktree, path, &present)?;
         }
     }
-    Ok(SealReport {
-        commit: meta.sha,
-        unknown: result.unknown,
-        ..report
-    })
+    Ok(report)
 }
 
 /// Line hash → count of the file as it is on disk now.
@@ -224,11 +276,10 @@ struct Matched {
     claims: BTreeMap<String, BTreeMap<u32, Claim>>,
     consumed: Vec<i64>,
     from_sources: usize,
-    unknown: u64,
 }
 
 fn match_lines(
-    added: &[braid_git::AddedLines],
+    added: &[AddedLines],
     pending: &mut [Pending],
     sources: &[Attributed],
     ledger: Option<&Ledger>,
@@ -246,7 +297,6 @@ fn match_lines(
     let touched: HashSet<&str> = added.iter().map(|a| a.path.as_str()).collect();
     let mut claims: BTreeMap<String, BTreeMap<u32, Claim>> = BTreeMap::new();
     let mut from_sources = 0;
-    let mut unknown = 0;
     let mut sessions: HashMap<String, Option<AgentId>> = HashMap::new();
     let mut agent_of = |session: &str| -> Option<AgentId> {
         if let Some(a) = sessions.get(session) {
@@ -265,6 +315,8 @@ fn match_lines(
         agent: a.agent.clone(),
         person: a.person.clone(),
         braid_session: a.braid_session.clone(),
+        record: a.record.clone(),
+        carried: true,
     };
     let empty: Vec<usize> = Vec::new();
 
@@ -322,6 +374,8 @@ fn match_lines(
                     agent: agent_of(&p.session),
                     person: None,
                     braid_session: None,
+                    record: None,
+                    carried: false,
                 });
             }
             // 2. Sources, same file; 3. sources, a file this commit doesn't touch.
@@ -350,6 +404,8 @@ fn match_lines(
                     agent: agent_of(&p.session),
                     person: None,
                     braid_session: None,
+                    record: None,
+                    carried: false,
                 });
             }
             if claim.is_none()
@@ -360,14 +416,11 @@ fn match_lines(
                 from_sources += 1;
                 claim = Some(source_claim(&sources[i], Kind::Mixed));
             }
-            match claim {
-                Some(c) => {
-                    claims
-                        .entry(file.path.clone())
-                        .or_default()
-                        .insert(*line_no, c);
-                }
-                None => unknown += 1,
+            if let Some(c) = claim {
+                claims
+                    .entry(file.path.clone())
+                    .or_default()
+                    .insert(*line_no, c);
             }
         }
     }
@@ -381,85 +434,157 @@ fn match_lines(
         claims,
         consumed,
         from_sources,
-        unknown,
     }
 }
 
+/// Which kind of line another tool's entry claims, if one does.
+fn claimed_by(log: &AuthorshipLog, path: &str, line: u32) -> Option<Kind> {
+    let (_, entries) = log.files.iter().find(|(p, _)| p == path)?;
+    entries
+        .iter()
+        .rev()
+        .find(|e| e.ranges.contains(line))
+        .map(|e| {
+            if e.key.starts_with("h_") {
+                Kind::Human
+            } else {
+                Kind::Ai
+            }
+        })
+}
+
+/// Writes Braid's claims into the commit's notes. The Git AI note is
+/// merged, never rebuilt: what Braid wrote there before (the sessions its
+/// own note vouches for) is replaced, and everything else stays: other
+/// tools' lines, keys and metadata. A line another tool already claims
+/// stays theirs. A note Braid can't read is left alone, and one Braid
+/// didn't write is never removed.
 fn write_notes(
     repo: &Repo,
     sha: &str,
+    added: &[AddedLines],
     claims: &BTreeMap<String, BTreeMap<u32, Claim>>,
+    carried: &Carried,
     ledger: Option<&Ledger>,
 ) -> Result<SealReport> {
-    let mut log = AuthorshipLog::new(sha);
-    let mut braid = BraidNote::default();
-    let mut report = SealReport::default();
-    for (path, lines) in claims {
+    let (ai_text, braid_text) = note_texts(repo, sha)?;
+    let old_braid = braid_text.as_deref().and_then(|t| BraidNote::parse(t).ok());
+    // The sessions Braid vouched for on this commit: what it wrote before.
+    let owned: HashSet<String> = old_braid
+        .as_ref()
+        .map(|b| b.sessions.keys().cloned().collect())
+        .unwrap_or_default();
+    let (old_log, writable) = match ai_text.as_deref().map(AuthorshipLog::parse) {
+        None => (None, true),
+        Some(Ok(l)) => (Some(l), true),
+        // Another tool's note in a form Braid doesn't read: leave it be.
+        Some(Err(_)) => (None, false),
+    };
+    let mut log = old_log.clone().unwrap_or_else(|| AuthorshipLog::new(sha));
+    for (_, entries) in &mut log.files {
+        entries.retain(|e| !owned.contains(session_of(&e.key)));
+    }
+    log.files.retain(|(_, entries)| !entries.is_empty());
+    log.meta.sessions.retain(|k, _| !owned.contains(k));
+    let had_braid_lines = old_log.as_ref().is_some_and(|old| *old != log);
+    // What's left is other tools'; those lines stay theirs.
+    let others = log.clone();
+
+    let mut braid = BraidNote {
+        extra: old_braid.map(|b| b.extra).unwrap_or_default(),
+        ..BraidNote::default()
+    };
+    let mut report = SealReport {
+        commit: sha.to_string(),
+        ..SealReport::default()
+    };
+    let mut any_carried = false;
+    for file in added {
+        let path = &file.path;
+        let claimed = claims.get(path);
         let mut ai: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
         let mut mixed: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
-        for (line, c) in lines {
-            match c.kind {
-                Kind::Ai | Kind::Human => ai.entry(c.key.as_str()).or_default().push(*line),
-                Kind::Mixed => mixed.entry(c.key.as_str()).or_default().push(*line),
-                Kind::Unknown => {}
+        let mut attributed = false;
+        for (line, _) in &file.lines {
+            if let Some(kind) = claimed_by(&others, path, *line) {
+                attributed = true;
+                match kind {
+                    Kind::Human => report.human += 1,
+                    _ => report.ai += 1,
+                }
+                continue;
             }
+            let Some(c) = claimed.and_then(|m| m.get(line)) else {
+                report.unknown += 1;
+                continue;
+            };
+            if c.kind != Kind::Mixed && !writable {
+                report.unknown += 1;
+                continue;
+            }
+            attributed = true;
+            any_carried |= c.carried;
             match c.kind {
                 Kind::Ai => report.ai += 1,
                 Kind::Mixed => report.mixed += 1,
                 Kind::Human => report.human += 1,
                 Kind::Unknown => {}
             }
-            let session = c.key.split("::").next().unwrap_or(&c.key).to_string();
-            match (c.kind, &c.agent, &c.person) {
-                (Kind::Human, _, Some(person)) => {
-                    log.meta.humans.insert(
-                        c.key.clone(),
-                        HumanRecord {
-                            author: person.clone(),
-                            extra: Default::default(),
-                        },
-                    );
+            match c.kind {
+                Kind::Ai | Kind::Human => ai.entry(c.key.as_str()).or_default().push(*line),
+                Kind::Mixed => mixed.entry(c.key.as_str()).or_default().push(*line),
+                Kind::Unknown => {}
+            }
+            match (c.kind, &c.record) {
+                (Kind::Ai | Kind::Human, Some(record)) => log.keep_record(&c.key, record.clone()),
+                (Kind::Human, None) => {
+                    if let Some(person) = &c.person {
+                        log.keep_record(
+                            &c.key,
+                            KeyRecord::Human(HumanRecord {
+                                author: person.clone(),
+                                extra: Default::default(),
+                            }),
+                        );
+                    }
                 }
-                (Kind::Ai | Kind::Mixed, Some(agent), _) => {
-                    if c.kind == Kind::Ai && c.key.starts_with("s_") {
-                        log.meta
-                            .sessions
-                            .entry(session.clone())
-                            .or_insert_with(|| SessionRecord {
+                (Kind::Ai, None) => {
+                    if let Some(agent) = &c.agent
+                        && c.key.starts_with("s_")
+                    {
+                        log.keep_record(
+                            &c.key,
+                            KeyRecord::Session(Box::new(SessionRecord {
                                 agent_id: agent.clone(),
                                 human_author: None,
                                 custom_attributes: None,
                                 extra: Default::default(),
-                            });
-                    }
-                    // Only grades Braid itself vouches for go in its note;
-                    // another tool's sessions stay grade C when read back.
-                    if c.grade != Grade::C {
-                        let braid_session = c.braid_session.clone().or_else(|| {
-                            ledger
-                                .and_then(|l| l.session(&session).ok().flatten())
-                                .and_then(|s| s.braid_session)
-                        });
-                        braid.sessions.entry(session).or_insert(BraidSession {
-                            grade: c.grade,
-                            agent: agent.clone(),
-                            session: braid_session,
-                        });
+                            })),
+                        );
                     }
                 }
                 _ => {}
             }
+            // Only grades Braid itself vouches for go in its note; another
+            // tool's sessions stay grade C when read back.
+            if let (Kind::Ai | Kind::Mixed, Some(agent)) = (c.kind, &c.agent)
+                && c.grade != Grade::C
+            {
+                let session = session_of(&c.key).to_string();
+                let braid_session = c.braid_session.clone().or_else(|| {
+                    ledger
+                        .and_then(|l| l.session(&session).ok().flatten())
+                        .and_then(|s| s.braid_session)
+                });
+                braid.sessions.entry(session).or_insert(BraidSession {
+                    grade: c.grade,
+                    agent: agent.clone(),
+                    session: braid_session,
+                });
+            }
         }
-        if !ai.is_empty() {
-            log.files.push((
-                path.clone(),
-                ai.into_iter()
-                    .map(|(k, l)| Entry {
-                        key: k.to_string(),
-                        ranges: Ranges::from_lines(l),
-                    })
-                    .collect(),
-            ));
+        for (k, l) in ai {
+            log.add_lines(path, k, l);
         }
         for (k, l) in mixed {
             braid
@@ -468,19 +593,38 @@ fn write_notes(
                 .or_default()
                 .insert(k.to_string(), Ranges::from_lines(l).to_string());
         }
-        if !lines.is_empty() {
+        if attributed {
             report.files.push(path.clone());
         }
     }
-    if log.files.is_empty() {
-        repo.remove_note(AI_REF, sha)?;
-    } else {
-        repo.set_note(AI_REF, sha, &log.to_text())?;
+    if any_carried {
+        if log.meta.git_ai_version.is_none() {
+            log.meta.git_ai_version = carried.git_ai_version.clone();
+        }
+        for (k, v) in &carried.extra {
+            log.meta.extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+
+    if writable {
+        let says_nothing = log.files.is_empty() && !log.has_metadata();
+        match &old_log {
+            // Only Braid's own lines were in it, and they're gone.
+            Some(_) if says_nothing && had_braid_lines => repo.remove_note(AI_REF, sha)?,
+            Some(old) if *old == log => {}
+            None if says_nothing => {}
+            _ => repo.set_note(AI_REF, sha, &log.to_text())?,
+        }
     }
     if braid.is_empty() {
-        repo.remove_note(BRAID_REF, sha)?;
+        if braid_text.is_some() {
+            repo.remove_note(BRAID_REF, sha)?;
+        }
     } else {
-        repo.set_note(BRAID_REF, sha, &braid.to_text())?;
+        let text = braid.to_text();
+        if braid_text.as_deref() != Some(text.as_str()) {
+            repo.set_note(BRAID_REF, sha, &text)?;
+        }
     }
     Ok(report)
 }

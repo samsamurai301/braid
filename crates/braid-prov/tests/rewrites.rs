@@ -483,6 +483,178 @@ fn uncommitted_agent_lines_show_in_blame() {
     });
 }
 
+/// Another Git AI tool's note on `commit`: a person's line, a legacy
+/// prompt's line and another agent's session, each with metadata Braid
+/// doesn't know, plus a version and an unknown top-level field.
+fn foreign_note(commit: &str, path: &str, human: u32, prompt: u32, session: u32) -> String {
+    format!(
+        "{path}\n  h_0123456789abcd {human}\n  9f86d081884c7d65 {prompt}\n  s_00000000c0ffee::t_00000000000001 {session}\n---\n{{
+  \"schema_version\": \"authorship/3.0.0\",
+  \"git_ai_version\": \"1.4.5\",
+  \"base_commit_sha\": \"{commit}\",
+  \"prompts\": {{
+    \"9f86d081884c7d65\": {{
+      \"agent_id\": {{ \"tool\": \"cursor\", \"id\": \"c-1\", \"model\": \"gpt-5\" }},
+      \"total_additions\": 1
+    }}
+  }},
+  \"sessions\": {{
+    \"s_00000000c0ffee\": {{
+      \"agent_id\": {{ \"tool\": \"opencode\", \"id\": \"o-1\", \"model\": \"m\" }},
+      \"human_author\": \"Ana <ana@example.com>\",
+      \"custom_attributes\": {{ \"team\": \"web\" }},
+      \"origin\": \"cli\"
+    }}
+  }},
+  \"humans\": {{ \"h_0123456789abcd\": {{ \"author\": \"Ana <ana@example.com>\", \"editor\": \"zed\" }} }},
+  \"future_field\": [1, 2]
+}}
+"
+    )
+}
+
+/// Everything [`foreign_note`] says is still in `log`.
+fn assert_foreign_kept(log: &AuthorshipLog) {
+    let m = &log.meta;
+    assert_eq!(m.git_ai_version.as_deref(), Some("1.4.5"));
+    assert_eq!(m.extra["future_field"], serde_json::json!([1, 2]));
+    assert_eq!(m.prompts["9f86d081884c7d65"]["total_additions"], 1);
+    assert_eq!(m.humans["h_0123456789abcd"].extra["editor"], "zed");
+    let s = &m.sessions["s_00000000c0ffee"];
+    assert_eq!(s.agent_id.tool, "opencode");
+    assert_eq!(s.human_author.as_deref(), Some("Ana <ana@example.com>"));
+    assert_eq!(s.custom_attributes.as_ref().unwrap()["team"], "web");
+    assert_eq!(s.extra["origin"], "cli");
+}
+
+/// Who blame says wrote each line: the tool, or `person` for a person.
+fn authors(lab: &Lab, path: &str) -> Vec<String> {
+    blame(Some(&lab.ledger), &lab.repo, path, None)
+        .unwrap()
+        .iter()
+        .map(|l| match (l.kind, &l.agent) {
+            (Kind::Human, _) => "person".to_string(),
+            (Kind::Unknown, _) => "?".to_string(),
+            (_, Some(a)) => a.tool.clone(),
+            (_, None) => "agent?".to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn sealing_merges_into_another_tools_note_on_the_commit() {
+    each_tool(|lab| {
+        lab.git(&["config", "core.hooksPath", "/dev/null"]);
+        lab.agent_write("src/g.ts", CART);
+        let extra = "// by hand\nexport const fromCursor = 1;\nexport const fromOpenCode = 2;\n";
+        lab.human_write("src/g.ts", &format!("{CART}{extra}"));
+        let c = lab.commit("g");
+        // Another tool's post-commit hook ran before Braid's.
+        lab.repo
+            .set_note(AI_REF, &c, &foreign_note(&c, "src/g.ts", 4, 5, 6))
+            .unwrap();
+        let report = carry::post_commit(Some(&lab.ledger), &lab.repo)
+            .unwrap()
+            .unwrap();
+        assert_eq!((report.ai, report.human, report.unknown), (5, 1, 0));
+        let tool = lab.session.agent.tool.clone();
+        assert_eq!(
+            authors(lab, "src/g.ts"),
+            [&tool, &tool, &tool, "person", "cursor", "opencode"]
+        );
+        let log = lab.note(&c).unwrap();
+        assert_foreign_kept(&log);
+        assert_eq!(
+            log.meta.sessions[&lab.session.key].agent_id,
+            lab.session.agent
+        );
+    });
+}
+
+#[test]
+fn sealing_never_removes_or_rewrites_a_note_braid_did_not_write() {
+    each_tool(|lab| {
+        lab.git(&["config", "core.hooksPath", "/dev/null"]);
+        // A person's commit, which another tool noted; Braid finds nothing.
+        lab.human_write(
+            "src/h.ts",
+            "export const h = 1;\nexport const i = 2;\nexport const j = 3;\n",
+        );
+        let c = lab.commit("h");
+        let note = foreign_note(&c, "src/h.ts", 1, 2, 3);
+        lab.repo.set_note(AI_REF, &c, &note).unwrap();
+        carry::post_commit(Some(&lab.ledger), &lab.repo).unwrap();
+        assert_eq!(
+            lab.repo.note(AI_REF, &c).unwrap().as_deref(),
+            Some(note.as_str())
+        );
+
+        // A note Braid can't read is left as it is, even with agent lines to seal.
+        lab.agent_write("src/k.ts", CART);
+        let k = lab.commit("k");
+        lab.repo
+            .set_note(AI_REF, &k, "not a Git AI v3 note\n")
+            .unwrap();
+        carry::post_commit(Some(&lab.ledger), &lab.repo).unwrap();
+        assert_eq!(
+            lab.repo.note(AI_REF, &k).unwrap().as_deref(),
+            Some("not a Git AI v3 note\n")
+        );
+        // Nor does an amend take it away from the old commit.
+        let hooks = lab.home.parent().unwrap().join("hooks");
+        lab.git(&["config", "core.hooksPath", &hooks.display().to_string()]);
+        lab.git(&["commit", "-q", "--amend", "-m", "k, again"]);
+        assert_eq!(
+            lab.repo.note(AI_REF, &k).unwrap().as_deref(),
+            Some("not a Git AI v3 note\n")
+        );
+    });
+}
+
+#[test]
+fn another_tools_lines_keep_their_metadata_through_rewrites() {
+    each_tool(|lab| {
+        lab.human_write("src/base.ts", "// a\n");
+        lab.commit("base");
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.agent_write("src/g.ts", CART);
+        lab.human_write(
+            "src/g.ts",
+            &format!(
+                "{CART}// by hand\nexport const fromCursor = 1;\nexport const fromOpenCode = 2;\n"
+            ),
+        );
+        let c = lab.commit("work");
+        // The other tool notes its lines after Braid sealed the commit.
+        let mut log = lab.note(&c).unwrap();
+        let theirs = AuthorshipLog::parse(&foreign_note(&c, "src/g.ts", 4, 5, 6)).unwrap();
+        log.files[0].1.extend(theirs.files[0].1.clone());
+        let ours = log.meta.sessions.clone();
+        log.meta = theirs.meta;
+        log.meta.sessions.extend(ours);
+        lab.repo.set_note(AI_REF, &c, &log.to_text()).unwrap();
+        let tool = lab.session.agent.tool.clone();
+        let expected = [&tool, &tool, &tool, "person", "cursor", "opencode"];
+        assert_eq!(authors(lab, "src/g.ts"), expected);
+
+        // A rebase onto a moved base: every line keeps its author.
+        lab.git(&["checkout", "-q", "main"]);
+        lab.human_write("src/base.ts", "// license\n// a\n");
+        lab.commit("license");
+        lab.git(&["checkout", "-q", "feat"]);
+        lab.git(&["rebase", "-q", "main"]);
+        assert_eq!(authors(lab, "src/g.ts"), expected);
+        assert_foreign_kept(&lab.note(&lab.head()).unwrap());
+
+        // An amend: the new note carries it all, the old one goes.
+        let before = lab.head();
+        lab.git(&["commit", "-q", "--amend", "-m", "work, reworded"]);
+        assert_eq!(authors(lab, "src/g.ts"), expected);
+        assert_foreign_kept(&lab.note(&lab.head()).unwrap());
+        assert!(lab.note(&before).is_none());
+    });
+}
+
 /// The budget is 100 ms for 1,000 lines in a release build
 /// (03-architecture.md); debug builds get more room.
 #[test]

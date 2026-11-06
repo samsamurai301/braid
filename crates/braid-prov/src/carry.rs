@@ -10,12 +10,14 @@
 //!   go back into the ledger, so the commit that follows picks them up.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use braid_git::Repo;
 use serde::{Deserialize, Serialize};
 
+use crate::gitai::AuthorshipLog;
 use crate::ledger::{Ledger, RestoredLine};
-use crate::seal::{SealReport, Sources, attributed, seal};
+use crate::seal::{SealReport, Sources, attributed, seal, seal_commit};
 use crate::{AI_REF, BRAID_REF, Kind, Result};
 
 /// A git hook, as `braid git-hook` passes it on.
@@ -66,17 +68,30 @@ pub fn handle(ledger: Option<&Ledger>, repo: &Repo, hook: &GitHook) -> Result<Ve
 }
 
 pub fn rebase_in_progress(repo: &Repo) -> Result<bool> {
-    let dir = repo.git_dir()?;
-    Ok(dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists())
+    Ok(rebasing(&repo.git_dir()?))
+}
+
+fn rebasing(git_dir: &Path) -> bool {
+    git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists()
 }
 
 pub fn post_commit(ledger: Option<&Ledger>, repo: &Repo) -> Result<Option<SealReport>> {
-    if rebase_in_progress(repo)? {
+    let git_dir = repo.git_dir()?;
+    if rebasing(&git_dir) {
         return Ok(None);
     }
-    let Some(head) = repo.resolve("HEAD")? else {
-        return Ok(None);
+    // One call for HEAD and its facts; only a failure asks whether there
+    // is a HEAD at all.
+    let meta = match repo.commit_meta("HEAD") {
+        Ok(meta) => meta,
+        Err(e) => {
+            return match repo.resolve("HEAD")? {
+                None => Ok(None),
+                Some(_) => Err(e.into()),
+            };
+        }
     };
+    let head = meta.sha.clone();
     let reflog = repo.reflog(24)?;
     let subject = reflog
         .first()
@@ -87,9 +102,7 @@ pub fn post_commit(ledger: Option<&Ledger>, repo: &Repo) -> Result<Option<SealRe
         // post-rewrite follows with the old commit; it seals there.
         return Ok(None);
     }
-    let meta = repo.commit_meta(&head)?;
     let parent = meta.parents.first().cloned();
-    let git_dir = repo.git_dir()?;
 
     let picked = std::fs::read_to_string(git_dir.join("CHERRY_PICK_HEAD"))
         .ok()
@@ -100,7 +113,13 @@ pub fn post_commit(ledger: Option<&Ledger>, repo: &Repo) -> Result<Option<SealRe
             Some(p) => vec![p],
             None => same_author_and_date(repo, &meta, parent.as_deref())?,
         };
-        return Ok(Some(seal(ledger, repo, &head, &sources, Sources::Certain)?));
+        return Ok(Some(seal_commit(
+            ledger,
+            repo,
+            &meta,
+            &sources,
+            Sources::Certain,
+        )?));
     }
 
     // A reset before this commit (`reset --soft HEAD~3`, then commit) may
@@ -124,7 +143,13 @@ pub fn post_commit(ledger: Option<&Ledger>, repo: &Repo) -> Result<Option<SealRe
         dropped.reverse();
         sources = dropped;
     }
-    Ok(Some(seal(ledger, repo, &head, &sources, Sources::Likely)?))
+    Ok(Some(seal_commit(
+        ledger,
+        repo,
+        &meta,
+        &sources,
+        Sources::Likely,
+    )?))
 }
 
 /// Noted commits with this commit's author and author date that aren't
@@ -187,11 +212,18 @@ pub fn post_rewrite(
         out.push(seal(ledger, repo, new, olds, Sources::Certain)?);
     }
     if kind == "amend" {
-        // The standard: the old commit's note goes.
+        // The standard: the old commit's note goes, now that the new one
+        // carries it. One Braid couldn't read (so couldn't carry) stays.
         for (new, olds) in &groups {
             for old in olds.iter().filter(|o| *o != new) {
-                repo.remove_note(AI_REF, old)?;
-                repo.remove_note(BRAID_REF, old)?;
+                let mut notes = repo.notes_of(&[AI_REF, BRAID_REF], old)?.into_iter();
+                let (ai, braid) = (notes.next().flatten(), notes.next().flatten());
+                if ai.is_some_and(|t| AuthorshipLog::parse(&t).is_ok()) {
+                    repo.remove_note(AI_REF, old)?;
+                }
+                if braid.is_some() {
+                    repo.remove_note(BRAID_REF, old)?;
+                }
             }
         }
     }
