@@ -372,9 +372,12 @@ impl Worker {
 
     fn hook(&mut self, event: HookEvent, terminal: Terminal, at: i64, edits_done: bool) {
         let key = (event.agent, event.session_id.clone());
+        // A copy, not a removal: the session stays in the fleet (for /seen,
+        // /focus and the stream) while this works on it.
         let mut session = lock(&self.app.agents.fleet)
             .sessions
-            .remove(&key)
+            .get(&key)
+            .cloned()
             .unwrap_or_else(|| Session::new(&event, at));
         let before_place = lock(&self.app.agents.fleet)
             .placed
