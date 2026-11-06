@@ -469,6 +469,56 @@ fn asking() -> Session {
 }
 
 #[test]
+fn a_session_that_ended_stays_ended_until_it_starts_again() {
+    let cc = |n| load(Agent::ClaudeCode, n);
+    let first = cc("session-start.json");
+    let mut s = Session::new(&first, 0);
+    for (i, n) in [
+        "session-start.json",
+        "user-prompt-submit.json",
+        "pre-tool-use-write-create.json",
+        "post-tool-use-write-create.json",
+        "session-end.json",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.apply(&cc(n), i as i64 * 1000);
+    }
+    assert_eq!(s.state, State::Ended);
+    // Hooks race each other on the way out: late events don't bring it back.
+    for (i, n) in [
+        "stop.json",
+        "notification-idle-prompt.docs.json",
+        "notification-permission-prompt.docs.json",
+        "permission-request-bash.docs.json",
+        "user-prompt-submit.json",
+        "post-tool-use-edit.json",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.apply(&cc(n), 10_000 + i as i64 * 1000);
+        assert_eq!(s.state, State::Ended, "after {n}");
+        assert!(!s.needs_person(), "after {n}");
+        assert!(s.waiting.is_none(), "after {n}");
+    }
+    // What the late edit wrote still counts.
+    assert_eq!((s.added, s.removed), (2, 1));
+    // Resumed: it lives again.
+    s.apply(&cc("session-start.json"), 20_000);
+    assert_eq!(s.state, State::Idle);
+    s.apply(&cc("user-prompt-submit.json"), 21_000);
+    assert_eq!(s.state, State::Working);
+
+    // An end that was only a guess (silence) is undone by any event.
+    s.tick(21_000 + braid_agents::session::SILENT_MS + 1);
+    assert!(s.state == State::Ended && s.guessed);
+    s.apply(&cc("stop.json"), 30_000_000);
+    assert_eq!(s.state, State::Ready);
+}
+
+#[test]
 fn a_permission_wait_ends_only_with_its_own_call() {
     // A parallel call or a subagent (same session ID) finishing, failing or
     // starting is not the person's answer.

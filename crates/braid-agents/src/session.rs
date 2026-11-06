@@ -4,9 +4,10 @@
 //! - `working`: prompts and tool calls are coming in;
 //! - `waiting`: it asked the person for permission or for input;
 //! - `ready`: it finished its turn;
-//! - `ended`: it closed, or went silent for 30 minutes (a guess, and
-//!   marked as one). A waiting session is silent because it waits for the
-//!   person, so silence never ends it.
+//! - `ended`: it closed, and only a new start (a resume) revives it; or it
+//!   went silent for 30 minutes (a guess, marked as one, undone by any
+//!   event). A waiting session is silent because it waits for the person,
+//!   so silence never ends it.
 //!
 //! The inbox is the sessions that are waiting, plus finished turns the
 //! person hasn't seen. A later prompt or tool call means the person
@@ -168,12 +169,19 @@ impl Session {
             self.transcript = e.transcript.clone();
         }
         self.cwd = e.cwd.clone();
+        // The agent said it ended: only starting again (a resume) revives
+        // it. Hooks fired on the way out arrive late, in any order, and a
+        // late Stop or notification would put a closed session in the
+        // inbox. An end that was only a guess is undone by any event.
+        let closed = self.state == State::Ended && !self.guessed;
         match &e.kind {
             EventKind::SessionStart => {
                 if self.state == State::Ended {
                     self.set(State::Idle, at);
                 }
             }
+            // Its edits and files still count, below.
+            _ if closed => {}
             EventKind::Prompt | EventKind::PermissionDenied => {
                 self.set(State::Working, at);
                 self.seen = false;
