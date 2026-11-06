@@ -5,6 +5,7 @@ use clap::{Args, Parser, Subcommand};
 
 mod client;
 mod daemon;
+mod hook;
 mod init;
 
 #[derive(Parser)]
@@ -32,6 +33,16 @@ enum Command {
     Status,
     /// Stop braidd
     Stop,
+    /// What an agent's hook runs (payload on stdin); prints nothing
+    #[command(hide = true)]
+    Hook { agent: String },
+    /// What a git hook runs; prints nothing unless sealing fails
+    #[command(hide = true)]
+    GitHook {
+        hook: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Workspace commands kept from v0.1
     #[command(hide = true)]
     Ws {
@@ -65,6 +76,15 @@ fn main() -> ExitCode {
         Command::Open { no_browser } => daemon::open(no_browser),
         Command::Status => daemon::status(),
         Command::Stop => daemon::stop(),
+        // Hooks never fail the agent or git.
+        Command::Hook { agent } => {
+            hook::agent(&agent);
+            Ok(())
+        }
+        Command::GitHook { hook: name, args } => {
+            hook::git(&name, &args);
+            Ok(())
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

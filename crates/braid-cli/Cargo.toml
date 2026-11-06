@@ -13,10 +13,15 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+braid-agents.workspace = true
+braid-git.workspace = true
 braid-graph.workspace = true
+braid-prov.workspace = true
 braid-ws.workspace = true
 clap.workspace = true
-serde_json.workspace = true
+serde.workspace = true
+# Keeps the order of keys in settings files that `braid install` edits.
+serde_json = { workspace = true, features = ["preserve_order"] }
 
 [dev-dependencies]
 tempfile.workspace = true

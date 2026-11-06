@@ -10,6 +10,14 @@ use anyhow::{Context, bail};
 
 pub const DEFAULT_PORT: u16 = 7471;
 
+#[derive(Debug)]
+pub enum HookError {
+    /// braidd isn't listening: nothing was sent.
+    Unreachable,
+    /// Sent, but no good reply.
+    Failed(String),
+}
+
 pub struct Daemon {
     pub port: u16,
     token: Option<String>,
@@ -69,14 +77,62 @@ impl Daemon {
         body: Option<&str>,
         auth: bool,
     ) -> anyhow::Result<(u16, String)> {
-        let addr = ("127.0.0.1", self.port);
-        let mut stream = TcpStream::connect(addr)?;
-        stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        let stream = TcpStream::connect(addr)?;
+        self.exchange(
+            stream,
+            method,
+            path,
+            body,
+            auth,
+            &[],
+            Duration::from_secs(120),
+        )
+    }
+
+    /// A POST for hooks: gives up quickly when braidd isn't there, so an
+    /// agent or git is never held up. `Err(Unreachable)` means nothing was
+    /// sent.
+    pub fn post_hook(
+        &self,
+        path: &str,
+        body: &str,
+        headers: &[(&str, String)],
+        wait: Duration,
+    ) -> Result<(u16, String), HookError> {
+        if self.token.is_none() {
+            // braidd has never run here: nothing to send to.
+            return Err(HookError::Unreachable);
+        }
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], self.port));
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300))
+            .map_err(|_| HookError::Unreachable)?;
+        self.exchange(stream, "POST", path, Some(body), true, headers, wait)
+            .map_err(|e| HookError::Failed(e.to_string()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exchange(
+        &self,
+        mut stream: TcpStream,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        auth: bool,
+        headers: &[(&str, String)],
+        wait: Duration,
+    ) -> anyhow::Result<(u16, String)> {
+        stream.set_read_timeout(Some(wait))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         let mut req = format!(
             "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n",
             self.port
         );
+        for (k, v) in headers {
+            if !v.contains(['\r', '\n']) {
+                req.push_str(&format!("{k}: {v}\r\n"));
+            }
+        }
         if auth {
             let token = self
                 .token
