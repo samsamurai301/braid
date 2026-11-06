@@ -51,7 +51,7 @@ Fourteen tasks, in this order. The first three take an evening; the spike and th
 - [ ] Turn on CI: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `cargo-deny` for Rust licences, plus a JavaScript licence checker for npm packages. The workflow is written; it's on once its first run is green on GitHub.
 - [x] Add the licence files, a DCO check, `CONTRIBUTING.md` and `SECURITY.md`
 - [x] Write ADR-001 to ADR-010 from Phase 3 into `docs/adr/` (plus ADR-011 for the rebuild)
-- [ ] Install Braid's own Claude Code plugin in the Braid repo, so Braid records its own development from day one. The plugin was part of v0.1; it returns with agent capture.
+- [ ] Install Braid's own Claude Code plugin in the Braid repo, so Braid records its own development from day one. The plugin was part of v0.1. Agent capture returned on 6 Nov: until the plugin package exists, `braid install` adds the same hooks.
 
 **Layout spike**
 

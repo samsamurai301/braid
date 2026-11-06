@@ -30,8 +30,8 @@ Braid opens beside the agents' own terminals and editors, often on a second scre
 
 ## Capabilities and Constraints
 
-- This build: workspace map down to files, stable layout, Changes lens (lines changed in 24 hours), fly-to search, details of any node with recent commits.
-- Next build: agents on the map, fleet and inbox, provenance and blame, change stories. The AI share and Agents lenses wait for it.
+- This build: workspace map down to files, stable layout, Changes lens (lines changed in 24 hours), fly-to search, details of any node with recent commits; Claude Code and Codex sessions as markers on the map, the agents panel (inbox and fleet), line-level provenance sealed in git notes, the AI share lens and `braid blame`.
+- Next build: change stories, the activity stream and the Agents lens, worktrees and the collision radar.
 - Local only: binds 127.0.0.1, per-install token, no remote assets, bundled fonts.
 - Braid holds no AI keys and never answers an agent's permission prompt.
 - Unknown authorship stays unknown and is never counted as human.

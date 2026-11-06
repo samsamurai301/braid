@@ -181,7 +181,7 @@ Cool paper and blue-black ink, with a single teal that carries both the change s
 
 **The Plate Rule.** No text is ever set directly on a lens fill or a region. Every map label sits on a raised plate.
 
-**The Colour Plus Pattern Rule.** Authorship (human, ai, mixed, unknown in `tokens.json`) is always colour plus pattern: human solid, AI hatched, mixed dotted, unknown hollow. The renderer already carries these patterns; no authorship lens ships yet.
+**The Colour Plus Pattern Rule.** Authorship (human, ai, mixed, unknown in `tokens.json`) is always colour plus pattern: human solid, AI hatched, mixed dotted, unknown hollow. The AI share lens uses them: each file (and each closed folder) takes the pattern of whoever wrote most of its lines, and unknown wins a tie, so a file is never shown as anyone's on thin evidence.
 
 ## Typography
 
@@ -208,9 +208,9 @@ Cool paper and blue-black ink, with a single teal that carries both the change s
 
 ## Layout
 
-A two-row shell: the 48px top bar (topbar-height), then a stage that the map fills edge to edge. No icon rail ships on this screen, even though `tokens.json` still defines rail-width. The bar runs, left to right: mark and wordmark, workspace name or switcher, the zoom breadcrumb (long paths keep the repo and the last two steps), the search button (up to 300px), the lens switcher, then the 24h total and the details toggle.
+A two-row shell: the 48px top bar (topbar-height), then a stage that the map fills edge to edge. No icon rail ships on this screen, even though `tokens.json` still defines rail-width. The bar runs, left to right: mark and wordmark, workspace name or switcher, the zoom breadcrumb (long paths keep the repo and the last two steps), the search button (up to 300px), the lens switcher, then the 24h total, the Agents button (with a warn badge "2 need you" while anything waits) and the details toggle.
 
-Floating objects sit on the stage at space-3 (12px) from its edges: the legend bottom left (max 420px), the zoom stack bottom right, the details panel top right at space-2 (8px) inset, panel-width (360px) wide. The panel fits its content, scrolls inside itself, stops above the zoom stack, and never resizes or re-lays the map. The command palette is a 560px dialog, 72px from the top.
+Floating objects sit on the stage at space-3 (12px) from its edges: the legend bottom left (max 420px), the zoom stack bottom right, the details panel top right and the agents panel top left, both at space-2 (8px) inset and panel-width (360px) wide. Panels fit their content, scroll inside themselves, stop above the legend or the zoom stack, and never resize or re-lay the map; both can be open at once. The command palette is a 560px dialog, 72px from the top.
 
 The map world is a fixed 16:10 sheet (1600 by 1000 units from braid-map). On windows taller than 16:10 it letterboxes: paper bands above and below, the sheet centred.
 
@@ -256,6 +256,22 @@ Strokes follow the token roles: hairline (1px) for dividers and far-zoom edges, 
 
 ### Legend and zoom
 - **Legend:** one line: the low tick "1", five lens swatches each outlined with an inset firm-edge line, the high tick "320+", the lens's sentence, and an info button that discloses how it is measured.
+- **Legend under AI share:** the AuthorshipKey instead of the scale (`bd-authkey` with the four `bd-auth` swatches: Agent, Agent then a person, Person, Unknown) and the workspace's share in words ("Agents wrote 18% of 519 lines"); it wraps to two lines rather than shrink.
+
+### Agent markers
+- **Style:** `bd-agent` (28px pill, mono monogram CC or CX on the raised sheet). Working is the accent ring; `--waiting` the warn ring and "!" badge; `--done` the quiet firm-edge ring for finished and idle sessions. Ended sessions have no marker.
+- **Place:** the top-right corner, 6px in, of the deepest region of the file the session touched last that is at least 24px on screen, so at far zoom it sits on the repo. Like labels, it clamps into the visible part of its region. Up to three side by side, then a "+n" marker.
+- **Motion:** a 200ms glide when the session moves to another file; none while panning; instant with reduced motion.
+- **Behaviour:** markers are buttons named "Claude Code in web, waiting for permission". A click or Enter opens the agents panel at that session and flies to its file.
+
+### Agents panel (inbox and fleet)
+- **Frame:** the floating panel recipe (12px, raised sheet, 1px line, shadow-raised), top left. The header is a small tab track (the lens-switcher style) with Inbox and Fleet and their counts in mono, plus a ghost close button. Arrow keys switch tabs.
+- **Inbox:** `bd-inbox` rows, newest first: a marker, a 600-weight line saying what is needed ("Wants to run npm test", "Waiting for your input", "Finished its turn"), a mono context line (tool and model, repo, branch or worktree, file), then small buttons: Jump to session, Show on map, and Mark as seen for finished turns. The picked row gets a 2px accent bar on its left. A footer line says "You answer in the agent's own window. Braid never answers for you." There is never an approve, deny or reply control. Empty: "Nothing waiting on you."
+- **Fleet:** `bd-session` cards in a 12px-padded column: marker, tool and model (the button the keyboard reaches), the state badge (warn "Needs you", else neutral Working, Finished, Idle, Ended), what it wants while waiting, the mono where-line, up to three edited files then "+n more", and a footer with `bd-add`/`bd-del` line counts and how long it has run. The picked card gets the accent border.
+- **Jump to session** asks braidd to bring the agent's terminal forward and shows the outcome in a status line under the row (or the folder it runs in, when Braid can't).
+
+### Details panel, authorship
+- An Authorship section under the facts: a `bd-ribbon` of the four kinds in legend order, the share in words with numbers ("75% by agents · 30 of 40 lines"), the AuthorshipKey, and a muted note that unknown is never counted as human. Then "Agents here": a row per live session in the region.
 - **Zoom stack:** three 32 by 30px icon buttons (in, out, fit) in one bordered 8px column, divided by hairlines.
 
 ### Map region (signature)
@@ -272,7 +288,7 @@ Strokes follow the token roles: hairline (1px) for dividers and far-zoom edges, 
 - **Do** put every map label on a raised plate, and keep container labels sticky.
 - **Do** keep the details panel floating at panel-width, fitted to content, without moving the map.
 - **Do** mark unavailable controls with `aria-disabled` and a stated reason.
-- **Do** make every view work in light and dark and from the keyboard (arrows, Enter, Backspace, Escape, i, f, +, −, / and ⌘K on this screen).
+- **Do** make every view work in light and dark and from the keyboard (arrows, Enter, Backspace, Escape, i, a, f, 1, 2, +, −, / and ⌘K on this screen).
 - **Do** let the 16:10 world letterbox on tall windows rather than stretch.
 
 ### Don't:

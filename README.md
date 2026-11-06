@@ -2,7 +2,7 @@
 
 A live map of your repos and the agents working on them. Local-first: one daemon on your machine, one web UI in the browser or the desktop app. Nothing leaves the machine.
 
-**Status: early.** This build has the map: a workspace down to its files, a layout that stays put as code changes, the Changes lens (lines changed in the last 24 hours) and fly-to search. Agent capture, provenance and change stories come next. The plan is in [`docs/plan/`](docs/plan/), the decisions in [`docs/adr/`](docs/adr/).
+**Status: early.** This build has the map (a workspace down to its files, a layout that stays put as code changes, fly-to search) with Claude Code and Codex sessions on it: an inbox of what's waiting on you, the fleet, and line-level provenance that survives rebase, amend, squash and cherry-pick, shown by the AI share lens and `braid blame`. Change stories come next. The plan is in [`docs/plan/`](docs/plan/), the decisions in [`docs/adr/`](docs/adr/).
 
 ## Try it
 
@@ -12,11 +12,14 @@ Needs Rust 1.96, Node 24, pnpm 11 and git, on macOS or Linux.
 pnpm --dir ui install && pnpm --dir ui build
 cargo build --release
 ./target/release/braid init ~/code
+./target/release/braid install
 ./target/release/braid open
 ```
 
 - `braid init <folder>` finds the git repos in a folder and writes `braid.toml` there.
+- `braid install` adds Braid's hooks to Claude Code, Codex and your repos' git hooks. It shows every change first and keeps the originals; `braid uninstall` puts them back. Codex asks you to trust new hooks: run `/hooks` in Codex once.
 - `braid open` starts the daemon (`braidd`, on 127.0.0.1:7471) and opens the map.
+- `braid blame <file>` says who or what wrote each line, with the evidence grade (A captured from the agent's hook, C imported from another tool, U unknown, never counted as human).
 - `braid status` lists repos, branches and today's changes.
 - `braid stop` stops the daemon.
 
@@ -29,6 +32,8 @@ cargo build --release
 | Enter | Zoom into the selection |
 | Esc or Backspace | Go up a level |
 | `I` | Show or hide details |
+| `A` | Show or hide agents: the inbox and the fleet |
+| `1`, `2` | Changes lens, AI share lens |
 | `F` | Fit the workspace |
 | `+` and `−` | Zoom |
 
@@ -38,6 +43,8 @@ cargo build --release
 cargo test --workspace
 pnpm --dir ui test
 ```
+
+Braid never answers an agent: the inbox only shows what's waiting and brings the agent's terminal forward. Hooks reply in well under a millisecond and, when the daemon isn't running, record edits and seal commits themselves.
 
 To work on the UI with hot reload, run `braidd --dev` (it accepts the dev server's origin), then `pnpm --dir ui dev`. Get a sign-in link with `braid open --no-browser` and open it with the host changed to `localhost:5173`.
 
