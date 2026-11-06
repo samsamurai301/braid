@@ -61,8 +61,12 @@ pub fn tokens(line: &str) -> Vec<&str> {
 /// A 64-bit simhash of the line's tokens. Words weigh three times as much
 /// as punctuation, which every line of code shares.
 pub fn simhash(line: &str) -> i64 {
+    simhash_of(&tokens(line))
+}
+
+fn simhash_of(tokens: &[&str]) -> i64 {
     let mut weights = [0i32; 64];
-    for t in tokens(line) {
+    for t in tokens {
         let h = fnv(t.bytes());
         let word = t
             .chars()
@@ -92,14 +96,174 @@ pub const MIXED_MIN_TOKENS: usize = 4;
 /// Fingerprints at most this many bits apart count as the same line edited.
 pub const MIXED_MAX_BITS: u32 = 10;
 
+/// What mixed matching needs of a line, computed once: its simhash and how
+/// many tokens it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fingerprint {
+    pub sim: i64,
+    pub tokens: usize,
+}
+
+impl Fingerprint {
+    pub fn of(line: &str) -> Fingerprint {
+        let t = tokens(line);
+        Fingerprint {
+            sim: simhash_of(&t),
+            tokens: t.len(),
+        }
+    }
+
+    /// Long enough to ever be called mixed.
+    pub fn eligible(self) -> bool {
+        self.tokens >= MIXED_MIN_TOKENS
+    }
+
+    /// How many bits the two simhashes differ in.
+    pub fn distance(self, other: Fingerprint) -> u32 {
+        ((self.sim ^ other.sim) as u64).count_ones()
+    }
+
+    /// Whether one looks like an edited version of the other.
+    pub fn close_to(self, other: Fingerprint) -> bool {
+        self.eligible() && other.eligible() && self.distance(other) <= MIXED_MAX_BITS
+    }
+}
+
 /// Whether `line` looks like an edited version of a line with fingerprint
 /// `sim` and `sim_tokens` tokens.
 pub fn similar(line: &str, sim: i64, sim_tokens: usize) -> bool {
-    let n = tokens(line).len();
-    if n < MIXED_MIN_TOKENS || sim_tokens < MIXED_MIN_TOKENS {
-        return false;
+    Fingerprint::of(line).close_to(Fingerprint {
+        sim,
+        tokens: sim_tokens,
+    })
+}
+
+/// Candidates by line hash, each list in order of preference. Taking skips
+/// candidates already used and remembers how far it got, so a pile of
+/// identical lines (`}`) costs nothing on later takes.
+#[derive(Debug, Default)]
+pub(crate) struct ByHash {
+    lists: HashMap<i64, (Vec<usize>, usize)>,
+}
+
+impl ByHash {
+    pub(crate) fn new(items: impl IntoIterator<Item = (i64, usize)>) -> ByHash {
+        let mut out = ByHash::default();
+        for (h, i) in items {
+            out.lists.entry(h).or_default().0.push(i);
+        }
+        out
     }
-    ((simhash(line) ^ sim) as u64).count_ones() <= MIXED_MAX_BITS
+
+    /// The first unused candidate with hash `h`; the caller marks it used.
+    pub(crate) fn take(&mut self, h: i64, used: &[bool]) -> Option<usize> {
+        let (list, pos) = self.lists.get_mut(&h)?;
+        while list
+            .get(*pos)
+            .is_some_and(|&i| used.get(i).copied().unwrap_or(true))
+        {
+            *pos += 1;
+        }
+        list.get(*pos).copied()
+    }
+}
+
+/// [`FuzzyIndex`] cuts a fingerprint into one band more than the bits two
+/// close fingerprints may differ in, so (pigeonhole) two close fingerprints
+/// agree exactly on at least one band.
+const BANDS: u32 = MIXED_MAX_BITS + 1;
+/// A query looks at most this many bucket entries, so a pile of
+/// near-identical lines can't make matching quadratic again.
+pub const MAX_PROBES: usize = 4096;
+
+/// Band `b` of a fingerprint: 64 bits as nine bands of 6 bits and two of 5.
+fn band(sim: i64, b: u32) -> u64 {
+    let (start, width) = if b < 9 {
+        (b * 6, 6)
+    } else {
+        (54 + (b - 9) * 5, 5)
+    };
+    ((sim as u64) >> start) & ((1u64 << width) - 1)
+}
+
+/// Candidates for mixed matching, bucketed by simhash band, so a query
+/// compares only the fingerprints that can be close to it instead of every
+/// candidate. The caller numbers the candidates; the lowest number wins a
+/// tie.
+#[derive(Debug, Default)]
+pub struct FuzzyIndex {
+    fps: HashMap<usize, Fingerprint>,
+    /// (band, value) → candidates, lowest number first.
+    buckets: HashMap<(u32, u64), Vec<usize>>,
+}
+
+impl FuzzyIndex {
+    /// Indexes `(number, fingerprint)` pairs; lines too short to ever be
+    /// mixed are left out.
+    pub fn new(items: impl IntoIterator<Item = (usize, Fingerprint)>) -> FuzzyIndex {
+        let mut items: Vec<(usize, Fingerprint)> =
+            items.into_iter().filter(|(_, f)| f.eligible()).collect();
+        items.sort_unstable_by_key(|(id, _)| *id);
+        let mut idx = FuzzyIndex::default();
+        for (id, fp) in items {
+            if idx.fps.insert(id, fp).is_some() {
+                continue;
+            }
+            for b in 0..BANDS {
+                idx.buckets
+                    .entry((b, band(fp.sim, b)))
+                    .or_default()
+                    .push(id);
+            }
+        }
+        idx
+    }
+
+    /// The lowest-numbered usable candidate close to `q`.
+    pub fn first(&self, q: Fingerprint, usable: impl Fn(usize) -> bool) -> Option<usize> {
+        self.best(q, usable, |_, id| (0, id))
+    }
+
+    /// The usable candidate with the lowest `rank` among those close to `q`.
+    fn best(
+        &self,
+        q: Fingerprint,
+        usable: impl Fn(usize) -> bool,
+        rank: impl Fn(u32, usize) -> (u32, usize),
+    ) -> Option<usize> {
+        if !q.eligible() || self.fps.is_empty() {
+            return None;
+        }
+        let mut best: Option<((u32, usize), usize)> = None;
+        let mut probes = 0;
+        for b in 0..BANDS {
+            let Some(ids) = self.buckets.get(&(b, band(q.sim, b))) else {
+                continue;
+            };
+            for &id in ids {
+                probes += 1;
+                if probes > MAX_PROBES {
+                    return best.map(|(_, id)| id);
+                }
+                let Some(fp) = self.fps.get(&id) else {
+                    continue;
+                };
+                // Already seen in an earlier band it shares with `q`.
+                if !usable(id) || (0..b).any(|e| band(fp.sim, e) == band(q.sim, e)) {
+                    continue;
+                }
+                let d = q.distance(*fp);
+                if d > MIXED_MAX_BITS {
+                    continue;
+                }
+                let r = rank(d, id);
+                if best.is_none_or(|(br, _)| r < br) {
+                    best = Some((r, id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -190,6 +354,35 @@ mod tests {
         ));
         // Short lines are never mixed.
         assert!(!similar("}", simhash("};"), 2));
+    }
+
+    #[test]
+    fn the_fuzzy_index_finds_what_comparing_every_pair_finds() {
+        let lines: Vec<String> = (0..400)
+            .map(|i| match i % 4 {
+                0 => {
+                    format!("const total{i} = items.reduce((sum, item) => sum + item.price, {i});")
+                }
+                1 => format!("  return fetch(url{i}, {{ method: 'POST', body }});"),
+                2 => format!("export function format{i}(d: Date): string {{"),
+                _ => "}".to_string(),
+            })
+            .collect();
+        let fps: Vec<Fingerprint> = lines.iter().map(|l| Fingerprint::of(l)).collect();
+        let idx = FuzzyIndex::new(fps.iter().copied().enumerate());
+        let used = |i: usize| i % 7 == 3;
+        let queries = [
+            "const total5 = items.reduce((sum, item) => sum + item.cost, 5);",
+            "  return fetch(url9, { method: 'PUT', body, headers });",
+            "export function formatDate(d: Date): string {",
+            "import { foo } from './foo';",
+            "}",
+        ];
+        for q in queries {
+            let qf = Fingerprint::of(q);
+            let brute = (0..fps.len()).find(|&i| !used(i) && qf.close_to(fps[i]));
+            assert_eq!(idx.first(qf, |i| !used(i)), brute, "{q}");
+        }
     }
 
     #[test]

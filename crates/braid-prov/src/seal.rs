@@ -16,7 +16,7 @@ use braid_git::Repo;
 
 use crate::braid_note::{BraidNote, BraidSession};
 use crate::gitai::{Author, AuthorshipLog, Entry, HumanRecord, SessionRecord};
-use crate::hash::{line_hash, simhash, similar, tokens};
+use crate::hash::{ByHash, Fingerprint, FuzzyIndex, line_hash};
 use crate::ledger::{Ledger, Pending};
 use crate::ranges::Ranges;
 use crate::{AI_REF, AgentId, BRAID_REF, Grade, Kind, Result};
@@ -53,6 +53,15 @@ pub struct Attributed {
     pub agent: Option<AgentId>,
     pub person: Option<String>,
     pub braid_session: Option<String>,
+}
+
+impl Attributed {
+    pub fn fingerprint(&self) -> Fingerprint {
+        Fingerprint {
+            sim: self.sim,
+            tokens: self.tokens,
+        }
+    }
 }
 
 /// Reads both notes of a commit, if they parse.
@@ -107,11 +116,12 @@ pub fn attributed(repo: &Repo, commit: &str) -> Result<Vec<Attributed>> {
                 None => (braid.session(&key).map(|s| s.agent.clone()), None),
             };
             let grade = braid.grade(&key).unwrap_or(Grade::C);
+            let fp = Fingerprint::of(content);
             out.push(Attributed {
                 path: path.clone(),
                 hash: line_hash(content),
-                sim: simhash(content),
-                tokens: tokens(content).len(),
+                sim: fp.sim,
+                tokens: fp.tokens,
                 kind,
                 grade,
                 braid_session: braid.session(&key).and_then(|s| s.session.clone()),
@@ -228,10 +238,8 @@ fn match_lines(
         pending_by_path.entry(p.path.as_str()).or_default().push(i);
     }
     let mut source_by_path: HashMap<&str, Vec<usize>> = HashMap::new();
-    let mut source_by_hash: HashMap<i64, Vec<usize>> = HashMap::new();
     for (i, a) in sources.iter().enumerate() {
         source_by_path.entry(a.path.as_str()).or_default().push(i);
-        source_by_hash.entry(a.hash).or_default().push(i);
     }
     let mut used_pending = vec![false; pending.len()];
     let mut used_source = vec![false; sources.len()];
@@ -260,31 +268,51 @@ fn match_lines(
     };
     let empty: Vec<usize> = Vec::new();
 
+    // Sources' lines in files this commit doesn't touch (moved or renamed).
+    let mut source_elsewhere = ByHash::new(
+        sources
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| !touched.contains(a.path.as_str()))
+            .map(|(i, a)| (a.hash, i)),
+    );
+
     for file in added {
         let paths: Vec<&str> = std::iter::once(file.path.as_str())
             .chain(file.old_path.as_deref())
             .collect();
-        let pend: Vec<usize> = paths
+        // Newest first, across both paths.
+        let mut pend: Vec<usize> = paths
             .iter()
             .flat_map(|p| pending_by_path.get(p).unwrap_or(&empty).iter().copied())
             .collect();
-        let src: Vec<usize> = {
-            let mut v: Vec<usize> = paths
-                .iter()
-                .flat_map(|p| source_by_path.get(p).unwrap_or(&empty).iter().copied())
-                .collect();
-            // Newest source first, across both paths.
-            v.sort_unstable();
-            v
-        };
+        pend.sort_unstable();
+        pend.dedup();
+        let mut src: Vec<usize> = paths
+            .iter()
+            .flat_map(|p| source_by_path.get(p).unwrap_or(&empty).iter().copied())
+            .collect();
+        src.sort_unstable();
+        src.dedup();
+        let mut pend_exact = ByHash::new(pend.iter().map(|&i| (pending[i].hash, i)));
+        let mut src_exact = ByHash::new(src.iter().map(|&i| (sources[i].hash, i)));
+        // Built once per file, so a line's fuzzy search looks only at
+        // candidates whose fingerprints can be close.
+        let pend_fuzzy = FuzzyIndex::new(
+            pend.iter()
+                .filter(|&&i| pending[i].kind != Kind::Human)
+                .map(|&i| (i, pending[i].fingerprint())),
+        );
+        let src_fuzzy = FuzzyIndex::new(
+            src.iter()
+                .filter(|&&i| sources[i].kind != Kind::Human)
+                .map(|&i| (i, sources[i].fingerprint())),
+        );
         for (line_no, text) in &file.lines {
             let h = line_hash(text);
             let mut claim: Option<Claim> = None;
             // 1. The ledger, same file.
-            if let Some(&i) = pend
-                .iter()
-                .find(|&&i| !used_pending[i] && pending[i].hash == h)
-            {
+            if let Some(i) = pend_exact.take(h, &used_pending) {
                 used_pending[i] = true;
                 let p = &pending[i];
                 claim = Some(Claim {
@@ -298,17 +326,9 @@ fn match_lines(
             }
             // 2. Sources, same file; 3. sources, a file this commit doesn't touch.
             if claim.is_none() {
-                let hit = src
-                    .iter()
-                    .copied()
-                    .find(|&i| !used_source[i] && sources[i].hash == h)
-                    .or_else(|| {
-                        source_by_hash.get(&h).and_then(|v| {
-                            v.iter().copied().find(|&i| {
-                                !used_source[i] && !touched.contains(sources[i].path.as_str())
-                            })
-                        })
-                    });
+                let hit = src_exact
+                    .take(h, &used_source)
+                    .or_else(|| source_elsewhere.take(h, &used_source));
                 if let Some(i) = hit {
                     used_source[i] = true;
                     from_sources += 1;
@@ -317,12 +337,9 @@ fn match_lines(
             }
             // 4. Close to an AI line nothing else matched: an agent wrote it,
             // a person changed it.
-            if claim.is_none()
-                && let Some(&i) = pend.iter().find(|&&i| {
-                    !used_pending[i]
-                        && pending[i].kind != Kind::Human
-                        && similar(text, pending[i].sim, pending[i].tokens)
-                })
+            let fp = claim.is_none().then(|| Fingerprint::of(text));
+            if let Some(fp) = fp
+                && let Some(i) = pend_fuzzy.first(fp, |i| !used_pending[i])
             {
                 used_pending[i] = true;
                 let p = &pending[i];
@@ -336,11 +353,8 @@ fn match_lines(
                 });
             }
             if claim.is_none()
-                && let Some(&i) = src.iter().find(|&&i| {
-                    !used_source[i]
-                        && sources[i].kind != Kind::Human
-                        && similar(text, sources[i].sim, sources[i].tokens)
-                })
+                && let Some(fp) = fp
+                && let Some(i) = src_fuzzy.first(fp, |i| !used_source[i])
             {
                 used_source[i] = true;
                 from_sources += 1;

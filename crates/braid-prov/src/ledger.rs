@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::gitai::AgentId;
-use crate::hash::{line_hash, simhash, tokens, trace_id};
+use crate::hash::{Fingerprint, line_hash, trace_id};
 use crate::{Error, Grade, Kind, Result};
 
 const SCHEMA_VERSION: i64 = 1;
@@ -55,6 +55,13 @@ impl Pending {
     /// The Git AI attestation key.
     pub fn key(&self) -> String {
         format!("{}::{}", self.session, self.trace)
+    }
+
+    pub fn fingerprint(&self) -> Fingerprint {
+        Fingerprint {
+            sim: self.sim,
+            tokens: self.tokens,
+        }
     }
 }
 
@@ -129,6 +136,7 @@ impl Ledger {
                  at INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS pending_file ON pending (worktree, path);
+             CREATE INDEX IF NOT EXISTS pending_hash ON pending (worktree, path, hash, at);
              CREATE TABLE IF NOT EXISTS sessions (
                  key TEXT PRIMARY KEY,
                  tool TEXT NOT NULL,
@@ -207,32 +215,36 @@ impl Ledger {
         self.record_session(&c.session)?;
         let wt = worktree_key(&c.worktree);
         let tx = self.conn.unchecked_transaction()?;
-        for line in &c.removed {
-            // The agent took this line out again: forget one pending copy.
-            tx.execute(
+        {
+            // The agent took these lines out again: forget one pending copy
+            // of each (found through `pending_hash`).
+            let mut delete = tx.prepare_cached(
                 "DELETE FROM pending WHERE id = (
                    SELECT id FROM pending WHERE worktree = ?1 AND path = ?2 AND hash = ?3
                    ORDER BY at DESC LIMIT 1)",
-                params![wt, c.path, line_hash(line)],
             )?;
-        }
-        let trace = trace_id();
-        let at = now_ms();
-        for line in &c.inserted {
-            tx.execute(
+            for line in &c.removed {
+                delete.execute(params![wt, c.path, line_hash(line)])?;
+            }
+            let trace = trace_id();
+            let at = now_ms();
+            let mut insert = tx.prepare_cached(
                 "INSERT INTO pending (worktree, path, hash, sim, tokens, kind, grade, session, trace, at)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'ai', 'A', ?6, ?7, ?8)",
-                params![
+            )?;
+            for line in &c.inserted {
+                let fp = Fingerprint::of(line);
+                insert.execute(params![
                     wt,
                     c.path,
                     line_hash(line),
-                    simhash(line),
-                    tokens(line).len() as i64,
+                    fp.sim,
+                    fp.tokens as i64,
                     c.session.key,
                     trace,
                     at
-                ],
-            )?;
+                ])?;
+            }
         }
         tx.commit()?;
         Ok(c.inserted.len())
@@ -317,9 +329,15 @@ impl Ledger {
 
     /// Removes lines a commit sealed.
     pub fn consume(&self, ids: &[i64]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
         let tx = self.conn.unchecked_transaction()?;
-        for id in ids {
-            tx.execute("DELETE FROM pending WHERE id = ?1", [id])?;
+        {
+            let mut delete = tx.prepare_cached("DELETE FROM pending WHERE id = ?1")?;
+            for id in ids {
+                delete.execute([id])?;
+            }
         }
         tx.commit()?;
         Ok(())

@@ -504,3 +504,44 @@ fn sealing_a_thousand_agent_lines_is_quick() {
     assert!(ms < budget, "sealing 1,000 lines took {ms} ms");
     eprintln!("sealed 1,000 lines in {ms} ms");
 }
+
+/// The worst case for mixed matching: every committed line misses the
+/// ledger, so each one is compared with the pending lines it might be an
+/// edit of. 2,000 against 2,000 used to compare every pair, tokenizing the
+/// line again each time (975 ms in a release build).
+#[test]
+fn sealing_lines_that_miss_a_full_ledger_is_quick() {
+    let lab = Lab::new("claude", "cc-mixed");
+    lab.git(&["config", "core.hooksPath", "/dev/null"]);
+    let n = 2000;
+    let agent: String = (0..n)
+        .map(|i| format!("let w{i}a = q{i}b(r{i}c, s{i}d, t{i}e, u{i}f);\n"))
+        .collect();
+    lab.agent_write("src/big.ts", &agent);
+    // A person rewrote it all, keeping every tenth line as an edit.
+    let human: String = (0..n)
+        .map(|i| {
+            if i % 10 == 0 {
+                format!("let w{i}a = q{i}b(r{i}c, s{i}d, t{i}e, u{i}f, extra);\n")
+            } else {
+                format!("zz{i} yy{i} xx{i} vv{i} kk{i} jj{i}\n")
+            }
+        })
+        .collect();
+    lab.human_write("src/big.ts", &human);
+    lab.commit("big");
+    let started = std::time::Instant::now();
+    let report = carry::post_commit(Some(&lab.ledger), &lab.repo)
+        .unwrap()
+        .unwrap();
+    let ms = started.elapsed().as_millis();
+    assert_eq!(report.mixed, n / 10);
+    assert_eq!(report.unknown, n - n / 10);
+    assert_eq!(report.ai, 0);
+    let budget = if cfg!(debug_assertions) { 2000 } else { 200 };
+    assert!(
+        ms < budget,
+        "sealing 2,000 lines against 2,000 took {ms} ms"
+    );
+    eprintln!("sealed 2,000 lines against 2,000 pending in {ms} ms");
+}

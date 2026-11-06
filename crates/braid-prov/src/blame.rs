@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::braid_note::BraidNote;
 use crate::gitai::{Author, AuthorshipLog};
-use crate::hash::{line_hash, similar};
+use crate::hash::{ByHash, Fingerprint, FuzzyIndex, line_hash};
 use crate::ledger::{Ledger, Pending};
 use crate::seal::read_notes;
 use crate::{AI_REF, AgentId, BRAID_REF, Grade, Kind, Result};
@@ -256,6 +256,14 @@ impl Blamer {
             _ => Vec::new(),
         };
         let mut used = vec![false; pending.len()];
+        let mut exact = ByHash::new(pending.iter().enumerate().map(|(i, p)| (p.hash, i)));
+        let fuzzy = FuzzyIndex::new(
+            pending
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.kind != Kind::Human)
+                .map(|(i, p)| (i, p.fingerprint())),
+        );
         let mut notes: HashMap<String, Option<Arc<Noted>>> = HashMap::new();
         let mut sessions: HashMap<String, Option<AgentId>> = HashMap::new();
         let mut out = Vec::with_capacity(blamed.len());
@@ -272,21 +280,13 @@ impl Blamer {
             };
             if b.commit == NOT_COMMITTED {
                 let h = line_hash(&author.text);
-                let hit = pending
-                    .iter()
-                    .enumerate()
-                    .find(|(i, p)| !used[*i] && p.hash == h)
-                    .map(|(i, p)| (i, p.kind))
+                let hit = exact
+                    .take(h, &used)
+                    .map(|i| (i, pending[i].kind))
                     .or_else(|| {
-                        pending
-                            .iter()
-                            .enumerate()
-                            .find(|(i, p)| {
-                                !used[*i]
-                                    && p.kind != Kind::Human
-                                    && similar(&author.text, p.sim, p.tokens)
-                            })
-                            .map(|(i, _)| (i, Kind::Mixed))
+                        fuzzy
+                            .first(Fingerprint::of(&author.text), |i| !used[i])
+                            .map(|i| (i, Kind::Mixed))
                     });
                 if let Some((i, kind)) = hit {
                     used[i] = true;
