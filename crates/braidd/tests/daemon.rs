@@ -467,6 +467,39 @@ async fn a_session_appears_within_two_seconds_and_its_marker_reaches_the_file_wi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_in_another_checkout_keeps_the_session_in_its_own_repo() {
+    let srv = start().await;
+    let mut ws = subscribed(&srv).await;
+    // A git repo outside the workspace, like a sibling clone it reads.
+    let other = srv._tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    std::fs::write(other.join("lib.ts"), "export {};\n").unwrap();
+    let other = other.canonicalize().unwrap();
+    let start_body = fixture(&srv, CC, "session-start.json");
+    let pre = fixture(&srv, CC, "pre-tool-use-edit.json").replace(
+        &format!("{}/cart.ts", srv.web.display()),
+        &format!("{}/lib.ts", other.display()),
+    );
+    let s = Arc::new(srv);
+    let s2 = s.clone();
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(hook(&s2, "claude-code", &start_body).0, 200);
+        assert_eq!(hook(&s2, "claude-code", &pre).0, 200);
+    })
+    .await
+    .unwrap();
+    let list = sessions_until(&mut ws, Duration::from_secs(2), |l| {
+        l.first().is_some_and(|x| x.state == "working")
+    })
+    .await;
+    // It still runs in web: its repo, branch and marker stay there.
+    assert_eq!(list[0].repo.as_deref(), Some(s.repo.as_str()));
+    assert_eq!(list[0].branch.as_deref(), Some("main"));
+    assert_eq!(list[0].target.get(2), Some(&s.repo));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn permission_prompts_and_finished_turns_fill_the_inbox_and_codex_too() {
     let srv = start().await;
     let mut ws = subscribed(&srv).await;

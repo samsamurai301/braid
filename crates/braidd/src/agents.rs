@@ -447,13 +447,21 @@ impl Worker {
     /// Finds the workspace, repo and map node for a session.
     fn place(&mut self, s: &Session, refresh_branch: bool) -> Placement {
         let probe = s.target().cloned().unwrap_or_else(|| s.cwd.clone());
-        let wt = self
-            .resolver
-            .worktree(&probe)
-            .or_else(|| self.resolver.worktree(&s.cwd));
+        // The repo of the file it last touched, then the repo it runs in: a
+        // file in some other checkout mustn't lose the session its place.
+        let mut candidates = Vec::new();
+        for path in [&probe, &s.cwd] {
+            if let Some(wt) = self.resolver.worktree(path)
+                && !candidates
+                    .iter()
+                    .any(|c: &braid_agents::capture::Worktree| c.root == wt.root)
+            {
+                candidates.push(wt);
+            }
+        }
         let handles = self.app.workspaces.blocking_read().clone();
         let mut place = Placement::default();
-        if let Some(wt) = &wt {
+        for wt in &candidates {
             'found: for h in &handles {
                 let repos = h.lock().ws.repos();
                 for r in repos.into_iter().filter(|r| r.error.is_none()) {
@@ -516,6 +524,7 @@ impl Worker {
                     self.branches.insert(root.clone(), b);
                 }
                 place.branch = self.branches.get(&root).cloned().flatten();
+                break;
             }
         }
         if place.ws.is_none() {
