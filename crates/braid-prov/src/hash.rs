@@ -224,6 +224,12 @@ impl FuzzyIndex {
         self.best(q, usable, |_, id| (0, id))
     }
 
+    /// The usable candidate closest to `q`, the lowest-numbered of those
+    /// equally close.
+    pub fn closest(&self, q: Fingerprint, usable: impl Fn(usize) -> bool) -> Option<usize> {
+        self.best(q, usable, |d, id| (d, id))
+    }
+
     /// The usable candidate with the lowest `rank` among those close to `q`.
     fn best(
         &self,
@@ -382,6 +388,10 @@ mod tests {
             let qf = Fingerprint::of(q);
             let brute = (0..fps.len()).find(|&i| !used(i) && qf.close_to(fps[i]));
             assert_eq!(idx.first(qf, |i| !used(i)), brute, "{q}");
+            let closest = (0..fps.len())
+                .filter(|&i| !used(i) && qf.close_to(fps[i]))
+                .min_by_key(|&i| (qf.distance(fps[i]), i));
+            assert_eq!(idx.closest(qf, |i| !used(i)), closest, "{q}");
         }
     }
 

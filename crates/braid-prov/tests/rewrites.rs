@@ -551,6 +551,26 @@ fn a_person_editing_an_agent_line_makes_it_mixed() {
     });
 }
 
+/// Two similar agent lines, and a person edits the first: the second is
+/// still exactly the agent's, so it mustn't be spent as the first one's
+/// close match. Before the commit (blame) and after it (sealing).
+#[test]
+fn an_exact_match_is_never_taken_by_a_close_one() {
+    each_tool(|lab| {
+        lab.agent_write(
+            "src/m.ts",
+            "const alpha = items.map((x) => x.id).filter(Boolean);\nconst beta = items.map((x) => x.name).filter(Boolean);\n",
+        );
+        lab.human_write(
+            "src/m.ts",
+            "const alpha = items.map((x) => x.key).filter(Boolean);\nconst beta = items.map((x) => x.name).filter(Boolean);\n",
+        );
+        assert_eq!(lab.kinds("src/m.ts"), "ma");
+        lab.commit("m");
+        assert_eq!(lab.kinds("src/m.ts"), "ma");
+    });
+}
+
 #[test]
 fn uncommitted_agent_lines_show_in_blame() {
     each_tool(|lab| {

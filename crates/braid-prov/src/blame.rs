@@ -255,18 +255,10 @@ impl Blamer {
             (Some(l), None) => l.pending(repo.root(), Some(path))?,
             _ => Vec::new(),
         };
-        let mut used = vec![false; pending.len()];
-        let mut exact = ByHash::new(pending.iter().enumerate().map(|(i, p)| (p.hash, i)));
-        let fuzzy = FuzzyIndex::new(
-            pending
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.kind != Kind::Human)
-                .map(|(i, p)| (i, p.fingerprint())),
-        );
         let mut notes: HashMap<String, Option<Arc<Noted>>> = HashMap::new();
-        let mut sessions: HashMap<String, Option<AgentId>> = HashMap::new();
         let mut out = Vec::with_capacity(blamed.len());
+        // Lines not committed yet, matched against the ledger below.
+        let mut uncommitted: Vec<usize> = Vec::new();
 
         for b in blamed {
             let mut author = LineAuthor {
@@ -279,29 +271,7 @@ impl Blamer {
                 commit: None,
             };
             if b.commit == NOT_COMMITTED {
-                let h = line_hash(&author.text);
-                let hit = exact
-                    .take(h, &used)
-                    .map(|i| (i, pending[i].kind))
-                    .or_else(|| {
-                        fuzzy
-                            .first(Fingerprint::of(&author.text), |i| !used[i])
-                            .map(|i| (i, Kind::Mixed))
-                    });
-                if let Some((i, kind)) = hit {
-                    used[i] = true;
-                    let p = &pending[i];
-                    author.kind = kind;
-                    author.grade = p.grade;
-                    author.agent = sessions
-                        .entry(p.session.clone())
-                        .or_insert_with(|| {
-                            ledger
-                                .and_then(|l| l.session(&p.session).ok().flatten())
-                                .map(|s| s.agent)
-                        })
-                        .clone();
-                }
+                uncommitted.push(out.len());
                 out.push(author);
                 continue;
             }
@@ -329,6 +299,61 @@ impl Blamer {
             }
             out.push(author);
         }
+        if !pending.is_empty() {
+            match_pending(ledger, &pending, &mut out, &uncommitted);
+        }
         Ok(out)
+    }
+}
+
+/// Matches lines not committed yet against the ledger, as sealing does:
+/// every exact match first, then lines close to a pending AI line nothing
+/// matched (mixed), closest first.
+fn match_pending(
+    ledger: Option<&Ledger>,
+    pending: &[Pending],
+    out: &mut [LineAuthor],
+    uncommitted: &[usize],
+) {
+    let mut used = vec![false; pending.len()];
+    let mut hits: Vec<(usize, usize, Kind)> = Vec::new();
+    let mut unmatched: Vec<usize> = Vec::new();
+    let mut exact = ByHash::new(pending.iter().enumerate().map(|(i, p)| (p.hash, i)));
+    for &o in uncommitted {
+        match exact.take(line_hash(&out[o].text), &used) {
+            Some(i) => {
+                used[i] = true;
+                hits.push((o, i, pending[i].kind));
+            }
+            None => unmatched.push(o),
+        }
+    }
+    let fuzzy = FuzzyIndex::new(
+        pending
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| !used[*i] && p.kind != Kind::Human)
+            .map(|(i, p)| (i, p.fingerprint())),
+    );
+    for o in unmatched {
+        if let Some(i) = fuzzy.closest(Fingerprint::of(&out[o].text), |i| !used[i]) {
+            used[i] = true;
+            hits.push((o, i, Kind::Mixed));
+        }
+    }
+    let mut sessions: HashMap<String, Option<AgentId>> = HashMap::new();
+    for (o, i, kind) in hits {
+        let p = &pending[i];
+        let author = &mut out[o];
+        author.kind = kind;
+        author.grade = p.grade;
+        author.agent = sessions
+            .entry(p.session.clone())
+            .or_insert_with(|| {
+                ledger
+                    .and_then(|l| l.session(&p.session).ok().flatten())
+                    .map(|s| s.agent)
+            })
+            .clone();
     }
 }

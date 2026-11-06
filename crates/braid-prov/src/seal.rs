@@ -347,41 +347,39 @@ fn match_lines(
             .filter(|(_, a)| !touched.contains(a.path.as_str()))
             .map(|(i, a)| (a.hash, i)),
     );
+    // Each file's candidates: pending and source lines, newest first,
+    // across its path and the path it was renamed from.
+    let candidates: Vec<(Vec<usize>, Vec<usize>)> = added
+        .iter()
+        .map(|file| {
+            let paths: Vec<&str> = std::iter::once(file.path.as_str())
+                .chain(file.old_path.as_deref())
+                .collect();
+            let mut pend: Vec<usize> = paths
+                .iter()
+                .flat_map(|p| pending_by_path.get(p).unwrap_or(&empty).iter().copied())
+                .collect();
+            pend.sort_unstable();
+            pend.dedup();
+            let mut src: Vec<usize> = paths
+                .iter()
+                .flat_map(|p| source_by_path.get(p).unwrap_or(&empty).iter().copied())
+                .collect();
+            src.sort_unstable();
+            src.dedup();
+            (pend, src)
+        })
+        .collect();
 
-    for file in added {
-        let paths: Vec<&str> = std::iter::once(file.path.as_str())
-            .chain(file.old_path.as_deref())
-            .collect();
-        // Newest first, across both paths.
-        let mut pend: Vec<usize> = paths
-            .iter()
-            .flat_map(|p| pending_by_path.get(p).unwrap_or(&empty).iter().copied())
-            .collect();
-        pend.sort_unstable();
-        pend.dedup();
-        let mut src: Vec<usize> = paths
-            .iter()
-            .flat_map(|p| source_by_path.get(p).unwrap_or(&empty).iter().copied())
-            .collect();
-        src.sort_unstable();
-        src.dedup();
+    // Exact matches first, across every file, so a close match for one
+    // line can never take the candidate another line is identical to.
+    let mut unmatched: Vec<Vec<(u32, &str)>> = vec![Vec::new(); added.len()];
+    for (f, file) in added.iter().enumerate() {
+        let (pend, src) = &candidates[f];
         let mut pend_exact = ByHash::new(pend.iter().map(|&i| (pending[i].hash, i)));
         let mut src_exact = ByHash::new(src.iter().map(|&i| (sources[i].hash, i)));
-        // Built once per file, so a line's fuzzy search looks only at
-        // candidates whose fingerprints can be close.
-        let pend_fuzzy = FuzzyIndex::new(
-            pend.iter()
-                .filter(|&&i| pending[i].kind != Kind::Human)
-                .map(|&i| (i, pending[i].fingerprint())),
-        );
-        let src_fuzzy = FuzzyIndex::new(
-            src.iter()
-                .filter(|&&i| sources[i].kind != Kind::Human)
-                .map(|&i| (i, sources[i].fingerprint())),
-        );
         for (line_no, text) in &file.lines {
             let h = line_hash(text);
-            let mut claim: Option<Claim> = None;
             // 1. Sources, same file; 2. sources, a file this commit doesn't
             // touch. A line the commit was made from is the source's.
             let hit = src_exact
@@ -390,30 +388,32 @@ fn match_lines(
             if let Some(i) = hit {
                 used_source[i] = true;
                 from_sources += 1;
-                claim = Some(source_claim(&sources[i], sources[i].kind));
+                let c = source_claim(&sources[i], sources[i].kind);
+                claims
+                    .entry(file.path.clone())
+                    .or_default()
+                    .insert(*line_no, c);
+                continue;
             }
             // The source had this line but claimed nothing for it: it stays
             // unknown, whatever is pending.
-            let had = claim.is_none()
-                && beyond.as_mut().is_some_and(|b| {
-                    match b.get_mut(&file.path).and_then(|m| m.get_mut(&h)) {
-                        Some(n) if *n > 0 => {
-                            *n -= 1;
-                            false
-                        }
-                        _ => true,
+            let had = beyond.as_mut().is_some_and(|b| {
+                match b.get_mut(&file.path).and_then(|m| m.get_mut(&h)) {
+                    Some(n) if *n > 0 => {
+                        *n -= 1;
+                        false
                     }
-                });
+                    _ => true,
+                }
+            });
             if had {
                 continue;
             }
             // 3. The ledger, same file.
-            if claim.is_none()
-                && let Some(i) = pend_exact.take(h, &used_pending)
-            {
+            if let Some(i) = pend_exact.take(h, &used_pending) {
                 used_pending[i] = true;
                 let p = &pending[i];
-                claim = Some(Claim {
+                let c = Claim {
                     kind: p.kind,
                     grade: p.grade,
                     key: p.key(),
@@ -422,17 +422,40 @@ fn match_lines(
                     braid_session: None,
                     record: None,
                     carried: false,
-                });
+                };
+                claims
+                    .entry(file.path.clone())
+                    .or_default()
+                    .insert(*line_no, c);
+                continue;
             }
-            // 4. Close to an AI line nothing else matched: an agent wrote it,
-            // a person changed it.
-            let fp = claim.is_none().then(|| Fingerprint::of(text));
-            if let Some(fp) = fp
-                && let Some(i) = pend_fuzzy.first(fp, |i| !used_pending[i])
-            {
+            unmatched[f].push((*line_no, text.as_str()));
+        }
+    }
+
+    // 4. Then lines close to an AI line nothing matched exactly: an agent
+    // wrote it, a person changed it. The closest candidate wins.
+    for (f, file) in added.iter().enumerate() {
+        if unmatched[f].is_empty() {
+            continue;
+        }
+        let (pend, src) = &candidates[f];
+        let pend_fuzzy = FuzzyIndex::new(
+            pend.iter()
+                .filter(|&&i| !used_pending[i] && pending[i].kind != Kind::Human)
+                .map(|&i| (i, pending[i].fingerprint())),
+        );
+        let src_fuzzy = FuzzyIndex::new(
+            src.iter()
+                .filter(|&&i| !used_source[i] && sources[i].kind != Kind::Human)
+                .map(|&i| (i, sources[i].fingerprint())),
+        );
+        for (line_no, text) in &unmatched[f] {
+            let fp = Fingerprint::of(text);
+            let claim = if let Some(i) = pend_fuzzy.closest(fp, |i| !used_pending[i]) {
                 used_pending[i] = true;
                 let p = &pending[i];
-                claim = Some(Claim {
+                Claim {
                     kind: Kind::Mixed,
                     grade: p.grade,
                     key: p.key(),
@@ -441,22 +464,18 @@ fn match_lines(
                     braid_session: None,
                     record: None,
                     carried: false,
-                });
-            }
-            if claim.is_none()
-                && let Some(fp) = fp
-                && let Some(i) = src_fuzzy.first(fp, |i| !used_source[i])
-            {
+                }
+            } else if let Some(i) = src_fuzzy.closest(fp, |i| !used_source[i]) {
                 used_source[i] = true;
                 from_sources += 1;
-                claim = Some(source_claim(&sources[i], Kind::Mixed));
-            }
-            if let Some(c) = claim {
-                claims
-                    .entry(file.path.clone())
-                    .or_default()
-                    .insert(*line_no, c);
-            }
+                source_claim(&sources[i], Kind::Mixed)
+            } else {
+                continue;
+            };
+            claims
+                .entry(file.path.clone())
+                .or_default()
+                .insert(*line_no, claim);
         }
     }
     let consumed = pending
