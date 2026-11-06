@@ -241,6 +241,56 @@ impl Repo {
             .collect())
     }
 
+    /// Every note under `notes_ref` with its text, in one pass:
+    /// (commit, text).
+    pub fn all_notes(&self, notes_ref: &str) -> Result<Vec<(String, String)>> {
+        let r = format!("--ref={notes_ref}");
+        let Some(list) = self.run_ok(&["notes", &r, "list"])? else {
+            return Ok(Vec::new());
+        };
+        let pairs: Vec<(String, String)> = String::from_utf8_lossy(&list)
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.split_whitespace();
+                Some((p.next()?.to_string(), p.next()?.to_string()))
+            })
+            .collect();
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut input = String::new();
+        for (blob, _) in &pairs {
+            input.push_str(blob);
+            input.push('\n');
+        }
+        let out = self.run_with_input(&["cat-file", "--batch"], input.as_bytes(), &[0])?;
+        // Each object: "<sha> <type> <size>\n<content>\n".
+        let mut texts = Vec::with_capacity(pairs.len());
+        let mut rest: &[u8] = &out;
+        while !rest.is_empty() {
+            let Some(nl) = rest.iter().position(|b| *b == b'\n') else {
+                break;
+            };
+            let header = String::from_utf8_lossy(&rest[..nl]).into_owned();
+            rest = &rest[nl + 1..];
+            let size: usize = match header.split_whitespace().nth(2).map(str::parse) {
+                Some(Ok(n)) => n,
+                _ => {
+                    texts.push(String::new());
+                    continue;
+                }
+            };
+            let body = rest.get(..size).unwrap_or(rest);
+            texts.push(String::from_utf8_lossy(body).into_owned());
+            rest = rest.get(size + 1..).unwrap_or(&[]);
+        }
+        Ok(pairs
+            .into_iter()
+            .zip(texts)
+            .map(|((_, commit), text)| (commit, text))
+            .collect())
+    }
+
     /// The object a ref points at, or None.
     pub fn ref_target(&self, name: &str) -> Result<Option<String>> {
         Ok(self
