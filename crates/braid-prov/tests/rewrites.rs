@@ -554,6 +554,33 @@ fn reset_soft_then_commit_keeps_attribution() {
     });
 }
 
+/// An agent iterating on one function over three commits, squashed with
+/// `reset --soft`: most of what the dropped commits attributed was
+/// replaced by the last of them, which is no sign the reset was unrelated.
+#[test]
+fn reset_soft_over_iterations_keeps_the_last_version() {
+    each_tool(|lab| {
+        lab.agent_write(
+            "src/r.ts",
+            "export function v1(alpha) {\n  const first = alpha * 2;\n  return first + 1;\n}\n",
+        );
+        lab.commit("v1");
+        lab.agent_write(
+            "src/r.ts",
+            "export function v2(beta) {\n  const second = beta * 3;\n  return second + 7;\n}\n",
+        );
+        lab.commit("v2");
+        lab.agent_write(
+            "src/r.ts",
+            "export function v3(gamma) {\n  const third = gamma * 5;\n  return third + 9;\n}\n",
+        );
+        lab.commit("v3");
+        lab.git(&["reset", "-q", "--soft", "HEAD~3"]);
+        lab.git(&["commit", "-qm", "squashed"]);
+        assert_eq!(lab.kinds("src/r.ts"), "aaaa");
+    });
+}
+
 #[test]
 fn a_hard_reset_does_not_lend_attribution_to_new_human_work() {
     each_tool(|lab| {

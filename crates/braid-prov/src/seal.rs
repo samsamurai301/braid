@@ -189,8 +189,9 @@ struct Claim {
 pub enum Sources {
     /// They are what this commit was made from (rebase, amend, cherry-pick).
     Certain,
-    /// They might be (a `reset` before the commit): use them only if most
-    /// of their attributed lines are in this commit.
+    /// They might be (a `reset` before the commit): use them only if this
+    /// commit holds at least half of their AI lines that the newest of them
+    /// still had.
     Likely,
 }
 
@@ -237,12 +238,12 @@ pub(crate) fn seal_commit(
     };
 
     let mut result = match_lines(&added, &pending, &source_lines, beyond, ledger);
-    if how == Sources::Likely && !source_lines.is_empty() {
-        let ai_sources = source_lines
-            .iter()
-            .filter(|a| a.kind != Kind::Human)
-            .count();
-        if result.from_sources * 2 < ai_sources {
+    if how == Sources::Likely
+        && !source_lines.is_empty()
+        && let Some(newest) = sources.last()
+    {
+        let live = live_lines(repo, newest, &source_lines)?;
+        if live == 0 || result.from_sources * 2 < live {
             // Mostly not here: an unrelated reset. Don't borrow from it.
             result = match_lines(&added, &pending, &[], None, ledger);
             carried = Carried::default();
@@ -255,6 +256,30 @@ pub(crate) fn seal_commit(
         prune_touched(l, repo, &added)?;
     }
     Ok(report)
+}
+
+/// How many of the sources' AI lines are still there at the newest source:
+/// what a commit made from them could hold. A line a later source replaced
+/// (an agent iterating on a function) doesn't count. `lines` are newest
+/// source first, so each surviving copy goes to its newest claim.
+fn live_lines(repo: &Repo, newest: &str, lines: &[Attributed]) -> Result<usize> {
+    let paths: BTreeSet<&str> = lines.iter().map(|a| a.path.as_str()).collect();
+    let specs: Vec<String> = paths.iter().map(|p| format!("{newest}:{p}")).collect();
+    let mut have: HashMap<(&str, i64), usize> = HashMap::new();
+    for (path, text) in paths.iter().zip(repo.blobs(&specs)?) {
+        for line in text.unwrap_or_default().lines() {
+            *have.entry((path, line_hash(line))).or_default() += 1;
+        }
+    }
+    Ok(lines
+        .iter()
+        .filter(|a| {
+            let n = have.entry((a.path.as_str(), a.hash)).or_default();
+            let live = *n > 0;
+            *n = n.saturating_sub(1);
+            live && a.kind != Kind::Human
+        })
+        .count())
 }
 
 /// At most this many stash entries are read when pruning.
