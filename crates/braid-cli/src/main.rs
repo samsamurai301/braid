@@ -97,6 +97,22 @@ struct InitArgs {
 }
 
 fn main() -> ExitCode {
+    // Hooks first, before clap: a usage error exits 2, and exit 2 is the
+    // one code that makes Claude Code block the tool call, the prompt or
+    // the stop. Whatever the arguments, a hook prints nothing and exits 0.
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match argv.first().map(String::as_str) {
+        Some("hook") => {
+            hook::agent(argv.get(1).map_or("", String::as_str));
+            return ExitCode::SUCCESS;
+        }
+        Some("git-hook") => {
+            let name = argv.get(1).map_or("", String::as_str);
+            hook::git(name, argv.get(2..).unwrap_or_default());
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Init(args)

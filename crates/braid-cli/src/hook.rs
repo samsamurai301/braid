@@ -53,8 +53,13 @@ pub fn agent(slug: &str) {
         .collect();
     let daemon = Daemon::new(&home);
     let path = format!("/hooks/{slug}");
-    match daemon.post_hook(&path, &body, &headers, Duration::from_secs(2)) {
-        Ok(_) => {}
+    // braidd answers in well under a millisecond; waiting longer only holds
+    // the agent up.
+    match daemon.post_hook(&path, &body, &headers, Duration::from_millis(500)) {
+        Ok((status, _)) if (200..300).contains(&status) => {}
+        // Refused (a stale token, an older braidd, something else on the
+        // port): braidd didn't take it, so keep it here.
+        Ok(_) => offline(&home, agent, &body, &headers),
         // Sent but unanswered: braidd may well have it; don't record twice.
         Err(HookError::Failed(_)) => {}
         Err(HookError::Unreachable) => offline(&home, agent, &body, &headers),
@@ -147,7 +152,8 @@ fn seal(cwd: &Path, hook: &GitHook) -> anyhow::Result<()> {
         Duration::from_secs(120),
     ) {
         Ok((200, _)) => return Ok(()),
-        Ok((status, reply)) => anyhow::bail!("braidd answered {status}: {reply}"),
+        // braidd refused or failed: seal here (sealing twice is harmless).
+        Ok((status, reply)) => eprintln!("braid: braidd answered {status} ({reply}); sealing here"),
         Err(HookError::Failed(e)) => anyhow::bail!("braidd didn't answer: {e}"),
         Err(HookError::Unreachable) => {}
     }
