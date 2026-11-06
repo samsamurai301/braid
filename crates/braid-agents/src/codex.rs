@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use crate::redact::permission_summary;
 use crate::{
-    Agent, EditBase, EventKind, FileEdit, HookEvent, Result, absolute, net_lines, patch, required,
-    str_field,
+    Agent, EditBase, EventKind, FileEdit, HookEvent, Result, ToolCall, absolute, net_lines, patch,
+    required, str_field,
 };
 
 pub fn parse(v: &Value) -> Result<HookEvent> {
@@ -76,6 +76,7 @@ pub fn parse(v: &Value) -> Result<HookEvent> {
         model: str_field(v, "model").map(str::to_string),
         transcript: None,
         tool,
+        call: ToolCall::from_payload(v),
         files,
         edits,
         summary,

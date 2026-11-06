@@ -222,11 +222,12 @@ fn a_recorded_claude_code_session_plays_through_its_states() {
     assert_eq!((s.added, s.removed), (2, 1));
     assert_eq!(s.edited.len(), 2);
 
+    // Another call failing isn't the answer; the turn ending is.
     s.apply(
         &load(Agent::ClaudeCode, "post-tool-use-failure-read.json"),
         200_000,
     );
-    assert_eq!(s.state, State::Working);
+    assert_eq!(s.state, State::Waiting);
     s.apply(&load(Agent::ClaudeCode, "stop.json"), 210_000);
     assert_eq!(s.state, State::Ready);
     s.apply(&load(Agent::ClaudeCode, "session-end.json"), 220_000);
@@ -290,6 +291,140 @@ fn codex_patches_become_edits_and_requests_become_waits() {
     s.apply(&cx("stop.docs.json"), 110_000);
     assert!(s.needs_person());
     assert_eq!(s.key, braid_prov::session_key("codex", "thr_6e2f0b1c9a"));
+}
+
+/// A fixture changed in memory by `change`, parsed. For events no recording
+/// has: the change says what differs.
+fn derived(agent: Agent, name: &str, change: impl FnOnce(&mut serde_json::Value)) -> HookEvent {
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir(agent).join(name)).unwrap()).unwrap();
+    change(&mut v);
+    parse(agent, &serde_json::to_vec(&v).unwrap()).unwrap()
+}
+
+/// The recorded `PreToolUse` for `npm test`, as the `PostToolUse` (or
+/// another hook) that ends the same call.
+fn bash_outcome(hook: &str) -> HookEvent {
+    derived(Agent::ClaudeCode, "pre-tool-use-bash.json", |v| {
+        v["hook_event_name"] = hook.into();
+        v["tool_response"] =
+            serde_json::json!({"stdout": "ok", "stderr": "", "interrupted": false});
+    })
+}
+
+/// A Claude Code session waiting for permission to run `npm test`.
+fn asking() -> Session {
+    let order = [
+        "session-start.json",
+        "user-prompt-submit.json",
+        "pre-tool-use-bash.json",
+        "permission-request-bash.docs.json",
+        "notification-permission-prompt.docs.json",
+    ];
+    let first = load(Agent::ClaudeCode, order[0]);
+    let mut s = Session::new(&first, 0);
+    for (i, name) in order.iter().enumerate() {
+        s.apply(&load(Agent::ClaudeCode, name), i as i64 * 10);
+    }
+    assert_eq!(s.state, State::Waiting);
+    s
+}
+
+#[test]
+fn a_permission_wait_ends_only_with_its_own_call() {
+    // A parallel call or a subagent (same session ID) finishing, failing or
+    // starting is not the person's answer.
+    let mut s = asking();
+    for (i, name) in [
+        "pre-tool-use-read.json",
+        "post-tool-use-read.json",
+        "post-tool-use-failure-read.json",
+        "pre-tool-use-edit.json",
+        "post-tool-use-edit.json",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.apply(&load(Agent::ClaudeCode, name), 5_000 + i as i64 * 5_000);
+        assert_eq!(s.state, State::Waiting, "after {name}");
+        assert_eq!(s.waiting.as_ref().unwrap().summary, "Wants to run npm test");
+    }
+    // Its own call ending is: the person said yes.
+    s.apply(&bash_outcome("PostToolUse"), 60_000);
+    assert_eq!(s.state, State::Working);
+    assert!(s.waiting.is_none());
+
+    // Failing counts too.
+    let mut s = asking();
+    s.apply(&bash_outcome("PostToolUseFailure"), 60_000);
+    assert_eq!(s.state, State::Working);
+
+    // With only the notification (no PermissionRequest hook), the tool's
+    // name is all there is to match.
+    let first = load(Agent::ClaudeCode, "session-start.json");
+    let mut s = Session::new(&first, 0);
+    s.apply(&load(Agent::ClaudeCode, "user-prompt-submit.json"), 0);
+    s.apply(
+        &load(
+            Agent::ClaudeCode,
+            "notification-permission-prompt.docs.json",
+        ),
+        10,
+    );
+    s.apply(&load(Agent::ClaudeCode, "post-tool-use-read.json"), 20);
+    assert_eq!(s.state, State::Waiting);
+    s.apply(&bash_outcome("PostToolUse"), 30);
+    assert_eq!(s.state, State::Working);
+
+    // So do a denial, a finished turn, a new prompt and the session's end.
+    let mut s = asking();
+    s.apply(&bash_outcome("PermissionDenied"), 60_000);
+    assert_eq!(s.state, State::Working);
+    let mut s = asking();
+    s.apply(&load(Agent::ClaudeCode, "stop.json"), 60_000);
+    assert_eq!(s.state, State::Ready);
+    let mut s = asking();
+    s.apply(&load(Agent::ClaudeCode, "user-prompt-submit.json"), 60_000);
+    assert_eq!(s.state, State::Working);
+    let mut s = asking();
+    s.apply(&load(Agent::ClaudeCode, "session-end.json"), 60_000);
+    assert_eq!(s.state, State::Ended);
+
+    // A different `npm` command isn't the same call.
+    let mut s = asking();
+    s.apply(
+        &derived(Agent::ClaudeCode, "pre-tool-use-bash.json", |v| {
+            v["hook_event_name"] = "PostToolUse".into();
+            v["tool_use_id"] = "toolu_other".into();
+            v["tool_input"]["command"] = "npm run lint".into();
+        }),
+        60_000,
+    );
+    assert_eq!(s.state, State::Waiting);
+}
+
+#[test]
+fn a_codex_permission_wait_ends_only_with_its_own_call() {
+    let cx = |n| load(Agent::Codex, n);
+    let mut s = Session::new(&cx("session-start.docs.json"), 0);
+    for (i, n) in [
+        "session-start.docs.json",
+        "user-prompt-submit.docs.json",
+        "permission-request-bash.docs.json",
+        "pre-tool-use-apply-patch-add.docs.json",
+        "post-tool-use-apply-patch-add.docs.json",
+        "post-tool-use-apply-patch-update.docs.json",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.apply(&cx(n), i as i64 * 10_000);
+    }
+    assert_eq!(s.state, State::Waiting);
+    // The request has no call ID and a `"description": null` the outcome
+    // leaves out; it's still the same call.
+    s.apply(&cx("post-tool-use-bash.docs.json"), 100_000);
+    assert_eq!(s.state, State::Working);
 }
 
 /// A fixture with its `tool_input` changed, as bytes.

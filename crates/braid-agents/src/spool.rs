@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::session::Terminal;
-use crate::{Agent, EditBase, EventKind, FileEdit, HookEvent};
+use crate::{Agent, EditBase, EventKind, FileEdit, HookEvent, ToolCall};
 
 /// The spool stops growing here; later events are dropped until braidd
 /// replays it. About 25,000 events.
@@ -36,6 +36,10 @@ pub struct Spooled {
     pub transcript: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// Which tool call it is (its input only as a hash), so a replayed
+    /// permission wait clears with its own call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<ToolCall>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<PathBuf>,
     /// Per file, how many lines it wrote and removed: counts only.
@@ -66,6 +70,7 @@ impl Spooled {
             model: e.model.clone(),
             transcript: e.transcript.clone(),
             tool: e.tool.clone(),
+            call: e.call.clone(),
             files: e.files.clone(),
             edits: e
                 .edits
@@ -104,6 +109,7 @@ impl Spooled {
             model: self.model.clone(),
             transcript: self.transcript.clone(),
             tool: self.tool.clone(),
+            call: self.call.clone(),
             files: self.files.clone(),
             edits,
             summary: self.summary.clone(),
@@ -119,6 +125,7 @@ fn kind_from(s: &str) -> EventKind {
         "tool_end" => EventKind::ToolEnd,
         "tool_failed" => EventKind::ToolFailed,
         "permission_request" => EventKind::PermissionRequest,
+        "permission_denied" => EventKind::PermissionDenied,
         "needs_input" => EventKind::NeedsInput,
         "turn_end" => EventKind::TurnEnd,
         "session_end" => EventKind::SessionEnd,
@@ -193,6 +200,11 @@ mod tests {
             model: Some("m".into()),
             transcript: None,
             tool: Some("Write".into()),
+            call: Some(ToolCall {
+                id: Some("toolu_1".into()),
+                tool: "Write".into(),
+                input: Some(7),
+            }),
             files: vec!["/w/a.ts".into()],
             edits: vec![FileEdit {
                 path: "/w/a.ts".into(),
@@ -220,6 +232,25 @@ mod tests {
             (2, 1)
         );
         assert!(take(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn every_event_kind_comes_back_as_itself() {
+        for k in [
+            EventKind::SessionStart,
+            EventKind::Prompt,
+            EventKind::ToolStart,
+            EventKind::ToolEnd,
+            EventKind::ToolFailed,
+            EventKind::PermissionRequest,
+            EventKind::PermissionDenied,
+            EventKind::NeedsInput,
+            EventKind::TurnEnd,
+            EventKind::SessionEnd,
+            EventKind::Other("Elicitation".into()),
+        ] {
+            assert_eq!(kind_from(k.as_str()), k);
+        }
     }
 
     #[test]

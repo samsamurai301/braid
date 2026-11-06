@@ -85,6 +85,8 @@ pub enum EventKind {
     ToolFailed,
     /// The agent is about to ask the person for permission.
     PermissionRequest,
+    /// A tool call was refused permission; the agent moves on.
+    PermissionDenied,
     /// The agent says it is waiting for the person's input.
     NeedsInput,
     /// The agent finished its turn.
@@ -103,6 +105,7 @@ impl EventKind {
             EventKind::ToolEnd => "tool_end",
             EventKind::ToolFailed => "tool_failed",
             EventKind::PermissionRequest => "permission_request",
+            EventKind::PermissionDenied => "permission_denied",
             EventKind::NeedsInput => "needs_input",
             EventKind::TurnEnd => "turn_end",
             EventKind::SessionEnd => "session_end",
@@ -130,6 +133,94 @@ pub struct FileEdit {
     pub base: EditBase,
 }
 
+/// Which tool call an event is about, so a permission request can be
+/// matched with that call's outcome among parallel calls and subagents
+/// (they share the session ID). The input is kept only as a hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCall {
+    /// The agent's ID for the call (`tool_use_id`), when the payload has one.
+    /// Neither agent's permission request carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub tool: String,
+    /// A hash of the tool's input, when the payload has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<u64>,
+}
+
+impl ToolCall {
+    /// From a payload's `tool_use_id`, `tool_name` and `tool_input`.
+    pub(crate) fn from_payload(v: &serde_json::Value) -> Option<ToolCall> {
+        Some(ToolCall {
+            id: str_field(v, "tool_use_id").map(str::to_string),
+            tool: str_field(v, "tool_name")?.to_string(),
+            input: v.get("tool_input").map(input_hash),
+        })
+    }
+
+    /// Whether `other` is the same call: the same ID when both have one,
+    /// else the same tool with the same input (or an input one of them
+    /// doesn't know).
+    pub fn matches(&self, other: &ToolCall) -> bool {
+        if let (Some(a), Some(b)) = (&self.id, &other.id) {
+            return a == b;
+        }
+        self.tool == other.tool
+            && match (self.input, other.input) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    }
+}
+
+/// A hash of a tool's input that ignores key order and `null` fields, which
+/// differ between a request and its outcome (Codex's `"description": null`).
+pub(crate) fn input_hash(v: &serde_json::Value) -> u64 {
+    fn bytes(h: &mut u64, b: &[u8]) {
+        for &x in b {
+            *h ^= u64::from(x);
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    fn feed(h: &mut u64, v: &serde_json::Value) {
+        use serde_json::Value;
+        match v {
+            Value::Null => bytes(h, &[0]),
+            Value::Bool(b) => bytes(h, &[1, u8::from(*b)]),
+            Value::Number(n) => {
+                bytes(h, &[2]);
+                bytes(h, n.to_string().as_bytes());
+            }
+            Value::String(s) => {
+                bytes(h, &[3]);
+                bytes(h, s.as_bytes());
+                bytes(h, &[0xff]);
+            }
+            Value::Array(a) => {
+                bytes(h, &[4]);
+                for x in a {
+                    feed(h, x);
+                }
+                bytes(h, &[0xfe]);
+            }
+            Value::Object(m) => {
+                bytes(h, &[5]);
+                let mut fields: Vec<_> = m.iter().filter(|(_, x)| !x.is_null()).collect();
+                fields.sort_by(|a, b| a.0.cmp(b.0));
+                for (k, x) in fields {
+                    bytes(h, k.as_bytes());
+                    bytes(h, &[0xff]);
+                    feed(h, x);
+                }
+                bytes(h, &[0xfe]);
+            }
+        }
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325;
+    feed(&mut h, v);
+    h
+}
+
 /// One hook event, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookEvent {
@@ -140,6 +231,8 @@ pub struct HookEvent {
     pub model: Option<String>,
     pub transcript: Option<PathBuf>,
     pub tool: Option<String>,
+    /// The tool call it is about, if any.
+    pub call: Option<ToolCall>,
     /// Files the tool reads or writes, absolute, for the map marker.
     pub files: Vec<PathBuf>,
     /// What it wrote (PostToolUse only).
@@ -234,6 +327,47 @@ pub fn model_from_transcript(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_calls_match_by_id_else_by_tool_and_input() {
+        use serde_json::json;
+        let call = |id: Option<&str>, tool: &str, input: Option<serde_json::Value>| ToolCall {
+            id: id.map(str::to_string),
+            tool: tool.into(),
+            input: input.as_ref().map(input_hash),
+        };
+        let asked = call(
+            None,
+            "Bash",
+            Some(json!({"command": "npm test", "description": null})),
+        );
+        // Key order and null fields don't matter; the command does.
+        assert!(asked.matches(&call(
+            Some("c1"),
+            "Bash",
+            Some(json!({"command": "npm test"}))
+        )));
+        assert!(!asked.matches(&call(
+            Some("c1"),
+            "Bash",
+            Some(json!({"command": "npm ci"}))
+        )));
+        assert!(!asked.matches(&call(None, "Read", Some(json!({"command": "npm test"})))));
+        assert_eq!(
+            input_hash(&json!({"a": 1, "b": [true, "x"]})),
+            input_hash(&json!({"b": [true, "x"], "a": 1, "c": null}))
+        );
+        // Both IDs known: they decide.
+        let a = call(Some("c1"), "Bash", Some(json!({"command": "npm test"})));
+        assert!(a.matches(&call(Some("c1"), "Bash", None)));
+        assert!(!a.matches(&call(
+            Some("c2"),
+            "Bash",
+            Some(json!({"command": "npm test"}))
+        )));
+        // A notification names only the tool.
+        assert!(call(None, "Bash", None).matches(&a));
+    }
 
     #[test]
     fn reads_only_the_model_from_a_transcript() {

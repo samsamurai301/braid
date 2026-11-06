@@ -174,6 +174,7 @@ mod tests {
             model: Some("m".into()),
             transcript: None,
             tool: Some("apply_patch".into()),
+            call: None,
             files: vec!["/w/src/a.ts".into()],
             edits: vec![FileEdit {
                 path: "/w/src/a.ts".into(),

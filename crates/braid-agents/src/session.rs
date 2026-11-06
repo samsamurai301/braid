@@ -9,14 +9,18 @@
 //!   person, so silence never ends it.
 //!
 //! The inbox is the sessions that are waiting, plus finished turns the
-//! person hasn't seen. Any later prompt or tool call means the person
-//! answered in the agent's own window, so the session is working again.
+//! person hasn't seen. A later prompt or tool call means the person
+//! answered in the agent's own window, so the session is working again,
+//! with one exception: a permission request is answered only by its own
+//! call's outcome (or a denial, the turn's end, a new prompt, the
+//! session's end). Parallel calls and subagents share the session ID, so
+//! another call ending says nothing about the request.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Agent, EventKind, HookEvent};
+use crate::{Agent, EventKind, HookEvent, ToolCall};
 
 /// Silence after which a session counts as ended.
 pub const SILENT_MS: i64 = 30 * 60 * 1000;
@@ -57,6 +61,9 @@ pub struct Waiting {
     pub reason: WaitReason,
     /// "Wants to run npm test", "Waiting for your input".
     pub summary: String,
+    /// The call a permission request is for, when the request said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<ToolCall>,
 }
 
 /// Where the agent's terminal is, from its hook's environment.
@@ -132,6 +139,13 @@ impl Session {
         }
     }
 
+    /// The open permission request, if it is waiting for one.
+    fn permission_wait(&self) -> Option<&Waiting> {
+        self.waiting
+            .as_ref()
+            .filter(|w| self.state == State::Waiting && w.reason == WaitReason::Permission)
+    }
+
     fn set(&mut self, state: State, at: i64) {
         if self.state != state {
             self.state = state;
@@ -160,20 +174,24 @@ impl Session {
                     self.set(State::Idle, at);
                 }
             }
-            EventKind::Prompt
-            | EventKind::ToolStart
-            | EventKind::ToolEnd
-            | EventKind::ToolFailed => {
-                // A tool start right after a permission request is the same
-                // tool waiting for its answer; anything else means it moved on.
-                let still_asking = self.state == State::Waiting
-                    && e.kind == EventKind::ToolStart
-                    && self
-                        .waiting
-                        .as_ref()
-                        .is_some_and(|w| w.reason == WaitReason::Permission)
-                    && at - self.state_since < 1000;
-                if !still_asking {
+            EventKind::Prompt | EventKind::PermissionDenied => {
+                self.set(State::Working, at);
+                self.seen = false;
+            }
+            EventKind::ToolStart | EventKind::ToolEnd | EventKind::ToolFailed => {
+                // A permission request is answered by its own call ending
+                // or failing; any other call is someone else's.
+                let answered = match self.permission_wait() {
+                    None => true,
+                    Some(w) => {
+                        e.kind != EventKind::ToolStart
+                            && match (&w.call, &e.call) {
+                                (Some(asked), Some(call)) => asked.matches(call),
+                                _ => false,
+                            }
+                    }
+                };
+                if answered {
                     self.set(State::Working, at);
                     self.seen = false;
                 }
@@ -184,11 +202,7 @@ impl Session {
                     .clone()
                     .unwrap_or_else(|| "Wants your permission".into());
                 // A notification after the request says less; keep the request's words.
-                let keep = self.state == State::Waiting
-                    && self
-                        .waiting
-                        .as_ref()
-                        .is_some_and(|w| w.reason == WaitReason::Permission)
+                let keep = self.permission_wait().is_some()
                     && summary.starts_with("Wants to use")
                     && e.tool.is_none();
                 if !keep {
@@ -196,12 +210,14 @@ impl Session {
                     self.waiting = Some(Waiting {
                         reason: WaitReason::Permission,
                         summary,
+                        call: e.call.clone(),
                     });
                 }
             }
             EventKind::NeedsInput => {
-                // Claude Code's idle reminder after a finished turn changes nothing.
-                if self.state != State::Ready {
+                // Claude Code's idle reminder after a finished turn changes
+                // nothing, and an open permission request stays the reason.
+                if self.state != State::Ready && self.permission_wait().is_none() {
                     self.set(State::Waiting, at);
                     self.waiting = Some(Waiting {
                         reason: WaitReason::Input,
@@ -209,6 +225,7 @@ impl Session {
                             .summary
                             .clone()
                             .unwrap_or_else(|| "Waiting for your input".into()),
+                        call: None,
                     });
                 }
             }
@@ -278,10 +295,24 @@ mod tests {
             model: None,
             transcript: None,
             tool: None,
+            call: None,
             files: Vec::new(),
             edits: Vec::new(),
             summary: None,
         }
+    }
+
+    fn bash(kind: EventKind, id: &str) -> HookEvent {
+        let mut e = ev(kind);
+        e.tool = Some("Bash".into());
+        e.call = Some(ToolCall {
+            id: (!id.is_empty()).then(|| id.to_string()),
+            tool: "Bash".into(),
+            input: Some(crate::input_hash(
+                &serde_json::json!({"command": "npm test"}),
+            )),
+        });
+        e
     }
 
     #[test]
@@ -294,8 +325,7 @@ mod tests {
         assert!(s.apply(&ev(EventKind::Prompt), 10));
         assert_eq!(s.state, State::Working);
 
-        let mut ask = ev(EventKind::PermissionRequest);
-        ask.tool = Some("Bash".into());
+        let mut ask = bash(EventKind::PermissionRequest, "");
         ask.summary = Some("Wants to run npm test".into());
         s.apply(&ask, 20);
         assert_eq!(s.state, State::Waiting);
@@ -306,7 +336,7 @@ mod tests {
         s.apply(&note, 25);
         assert_eq!(s.waiting.as_ref().unwrap().summary, "Wants to run npm test");
         // The person answered in the agent's window: the tool ran.
-        s.apply(&ev(EventKind::ToolEnd), 5000);
+        s.apply(&bash(EventKind::ToolEnd, "toolu_1"), 5000);
         assert_eq!(s.state, State::Working);
         assert!(s.waiting.is_none());
 

@@ -6,8 +6,8 @@ use serde_json::Value;
 
 use crate::redact::{permission_summary, truncate};
 use crate::{
-    Agent, EditBase, EventKind, FileEdit, HookEvent, Result, absolute, net_lines, required,
-    str_field,
+    Agent, EditBase, EventKind, FileEdit, HookEvent, Result, ToolCall, absolute, net_lines,
+    required, str_field,
 };
 
 pub fn parse(v: &Value) -> Result<HookEvent> {
@@ -21,7 +21,8 @@ pub fn parse(v: &Value) -> Result<HookEvent> {
         "UserPromptSubmit" => EventKind::Prompt,
         "PreToolUse" => EventKind::ToolStart,
         "PostToolUse" => EventKind::ToolEnd,
-        "PostToolUseFailure" | "PermissionDenied" => EventKind::ToolFailed,
+        "PostToolUseFailure" => EventKind::ToolFailed,
+        "PermissionDenied" => EventKind::PermissionDenied,
         "PermissionRequest" => EventKind::PermissionRequest,
         "Notification" => match str_field(v, "notification_type").unwrap_or("") {
             "permission_prompt" => EventKind::PermissionRequest,
@@ -57,18 +58,29 @@ pub fn parse(v: &Value) -> Result<HookEvent> {
         Vec::new()
     };
 
+    // A notification only says which tool, if anything.
+    let asks_for = (kind == EventKind::PermissionRequest && name == "Notification")
+        .then(|| str_field(v, "message").unwrap_or(""))
+        .and_then(|msg| msg.split_once("to use "))
+        .map(|(_, t)| t.trim().trim_end_matches('.'))
+        .filter(|t| !t.is_empty());
+    let call = match asks_for {
+        Some(t) => Some(ToolCall {
+            id: None,
+            tool: t.to_string(),
+            input: None,
+        }),
+        None => ToolCall::from_payload(v),
+    };
+
     let summary = match (&kind, name) {
         (EventKind::PermissionRequest, "PermissionRequest") => {
             tool.as_deref().map(|t| permission_summary(t, &input, &cwd))
         }
-        (EventKind::PermissionRequest, _) => {
-            // A notification only says which tool, if anything.
-            let msg = str_field(v, "message").unwrap_or("");
-            Some(match msg.split_once("to use ") {
-                Some((_, t)) => truncate(&format!("Wants to use {}", t.trim_end_matches('.'))),
-                None => "Wants your permission".into(),
-            })
-        }
+        (EventKind::PermissionRequest, _) => Some(match asks_for {
+            Some(t) => truncate(&format!("Wants to use {t}")),
+            None => "Wants your permission".into(),
+        }),
         (EventKind::NeedsInput, _) => Some(
             match str_field(v, "notification_type") {
                 Some("elicitation_dialog" | "elicitation_url_dialog") => "Asks you a question",
@@ -87,6 +99,7 @@ pub fn parse(v: &Value) -> Result<HookEvent> {
         model: str_field(v, "model").map(str::to_string),
         transcript: str_field(v, "transcript_path").map(PathBuf::from),
         tool,
+        call,
         files,
         edits,
         summary,
