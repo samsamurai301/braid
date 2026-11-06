@@ -416,6 +416,60 @@ fn an_edit_stop_with_more_agent_work_is_attributed_after_the_rebase() {
     });
 }
 
+/// Splitting a commit at an `edit` stop: git maps the original only to
+/// the last of the new commits, so the first one was never sealed.
+#[test]
+fn splitting_a_commit_at_an_edit_stop_keeps_both_halves() {
+    each_tool(|lab| {
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.agent_write("src/a.ts", "export const a1 = 1;\nexport const a2 = 2;\n");
+        lab.agent_write("src/b.ts", "export const b1 = 1;\nexport const b2 = 2;\n");
+        let c1 = lab.commit("both");
+        lab.rebase_i("main", &format!("edit {c1}\n"));
+        lab.git(&["reset", "-q", "HEAD^"]);
+        lab.git(&["add", "src/a.ts"]);
+        lab.git(&["commit", "-qm", "a only"]);
+        lab.git(&["add", "src/b.ts"]);
+        lab.git(&["commit", "-qm", "b only"]);
+        lab.git(&["rebase", "--continue"]);
+        assert_eq!(lab.git(&["rev-list", "--count", "main..HEAD"]), "2");
+        assert_eq!(lab.kinds("src/a.ts"), "aa");
+        assert_eq!(lab.kinds("src/b.ts"), "aa");
+        assert!(lab.note(&lab.head()).is_some());
+        assert!(lab.note(&lab.git(&["rev-parse", "HEAD^"])).is_some());
+    });
+}
+
+/// New commits made at stops of a rebase onto a moved base: the picked
+/// commit itself was rewritten too, and the mapping names only the last.
+#[test]
+fn commits_made_at_rebase_stops_are_sealed() {
+    each_tool(|lab| {
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.agent_write("src/e.ts", "export const one = 1;\n");
+        let c1 = lab.commit("one");
+        lab.agent_write("src/f.ts", "export const f = 1;\n");
+        let c2 = lab.commit("two");
+        lab.git(&["checkout", "-q", "main"]);
+        lab.human_write("other.md", "x\n");
+        lab.commit("other");
+        lab.git(&["checkout", "-q", "feat"]);
+        lab.rebase_i("main", &format!("edit {c1}\npick {c2}\nbreak\n"));
+        lab.agent_write("src/n.ts", "export const inserted = 42;\n");
+        lab.commit("inserted during the stop");
+        lab.git(&["rebase", "--continue"]);
+        // Stopped at the `break`, after the last pick.
+        lab.agent_write("src/z.ts", "export const last = 9;\n");
+        lab.commit("made at the break");
+        lab.git(&["rebase", "--continue"]);
+        assert_eq!(lab.git(&["rev-list", "--count", "main..HEAD"]), "4");
+        for path in ["src/e.ts", "src/n.ts", "src/f.ts", "src/z.ts"] {
+            assert_eq!(lab.kinds(path), "a", "{path}");
+        }
+        assert!(lab.ledger.pending(&lab.dir, None).unwrap().is_empty());
+    });
+}
+
 #[test]
 fn cherry_pick_carries_attribution_to_the_new_commit() {
     each_tool(|lab| {

@@ -7,11 +7,12 @@
 //!   reset dropped. During a rebase nothing happens here.
 //! - `post-rewrite`: seal every rewritten commit again from the commits it
 //!   replaced, by content. An `amend` inside a rebase is skipped: the
-//!   rebase's own mapping, at its end, covers it.
+//!   rebase's own mapping, at its end, covers it. A rebase also seals the
+//!   commits made at its stops, which the mapping leaves out.
 //! - `post-merge` after `merge --squash`: the squashed commits' attributions
 //!   go back into the ledger, so the commit that follows picks them up.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use braid_git::Repo;
@@ -205,6 +206,66 @@ fn noted(repo: &Repo) -> Result<HashSet<String>> {
     Ok(all)
 }
 
+fn is_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A commit to seal and the commits it was made from, oldest first.
+type ToSeal = (String, Vec<String>);
+
+/// Every commit a rebase made, oldest first, with the commits to seal each
+/// from. git's mapping names only the commit HEAD was on when each pick
+/// ended: commits made at a stop (`edit`, `break`, a conflict), such as
+/// the halves of a split commit, aren't in it, and the original maps to
+/// the last of them. A commit the mapping leaves out takes the sources of
+/// the next one it names, which is the pick it was made during; one after
+/// the last named commit has none but the ledger. None when the rebase's
+/// state can't be read: then only the mapping is sealed.
+fn rebase_order(repo: &Repo, groups: &[ToSeal]) -> Result<Option<Vec<ToSeal>>> {
+    let git_dir = repo.git_dir()?;
+    let Some(state) = ["rebase-merge", "rebase-apply"]
+        .iter()
+        .map(|d| git_dir.join(d))
+        .find(|d| d.is_dir())
+    else {
+        return Ok(None);
+    };
+    let read = |name: &str| {
+        std::fs::read_to_string(state.join(name))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| is_sha(s))
+    };
+    let (Some(onto), Some(orig)) = (read("onto"), read("orig-head")) else {
+        return Ok(None);
+    };
+    // What HEAD has that neither the base nor the branch before the rebase
+    // had: what this rebase made.
+    let mut made = repo.rev_list_topo(&["HEAD"], &[&onto, &orig], 10_000)?;
+    made.reverse();
+    let mapped: HashMap<&str, &Vec<String>> = groups.iter().map(|(n, o)| (n.as_str(), o)).collect();
+    let mut out: Vec<ToSeal> = Vec::new();
+    for (i, commit) in made.iter().enumerate() {
+        let sources = match mapped.get(commit.as_str()) {
+            Some(olds) => olds.to_vec(),
+            None => made[i + 1..]
+                .iter()
+                .find_map(|n| mapped.get(n.as_str()))
+                .map(|olds| olds.to_vec())
+                .unwrap_or_default(),
+        };
+        out.push((commit.clone(), sources));
+    }
+    // Anything the mapping names that HEAD doesn't have, as before.
+    let made: HashSet<&String> = made.iter().collect();
+    for (new, olds) in groups {
+        if !made.contains(new) && repo.resolve(new)?.is_some() {
+            out.push((new.clone(), olds.clone()));
+        }
+    }
+    Ok(Some(out))
+}
+
 pub fn post_rewrite(
     ledger: Option<&Ledger>,
     repo: &Repo,
@@ -228,11 +289,24 @@ pub fn post_rewrite(
         }
     }
     let mut out = Vec::new();
-    for (new, olds) in &groups {
-        if repo.resolve(new)?.is_none() {
-            continue;
+    let order = match kind {
+        "rebase" => rebase_order(repo, &groups)?,
+        _ => None,
+    };
+    match order {
+        Some(order) => {
+            for (commit, sources) in order {
+                out.push(seal(ledger, repo, &commit, &sources, Sources::Certain)?);
+            }
         }
-        out.push(seal(ledger, repo, new, olds, Sources::Certain)?);
+        None => {
+            for (new, olds) in &groups {
+                if repo.resolve(new)?.is_none() {
+                    continue;
+                }
+                out.push(seal(ledger, repo, new, olds, Sources::Certain)?);
+            }
+        }
     }
     if kind == "amend" {
         // The standard: the old commit's note goes, now that the new one

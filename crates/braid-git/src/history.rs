@@ -408,6 +408,27 @@ impl Repo {
             .collect())
     }
 
+    /// Like [`Repo::rev_list`], in topological order: no commit before any
+    /// of its children, even when commit dates tie or run backwards.
+    pub fn rev_list_topo(
+        &self,
+        include: &[&str],
+        exclude: &[&str],
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let max = format!("--max-count={limit}");
+        let excluded: Vec<String> = exclude.iter().map(|e| format!("^{e}")).collect();
+        let mut args = vec!["rev-list", "--topo-order", max.as_str()];
+        args.extend_from_slice(include);
+        args.extend(excluded.iter().map(String::as_str));
+        args.push("--");
+        let out = self.run(&args)?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .map(str::to_string)
+            .collect())
+    }
+
     /// A git config value, if set.
     pub fn config(&self, key: &str) -> Result<Option<String>> {
         Ok(self
