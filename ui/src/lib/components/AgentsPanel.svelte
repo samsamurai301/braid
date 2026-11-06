@@ -1,6 +1,6 @@
 <script lang="ts">
   import X from '@lucide/svelte/icons/x';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import {
     context,
     duration,
@@ -11,6 +11,7 @@
     stateLabel,
     title,
   } from '../agents.ts';
+  import { ApiError } from '../api.ts';
   import { app } from '../app.svelte.ts';
   import { formatNumber } from '../format.ts';
   import type { Session } from '../types.ts';
@@ -22,33 +23,70 @@
   const inbox = $derived(inboxOrder(app.sessions));
   const fleet = $derived(fleetOrder(app.sessions));
 
+  let panel: HTMLElement;
+
+  /** The selected tab: where focus goes when the panel opens. */
+  function focusTab(): void {
+    panel?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+  }
+
   onMount(() => {
     const t = setInterval(() => (now = Date.now()), 30_000);
-    return () => clearInterval(t);
+    // Opening moves focus in, closing gives it back to where it came from
+    // (the toggle, a marker, the map), so the keyboard never lands on <body>.
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    focusTab();
+    return () => {
+      clearInterval(t);
+      const lost = () =>
+        !document.activeElement || document.activeElement === document.body || panel?.contains(document.activeElement);
+      queueMicrotask(() => {
+        if (!lost()) return;
+        const back = from?.isConnected ? from : document.querySelector<HTMLElement>('.map');
+        back?.focus();
+      });
+    };
   });
+
+  /** What to say when braidd answered with an error, or didn't answer. */
+  function failure(e: unknown): string {
+    return e instanceof ApiError ? e.message : 'Can’t reach braidd. Is it running?';
+  }
 
   async function jump(s: Session): Promise<void> {
     try {
       const r = await app.jump(s.id);
       notes[s.id] = r.focused ? r.message : `${r.message} It runs in ${r.cwd}.`;
-    } catch {
-      notes[s.id] = 'Can’t reach braidd. Is it running?';
+    } catch (e) {
+      notes[s.id] = failure(e);
     }
   }
 
   async function seen(s: Session): Promise<void> {
+    const at = inbox.findIndex((x) => x.id === s.id);
     try {
       await app.seen(s.id);
-    } catch {
-      notes[s.id] = 'Can’t reach braidd. Is it running?';
+    } catch (e) {
+      notes[s.id] = failure(e);
+      return;
     }
+    // The row is gone; keep focus on the next one (or the tab).
+    await tick();
+    const rows = panel?.querySelectorAll<HTMLElement>('.item');
+    const next = rows?.[Math.min(at, rows.length - 1)]?.querySelector<HTMLElement>('button');
+    if (next) next.focus();
+    else focusTab();
   }
 
   function tabKey(e: KeyboardEvent): void {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    const tabs = ['inbox', 'fleet'] as const;
+    const i = tabs.indexOf(app.agentsTab);
+    const to: Record<string, number> = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 };
+    const next = to[e.key];
+    if (next === undefined) return;
     e.preventDefault();
-    app.agentsTab = app.agentsTab === 'inbox' ? 'fleet' : 'inbox';
-    queueMicrotask(() => document.getElementById(`agents-tab-${app.agentsTab}`)?.focus());
+    app.agentsTab = tabs[(next + tabs.length) % tabs.length] ?? 'inbox';
+    void tick().then(focusTab);
   }
 
   function badge(s: Session): string {
@@ -56,7 +94,7 @@
   }
 </script>
 
-<aside class="agents" aria-label="Agents">
+<aside class="agents" aria-label="Agents" bind:this={panel}>
   <header>
     <div class="tabs" role="tablist" aria-label="Agents">
       {#each [{ id: 'inbox', label: 'Inbox', n: inbox.length }, { id: 'fleet', label: 'Fleet', n: fleet.length }] as t (t.id)}
@@ -65,7 +103,7 @@
           class="tab"
           role="tab"
           aria-selected={app.agentsTab === t.id}
-          aria-controls="agents-panel-{t.id}"
+          aria-controls={app.agentsTab === t.id ? `agents-panel-${t.id}` : undefined}
           tabindex={app.agentsTab === t.id ? 0 : -1}
           onclick={() => (app.agentsTab = t.id as 'inbox' | 'fleet')}
           onkeydown={tabKey}
@@ -147,7 +185,7 @@
                 <footer>
                   <span class="bd-add">+{formatNumber(s.added)}</span>
                   <span class="bd-del">−{formatNumber(s.removed)}</span>
-                  <span>{duration(now - s.started)}</span>
+                  <span>{duration((s.state === 'ended' ? s.last : now) - s.started)}</span>
                 </footer>
               </article>
             </li>

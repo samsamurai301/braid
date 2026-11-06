@@ -188,6 +188,8 @@ class App {
   /** Takes a finished turn out of the inbox. It tells the agent nothing. */
   async seen(id: string): Promise<void> {
     await api(`/v1/sessions/${encodeURIComponent(id)}/seen`, { method: 'POST' });
+    // braidd's next sessions frame says the same; don't wait for it.
+    this.sessions = this.sessions.map((s) => (s.id === id ? { ...s, seen: true, inbox: s.state === 'waiting' } : s));
   }
 
   /** Brings the session's terminal forward. Answering happens there. */

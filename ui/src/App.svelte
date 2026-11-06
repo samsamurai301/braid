@@ -145,17 +145,14 @@
         break;
       case 'a':
       case 'A':
-        if (app.agents) app.agents = false;
-        else {
-          app.openAgents();
-          queueMicrotask(() => document.querySelector<HTMLElement>('.agents [role="tab"][aria-selected="true"]')?.focus());
-        }
+        // Open it, go to it if it's open elsewhere, close it from inside.
+        if (!app.agents) app.openAgents();
+        else if (target?.closest?.('.agents')) app.agents = false;
+        else document.querySelector<HTMLElement>('.agents [role="tab"][aria-selected="true"]')?.focus();
         break;
       case 'Escape':
-        if (app.agents && target?.closest?.('.agents')) {
-          app.agents = false;
-          document.querySelector<HTMLElement>('.map')?.focus();
-        } else if (app.panel) app.panel = false;
+        if (app.agents && target?.closest?.('.agents')) app.agents = false;
+        else if (app.panel) app.panel = false;
         else if (app.agents) app.agents = false;
         else if (onMap) up();
         break;
