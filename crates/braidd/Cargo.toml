@@ -10,8 +10,11 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum = { version = "0.8", features = ["ws"] }
+braid-agents.workspace = true
+braid-git.workspace = true
 braid-graph.workspace = true
 braid-map.workspace = true
+braid-prov.workspace = true
 braid-stream.workspace = true
 braid-ws.workspace = true
 clap.workspace = true

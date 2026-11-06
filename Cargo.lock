@@ -252,8 +252,11 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
+ "braid-agents",
+ "braid-git",
  "braid-graph",
  "braid-map",
+ "braid-prov",
  "braid-stream",
  "braid-ws",
  "clap",

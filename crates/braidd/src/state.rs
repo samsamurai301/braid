@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use braid_graph::{Delta, Graph, Node, NodeId, Workspace};
+use braid_graph::{Delta, Graph, Node, NodeId, NodeKind, Workspace};
 use braid_map::{Anchors, Rect, State};
+use braid_prov::Counts;
 use braid_stream::{DiffLog, WireDelta, WireNode};
 use tokio::sync::{Notify, RwLock, broadcast};
 
@@ -22,6 +23,8 @@ pub struct AppState {
     pub dev: bool,
     pub workspaces: RwLock<Vec<Arc<WsHandle>>>,
     pub shutdown: Notify,
+    pub agents: crate::agents::Agents,
+    pub prov: crate::prov::Prov,
     codes: Mutex<HashMap<String, Instant>>,
 }
 
@@ -31,6 +34,8 @@ pub struct WsHandle {
     pub inner: Mutex<WsInner>,
     pub tx: broadcast::Sender<Update>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Where file changes go for the authorship overlay.
+    pub auth_jobs: Mutex<Option<std::sync::mpsc::Sender<crate::prov::AuthJob>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -47,11 +52,17 @@ pub struct WsInner {
     wire: HashMap<NodeId, WireNode>,
     map_path: PathBuf,
     saved_anchors: Anchors,
+    /// Authorship per file, for files with any known line.
+    auth: HashMap<NodeId, Counts>,
+    /// (repo, repo-relative path) → node.
+    paths: HashMap<(NodeId, String), NodeId>,
 }
 
 impl AppState {
     pub fn new(home: PathBuf, token: String, port: u16, dev: bool) -> Self {
         Self {
+            agents: crate::agents::Agents::open(&home),
+            prov: crate::prov::Prov::default(),
             token,
             home,
             port,
@@ -104,6 +115,7 @@ impl AppState {
                         tx: broadcast::channel(64).0,
                         inner: Mutex::new(inner),
                         watcher: Mutex::new(None),
+                        auth_jobs: Mutex::new(self.prov.sender()),
                     });
                     match crate::watch::start(handle.clone()) {
                         Ok(w) => *lock(&handle.watcher) = Some(w),
@@ -111,7 +123,8 @@ impl AppState {
                             "can't watch files: {e}; the map updates every 10 minutes"
                         ),
                     }
-                    self.workspaces.write().await.push(handle);
+                    self.workspaces.write().await.push(handle.clone());
+                    self.prov.scan_workspace(&handle);
                 }
                 Ok(Err(e)) => {
                     tracing::warn!(root = %entry.root.display(), "can't open workspace: {e}")
@@ -171,6 +184,28 @@ impl WsHandle {
         }
     }
 
+    /// Sets (or, with None, clears) the authorship of files, then lays out
+    /// and broadcasts what changed.
+    pub fn set_auth(&self, updates: Vec<(NodeId, Option<Counts>)>) {
+        let mut inner = self.lock();
+        let mut changed = false;
+        for (id, counts) in updates {
+            let before = inner.auth.get(&id).copied();
+            match counts {
+                Some(c) if c.ai + c.mixed + c.human > 0 => {
+                    inner.auth.insert(id, c);
+                }
+                _ => {
+                    inner.auth.remove(&id);
+                }
+            }
+            changed |= inner.auth.get(&id).copied() != before;
+        }
+        if changed {
+            self.settle(&mut inner);
+        }
+    }
+
     pub fn tidy(&self) -> u64 {
         let mut inner = self.lock();
         inner.layout.tidy();
@@ -202,6 +237,8 @@ impl WsInner {
             wire: HashMap::new(),
             map_path,
             saved_anchors: anchors,
+            auth: HashMap::new(),
+            paths: HashMap::new(),
         };
         inner.settle();
         Ok(inner)
@@ -213,6 +250,41 @@ impl WsInner {
 
     pub fn wire(&self, id: NodeId) -> Option<&WireNode> {
         self.wire.get(&id)
+    }
+
+    /// The node for a repo-relative path, or the deepest folder above it
+    /// that is on the map, or the repo itself.
+    pub fn node_at(&self, repo: NodeId, path: &str) -> NodeId {
+        let mut p = path.trim_matches('/');
+        loop {
+            if p.is_empty() {
+                return repo;
+            }
+            if let Some(id) = self.paths.get(&(repo, p.to_string())) {
+                return *id;
+            }
+            p = match p.rfind('/') {
+                Some(i) => &p[..i],
+                None => "",
+            };
+        }
+    }
+
+    /// The exact file node for a repo-relative path.
+    pub fn file_at(&self, repo: NodeId, path: &str) -> Option<NodeId> {
+        self.paths
+            .get(&(repo, path.to_string()))
+            .copied()
+            .filter(|id| {
+                self.graph()
+                    .node(*id)
+                    .is_some_and(|n| n.kind == NodeKind::File)
+            })
+    }
+
+    /// Files with known authorship.
+    pub fn auth_files(&self) -> impl Iterator<Item = &NodeId> {
+        self.auth.keys()
     }
 
     /// What a client with `open` containers should hold right now.
@@ -254,10 +326,25 @@ impl WsInner {
             }
         }
         let graph = self.ws.graph();
+        self.auth.retain(|id, _| graph.node(*id).is_some());
+        let mut sums: HashMap<NodeId, Counts> = HashMap::new();
+        for (file, c) in &self.auth {
+            for id in graph.lineage(*file) {
+                sums.entry(id).or_default().add(c);
+            }
+        }
+        self.paths.clear();
+        for n in graph.nodes() {
+            if let Some(repo) = n.repo
+                && n.kind != NodeKind::Repo
+            {
+                self.paths.insert((repo, n.path.clone()), n.id);
+            }
+        }
         let mut next = HashMap::with_capacity(graph.len());
         let mut delta = WireDelta::default();
         for node in graph.nodes() {
-            let w = wire_node(graph, node, rects.get(&node.id));
+            let w = wire_node(graph, node, rects.get(&node.id), sums.get(&node.id));
             if self.wire.get(&node.id) != Some(&w) {
                 delta.upserts.push(w.clone());
             }
@@ -283,8 +370,9 @@ pub fn visible(n: &WireNode, open: &HashSet<String>) -> bool {
     n.is_top_tier() || open.contains(&n.id) || n.parent.as_ref().is_some_and(|p| open.contains(p))
 }
 
-fn wire_node(graph: &Graph, n: &Node, rect: Option<&Rect>) -> WireNode {
+fn wire_node(graph: &Graph, n: &Node, rect: Option<&Rect>, auth: Option<&Counts>) -> WireNode {
     let r = rect.copied().unwrap_or_default();
+    let a = auth.copied().unwrap_or_default();
     WireNode {
         id: n.id.to_string(),
         kind: format!("{:?}", n.kind).to_lowercase(),
@@ -297,9 +385,9 @@ fn wire_node(graph: &Graph, n: &Node, rect: Option<&Rect>) -> WireNode {
         binary: n.binary,
         kids: u32::try_from(graph.children(n.id).len()).unwrap_or(u32::MAX),
         rect: [r.x as f32, r.y as f32, r.w as f32, r.h as f32],
-        ai: 0,
-        mixed: 0,
-        human: 0,
+        ai: a.ai,
+        mixed: a.mixed,
+        human: a.human,
     }
 }
 

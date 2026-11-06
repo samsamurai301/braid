@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -29,6 +29,12 @@ pub fn router(app: Arc<AppState>) -> Router {
         .route("/v1/reload", post(reload))
         .route("/v1/code", post(code))
         .route("/v1/shutdown", post(shutdown))
+        .route("/v1/sessions", get(sessions))
+        .route("/v1/sessions/{id}/seen", post(seen))
+        .route("/v1/sessions/{id}/focus", post(focus))
+        .route("/hooks/git", post(crate::hooks::git))
+        .route("/hooks/{agent}", post(crate::hooks::agent))
+        .layer(DefaultBodyLimit::max(braid_agents::MAX_PAYLOAD))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_token));
     Router::new()
         .route("/v1/health", get(health))
@@ -343,4 +349,37 @@ async fn session(State(app): State<Arc<AppState>>, Json(body): Json<SessionIn>) 
 async fn shutdown(State(app): State<Arc<AppState>>) -> Response {
     app.shutdown.notify_one();
     (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct SessionsQuery {
+    ws: String,
+}
+
+async fn sessions(State(app): State<Arc<AppState>>, Query(q): Query<SessionsQuery>) -> Response {
+    let list = crate::state::lock(&app.agents.fleet).wire(&q.ws, crate::agents::now_ms());
+    Json(list).into_response()
+}
+
+async fn seen(State(app): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    if crate::state::lock(&app.agents.fleet).by_id(&id).is_none() {
+        return error(StatusCode::NOT_FOUND, "No such session.");
+    }
+    app.agents.send(crate::agents::Job::Seen(id));
+    Json(json!({ "ok": true })).into_response()
+}
+
+/// Brings the session's terminal forward. It never types into it: answers
+/// happen in the agent's own window.
+async fn focus(State(app): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let terminal = crate::state::lock(&app.agents.fleet)
+        .by_id(&id)
+        .map(|s| (s.terminal.clone(), s.cwd.display().to_string()));
+    let Some((terminal, cwd)) = terminal else {
+        return error(StatusCode::NOT_FOUND, "No such session.");
+    };
+    let (focused, message) = tokio::task::spawn_blocking(move || crate::agents::focus(&terminal))
+        .await
+        .unwrap_or((false, "Braid can't bring this terminal forward.".into()));
+    Json(json!({ "focused": focused, "message": message, "cwd": cwd })).into_response()
 }

@@ -234,11 +234,20 @@ async fn connect(
         .map(|(ws, _)| ws)
 }
 
-async fn next_msg(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-) -> ServerMsg {
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// The next map message, skipping fleet frames.
+async fn next_msg(ws: &mut Socket) -> ServerMsg {
+    loop {
+        match next_any(ws).await {
+            ServerMsg::Sessions { .. } => continue,
+            msg => return msg,
+        }
+    }
+}
+
+async fn next_any(ws: &mut Socket) -> ServerMsg {
     loop {
         match ws.next().await.unwrap().unwrap() {
             Message::Binary(b) => return decode_server(&b).unwrap(),
@@ -301,4 +310,289 @@ async fn streams_a_snapshot_then_a_saved_file_within_a_second() {
     };
     println!("saved file to stream diff: {} ms", arrived.as_millis());
     assert!(arrived < Duration::from_secs(1), "took {arrived:?}");
+}
+
+// Agents (ADR-012) ---------------------------------------------------------
+
+/// A hook fixture from braid-agents, moved into this test's repo.
+fn fixture(srv: &Server, agent_dir: &str, name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../braid-agents/tests/fixtures")
+        .join(agent_dir)
+        .join(name);
+    std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("/home/dev/acme/web", &srv.web.display().to_string())
+}
+
+const CC: &str = "claude-code/2.1.267";
+const CX: &str = "codex/docs-2026-11-06";
+
+fn hook(srv: &Server, agent: &str, body: &str) -> (u16, String, Duration) {
+    let bearer = format!("Bearer {}", srv.token);
+    let started = Instant::now();
+    let (status, reply) = http(
+        srv.port,
+        "POST",
+        &format!("/hooks/{agent}"),
+        &[("Authorization", &bearer)],
+        body,
+    );
+    (status, reply, started.elapsed())
+}
+
+/// Waits for a sessions frame that satisfies `want`.
+async fn sessions_until(
+    ws: &mut Socket,
+    within: Duration,
+    want: impl Fn(&[braid_stream::WireSession]) -> bool,
+) -> Vec<braid_stream::WireSession> {
+    let deadline = Instant::now() + within;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let msg = tokio::time::timeout(left, next_any(ws))
+            .await
+            .expect("no matching sessions frame in time");
+        if let ServerMsg::Sessions { sessions, .. } = msg
+            && want(&sessions)
+        {
+            return sessions;
+        }
+    }
+}
+
+async fn subscribed(srv: &Server) -> Socket {
+    let mut ws = connect(srv.port, &srv.token).await.unwrap();
+    let sub = serde_json::json!({ "t": "subscribe", "ws": srv.ws, "open": [srv.repo] });
+    ws.send(Message::Text(sub.to_string().into()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_any(&mut ws).await,
+        ServerMsg::Snapshot { .. }
+    ));
+    // The fleet as it is now follows every subscription.
+    assert!(matches!(
+        next_any(&mut ws).await,
+        ServerMsg::Sessions { .. }
+    ));
+    ws
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hooks_answer_fast_with_no_decision_and_need_the_token() {
+    let srv = start().await;
+    let port = srv.port;
+    let bodies: Vec<String> = [
+        "session-start.json",
+        "pre-tool-use-edit.json",
+        "permission-request-bash.docs.json",
+        "post-tool-use-edit.json",
+        "stop.json",
+    ]
+    .iter()
+    .map(|n| fixture(&srv, CC, n))
+    .collect();
+    let codex = fixture(&srv, CX, "permission-request-bash.docs.json");
+    let srv = Arc::new(srv);
+    let s2 = srv.clone();
+    let times = tokio::task::spawn_blocking(move || {
+        let srv = s2;
+        let mut times = Vec::new();
+        for i in 0..200 {
+            let body = &bodies[i % bodies.len()];
+            let (status, reply, took) = hook(&srv, "claude-code", body);
+            assert_eq!(status, 200, "{reply}");
+            // Never a decision: an empty object, whatever the event.
+            assert_eq!(reply, "{}");
+            times.push(took);
+        }
+        let (status, reply, _) = hook(&srv, "codex", &codex);
+        assert_eq!((status, reply.as_str()), (200, "{}"));
+        assert_eq!(hook(&srv, "cursor", &codex).0, 404);
+        assert_eq!(hook(&srv, "codex", "not json").0, 400);
+        let (status, _) = http(port, "POST", "/hooks/codex", &[], &codex);
+        assert_eq!(status, 401);
+        let (status, _) = http(port, "POST", "/hooks/git", &[], "{}");
+        assert_eq!(status, 401);
+        times
+    })
+    .await
+    .unwrap();
+    let mut ms: Vec<f64> = times.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+    ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p50 = ms[ms.len() / 2];
+    let p95 = ms[ms.len() * 95 / 100];
+    println!("hook round trip: p50 {p50:.2} ms, p95 {p95:.2} ms");
+    assert!(p95 < 20.0, "p95 {p95:.2} ms is over the 20 ms budget");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_appears_within_two_seconds_and_its_marker_reaches_the_file_within_one() {
+    let srv = start().await;
+    let mut ws = subscribed(&srv).await;
+    let start_body = fixture(&srv, CC, "session-start.json");
+    let s = Arc::new(srv);
+    let s2 = s.clone();
+    let sent = Instant::now();
+    tokio::task::spawn_blocking(move || assert_eq!(hook(&s2, "claude-code", &start_body).0, 200))
+        .await
+        .unwrap();
+    let list = sessions_until(&mut ws, Duration::from_secs(2), |l| !l.is_empty()).await;
+    println!("session start to fleet: {} ms", sent.elapsed().as_millis());
+    assert!(sent.elapsed() < Duration::from_secs(2));
+    assert_eq!(list[0].name, "Claude Code");
+    assert_eq!(list[0].monogram, "CC");
+    assert_eq!(list[0].state, "idle");
+    assert_eq!(list[0].repo.as_deref(), Some(s.repo.as_str()));
+    assert_eq!(list[0].branch.as_deref(), Some("main"));
+
+    // The agent starts editing src/app.ts: its marker moves there.
+    let pre = fixture(&s, CC, "pre-tool-use-edit.json").replace("cart.ts", "src/app.ts");
+    let s3 = s.clone();
+    let sent = Instant::now();
+    tokio::task::spawn_blocking(move || assert_eq!(hook(&s3, "claude-code", &pre).0, 200))
+        .await
+        .unwrap();
+    let list = sessions_until(&mut ws, Duration::from_secs(1), |l| {
+        l.first().and_then(|x| x.file.as_deref()) == Some("src/app.ts")
+    })
+    .await;
+    println!("hook to marker target: {} ms", sent.elapsed().as_millis());
+    assert!(sent.elapsed() < Duration::from_secs(1));
+    assert_eq!(list[0].state, "working");
+    // workspace → group → repo → src → app.ts
+    assert_eq!(list[0].target.len(), 5);
+    assert_eq!(list[0].target[2], s.repo);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permission_prompts_and_finished_turns_fill_the_inbox_and_codex_too() {
+    let srv = start().await;
+    let mut ws = subscribed(&srv).await;
+    let ask = fixture(&srv, CC, "permission-request-bash.docs.json");
+    let stop = fixture(&srv, CC, "stop.json");
+    let cx_start = fixture(&srv, CX, "session-start.docs.json");
+    let cx_ask = fixture(&srv, CX, "permission-request-bash.docs.json");
+    let s = Arc::new(srv);
+    let s2 = s.clone();
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(hook(&s2, "claude-code", &ask).0, 200);
+        assert_eq!(hook(&s2, "codex", &cx_start).0, 200);
+        assert_eq!(hook(&s2, "codex", &cx_ask).0, 200);
+    })
+    .await
+    .unwrap();
+    let list = sessions_until(&mut ws, Duration::from_secs(2), |l| {
+        l.len() == 2 && l.iter().all(|x| x.state == "waiting")
+    })
+    .await;
+    for x in &list {
+        assert!(x.inbox);
+        assert_eq!(x.reason.as_deref(), Some("permission"));
+        assert_eq!(x.summary.as_deref(), Some("Wants to run npm test"));
+    }
+    let codex = list.iter().find(|x| x.agent == "codex").unwrap();
+    assert_eq!(codex.model.as_deref(), Some("gpt-5.5-codex"));
+
+    let s3 = s.clone();
+    tokio::task::spawn_blocking(move || assert_eq!(hook(&s3, "claude-code", &stop).0, 200))
+        .await
+        .unwrap();
+    let list = sessions_until(&mut ws, Duration::from_secs(2), |l| {
+        l.iter()
+            .any(|x| x.agent == "claude-code" && x.state == "ready")
+    })
+    .await;
+    let cc = list
+        .iter()
+        .find(|x| x.agent == "claude-code")
+        .unwrap()
+        .clone();
+    assert!(cc.inbox);
+
+    // Marking a finished turn as seen takes it out of the inbox.
+    let s4 = s.clone();
+    let id = cc.id.clone();
+    tokio::task::spawn_blocking(move || {
+        let bearer = format!("Bearer {}", s4.token);
+        let path = format!("/v1/sessions/{id}/seen");
+        assert_eq!(
+            http(s4.port, "POST", &path, &[("Authorization", &bearer)], "").0,
+            200
+        );
+        let (status, body) = http(
+            s4.port,
+            "GET",
+            &format!("/v1/sessions?ws={}", s4.ws),
+            &[("Authorization", &bearer)],
+            "",
+        );
+        assert_eq!(status, 200);
+        assert!(body.contains("\"monogram\":\"CX\""));
+    })
+    .await
+    .unwrap();
+    sessions_until(&mut ws, Duration::from_secs(2), |l| {
+        l.iter()
+            .any(|x| x.agent == "claude-code" && x.seen && !x.inbox)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_sealed_through_the_daemon_shows_on_the_map() {
+    let srv = start().await;
+    let mut ws = subscribed(&srv).await;
+    // The tool wrote the file; then its hook arrives.
+    std::fs::write(
+        srv.web.join("hello.ts"),
+        "export function hello(): string { return 'hi'; }\n",
+    )
+    .unwrap();
+    let post = fixture(&srv, CC, "post-tool-use-write-create.json");
+    let s = Arc::new(srv);
+    let s2 = s.clone();
+    let reply = tokio::task::spawn_blocking(move || {
+        assert_eq!(hook(&s2, "claude-code", &post).0, 200);
+        std::thread::sleep(Duration::from_millis(300));
+        git(&s2.web, &["add", "-A"]);
+        git(&s2.web, &["commit", "-qm", "hello"]);
+        let bearer = format!("Bearer {}", s2.token);
+        let body = serde_json::json!({ "cwd": s2.web, "hook": "post-commit" }).to_string();
+        let (status, reply) = http(
+            s2.port,
+            "POST",
+            "/hooks/git",
+            &[("Authorization", &bearer)],
+            &body,
+        );
+        assert_eq!(status, 200, "{reply}");
+        reply
+    })
+    .await
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(v["sealed"][0]["ai"], 1);
+
+    // The overlay reaches the map: hello.ts now has one AI line.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let msg = tokio::time::timeout(left, next_msg(&mut ws))
+            .await
+            .expect("no authorship on the map");
+        let nodes = match msg {
+            ServerMsg::Diff { upserts, .. } => upserts,
+            ServerMsg::Snapshot { nodes, .. } | ServerMsg::Nodes { nodes, .. } => nodes,
+            _ => continue,
+        };
+        if nodes.iter().any(|n| n.name == "hello.ts" && n.ai == 1) {
+            let repo = nodes.iter().find(|n| n.id == s.repo);
+            if let Some(r) = repo {
+                assert!(r.ai >= 1);
+            }
+            break;
+        }
+    }
 }

@@ -77,16 +77,50 @@ fn apply(handle: &WsHandle, manifest: &std::path::Path, batch: Vec<PathBuf>) {
         handle.update(|ws| ws.refresh_all());
         return;
     }
-    let repos: BTreeSet<_> = {
+    let (repos, touched): (BTreeSet<_>, Vec<_>) = {
         let inner = handle.lock();
-        batch
+        let hits: Vec<(braid_graph::NodeId, String)> = batch
             .iter()
             .filter(|p| relevant(p))
-            .filter_map(|p| inner.ws.repo_containing(p).map(|(id, _)| id))
-            .collect()
+            .filter_map(|p| inner.ws.repo_containing(p))
+            .collect();
+        (hits.iter().map(|(id, _)| *id).collect(), hits)
     };
-    for repo in repos {
-        handle.update(|ws| ws.refresh_repo(repo));
+    for repo in &repos {
+        handle.update(|ws| ws.refresh_repo(*repo));
+    }
+    // Authorship: saved files may have changed it; a new note certainly has.
+    let jobs = crate::state::lock(&handle.auth_jobs).clone();
+    if let Some(jobs) = jobs {
+        let roots: std::collections::HashMap<_, _> = handle
+            .lock()
+            .ws
+            .repos()
+            .into_iter()
+            .map(|r| (r.id, r.root.canonicalize().unwrap_or(r.root)))
+            .collect();
+        for (repo, rel) in touched {
+            let Some(root) = roots.get(&repo).cloned() else {
+                continue;
+            };
+            let job = if rel.starts_with(".git/refs/notes/") || rel == ".git/HEAD" {
+                crate::prov::AuthJob::Repo {
+                    ws: handle.id.clone(),
+                    repo,
+                    root,
+                }
+            } else if rel.starts_with(".git/") {
+                continue;
+            } else {
+                crate::prov::AuthJob::File {
+                    ws: handle.id.clone(),
+                    repo,
+                    root,
+                    path: rel,
+                }
+            };
+            let _ = jobs.send(job);
+        }
     }
 }
 
