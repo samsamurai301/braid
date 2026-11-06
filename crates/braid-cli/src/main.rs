@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 
+mod blame;
 mod client;
 mod daemon;
 mod hook;
@@ -33,6 +34,16 @@ enum Command {
     Status,
     /// Stop braidd
     Stop,
+    /// Who or what wrote each line of a file, with the evidence
+    Blame {
+        file: PathBuf,
+        /// Blame this revision instead of the working tree
+        #[arg(long)]
+        rev: Option<String>,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// What an agent's hook runs (payload on stdin); prints nothing
     #[command(hide = true)]
     Hook { agent: String },
@@ -76,6 +87,7 @@ fn main() -> ExitCode {
         Command::Open { no_browser } => daemon::open(no_browser),
         Command::Status => daemon::status(),
         Command::Stop => daemon::stop(),
+        Command::Blame { file, rev, json } => blame::run(&file, rev.as_deref(), json),
         // Hooks never fail the agent or git.
         Command::Hook { agent } => {
             hook::agent(&agent);
