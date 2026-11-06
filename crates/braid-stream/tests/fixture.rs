@@ -1,9 +1,9 @@
-//! A MessagePack snapshot the UI's tests decode too (ui/tests/protocol.test.ts),
-//! so the two sides can't drift apart. Set BRAID_WRITE_FIXTURES=1 to rewrite it.
+//! MessagePack frames the UI's tests decode too (ui/tests/protocol.test.ts),
+//! so the two sides can't drift apart. Set BRAID_WRITE_FIXTURES=1 to rewrite them.
 
 #![allow(clippy::unwrap_used)]
 
-use braid_stream::{ServerMsg, WireNode, decode_server, encode};
+use braid_stream::{ServerMsg, WireNode, WireSession, decode_server, encode};
 
 fn node(id: &str, kind: &str, parent: Option<&str>, name: &str, rect: [f32; 4]) -> WireNode {
     WireNode {
@@ -22,7 +22,26 @@ fn node(id: &str, kind: &str, parent: Option<&str>, name: &str, rect: [f32; 4]) 
         binary: false,
         kids: if kind == "file" { 0 } else { 1 },
         rect,
+        ai: if kind == "file" { 40 } else { 0 },
+        mixed: if kind == "file" { 4 } else { 0 },
+        human: 0,
     }
+}
+
+fn check(name: &str, msg: &ServerMsg) {
+    let bytes = encode(msg).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    if std::env::var_os("BRAID_WRITE_FIXTURES").is_some() {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let committed = std::fs::read(&path).unwrap();
+    assert_eq!(
+        committed, bytes,
+        "protocol changed: rerun with BRAID_WRITE_FIXTURES=1 and update the UI"
+    );
+    assert_eq!(&decode_server(&committed).unwrap(), msg);
 }
 
 #[test]
@@ -45,16 +64,55 @@ fn snapshot_fixture_matches() {
             ),
         ],
     };
-    let bytes = encode(&msg).unwrap();
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/snapshot.msgpack");
-    if std::env::var_os("BRAID_WRITE_FIXTURES").is_some() {
-        std::fs::write(&path, &bytes).unwrap();
-    }
-    let committed = std::fs::read(&path).unwrap();
-    assert_eq!(
-        committed, bytes,
-        "protocol changed: rerun with BRAID_WRITE_FIXTURES=1 and update the UI"
-    );
-    assert_eq!(decode_server(&committed).unwrap(), msg);
+    check("snapshot.msgpack", &msg);
+}
+
+#[test]
+fn sessions_fixture_matches() {
+    let msg = ServerMsg::Sessions {
+        ws: "01J0WS".into(),
+        sessions: vec![
+            WireSession {
+                id: "01JSESSION1".into(),
+                agent: "claude-code".into(),
+                name: "Claude Code".into(),
+                monogram: "CC".into(),
+                model: Some("claude-opus-5".into()),
+                state: "waiting".into(),
+                reason: Some("permission".into()),
+                summary: Some("Wants to run npm test".into()),
+                inbox: true,
+                repo: Some("R".into()),
+                repo_name: Some("web".into()),
+                branch: Some("braid/cart".into()),
+                worktree: Some("cart".into()),
+                cwd: "/home/dev/acme/web.worktrees/cart".into(),
+                target: vec!["W".into(), "G".into(), "R".into(), "F".into()],
+                file: Some("src/useCart.ts".into()),
+                files: vec!["src/useCart.ts".into()],
+                edited: 1,
+                added: 12,
+                removed: 3,
+                started: 1_793_900_000_000,
+                since: 1_793_900_060_000,
+                last: 1_793_900_060_000,
+                focusable: true,
+                ..WireSession::default()
+            },
+            WireSession {
+                id: "01JSESSION2".into(),
+                agent: "codex".into(),
+                name: "Codex".into(),
+                monogram: "CX".into(),
+                state: "working".into(),
+                cwd: "/home/dev/acme/web".into(),
+                target: vec!["W".into(), "G".into(), "R".into()],
+                started: 1_793_900_000_000,
+                since: 1_793_900_000_000,
+                last: 1_793_900_030_000,
+                ..WireSession::default()
+            },
+        ],
+    };
+    check("sessions.msgpack", &msg);
 }

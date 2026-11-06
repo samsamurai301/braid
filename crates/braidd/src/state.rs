@@ -297,6 +297,9 @@ fn wire_node(graph: &Graph, n: &Node, rect: Option<&Rect>) -> WireNode {
         binary: n.binary,
         kids: u32::try_from(graph.children(n.id).len()).unwrap_or(u32::MAX),
         rect: [r.x as f32, r.y as f32, r.w as f32, r.h as f32],
+        ai: 0,
+        mixed: 0,
+        human: 0,
     }
 }
 

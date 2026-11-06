@@ -37,6 +37,15 @@ pub struct WireNode {
     pub kids: u32,
     /// x, y, width, height in world units.
     pub rect: [f32; 4],
+    /// Lines written by agents, by agents then changed by a person, and by
+    /// people, on evidence; summed for containers. The rest of `lines` is
+    /// unknown, never assumed human.
+    #[serde(default)]
+    pub ai: u64,
+    #[serde(default)]
+    pub mixed: u64,
+    #[serde(default)]
+    pub human: u64,
 }
 
 impl WireNode {
@@ -56,6 +65,56 @@ impl WireDelta {
     pub fn is_empty(&self) -> bool {
         self.upserts.is_empty() && self.removes.is_empty()
     }
+}
+
+/// One agent session, as the fleet, the inbox and the map markers show it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireSession {
+    /// Braid's session ID.
+    pub id: String,
+    /// `claude-code` or `codex`.
+    pub agent: String,
+    /// "Claude Code", "Codex".
+    pub name: String,
+    /// "CC", "CX".
+    pub monogram: String,
+    pub model: Option<String>,
+    /// `idle`, `working`, `waiting`, `ready` or `ended`.
+    pub state: String,
+    /// While waiting: `permission` or `input`.
+    pub reason: Option<String>,
+    /// "Wants to run npm test", "Waiting for your input".
+    pub summary: Option<String>,
+    /// The state is Braid's guess, not something the agent said.
+    pub guessed: bool,
+    /// A finished turn the person has looked at.
+    pub seen: bool,
+    /// It needs the person: waiting, or finished and not seen.
+    pub inbox: bool,
+    /// The repo node it works in.
+    pub repo: Option<String>,
+    pub repo_name: Option<String>,
+    pub branch: Option<String>,
+    /// The worktree's folder name, when it isn't the repo's main checkout.
+    pub worktree: Option<String>,
+    pub cwd: String,
+    /// Node IDs from the workspace down to the deepest node that holds the
+    /// file it touched last: where its marker goes.
+    pub target: Vec<String>,
+    /// That file, repo-relative.
+    pub file: Option<String>,
+    /// Files it edited, newest first, at most five, repo-relative.
+    pub files: Vec<String>,
+    /// How many files it edited in all.
+    pub edited: u32,
+    pub added: u64,
+    pub removed: u64,
+    /// Unix milliseconds.
+    pub started: i64,
+    pub since: i64,
+    pub last: i64,
+    /// Braid can bring its terminal forward.
+    pub focusable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,6 +142,12 @@ pub enum ServerMsg {
         ws: String,
         version: u64,
         nodes: Vec<WireNode>,
+    },
+    /// Every live and recent session in the workspace, whole, whenever any
+    /// of them changes.
+    Sessions {
+        ws: String,
+        sessions: Vec<WireSession>,
     },
     Error {
         message: String,
@@ -228,6 +293,9 @@ mod tests {
             binary: false,
             kids: 0,
             rect: [0.0, 0.0, 1.0, 1.0],
+            ai: 0,
+            mixed: 0,
+            human: 0,
         }
     }
 
