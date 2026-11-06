@@ -70,3 +70,32 @@ fn an_event_braidd_refuses_is_kept_locally() {
     let spool = std::fs::read_to_string(braid_home.join("spool").join("hooks.jsonl")).unwrap();
     assert!(spool.contains("s-401"), "refused event wasn't spooled");
 }
+
+#[test]
+fn hooks_spooling_at_once_never_mix_their_lines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().to_path_buf();
+    let workers: Vec<_> = (0..12)
+        .map(|i| {
+            let home = home.clone();
+            std::thread::spawn(move || {
+                let payload = format!(
+                    r#"{{"session_id":"par-{i}","hook_event_name":"PreToolUse","cwd":"/tmp","tool_name":"Read","tool_input":{{"file_path":"/tmp/f{i}.ts"}},"transcript_path":"/dev/null"}}"#
+                );
+                hook(&home, 1, &["hook", "claude-code"], &payload)
+            })
+        })
+        .collect();
+    for w in workers {
+        assert_eq!(w.join().unwrap().status.code(), Some(0));
+    }
+    let spool = std::fs::read_to_string(home.join("braid/spool/hooks.jsonl")).unwrap();
+    let ids: std::collections::BTreeSet<String> = spool
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            v["session_id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(ids.len(), 12);
+}

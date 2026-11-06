@@ -4,12 +4,14 @@
 //! provenance work themselves (ADR-012): agent edits go straight into the
 //! ledger and the event is spooled for braidd; commits are sealed here.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
 use braid_agents::Agent;
 use braid_agents::capture::{Resolver, record};
+use braid_agents::session::Terminal;
+use braid_agents::spool::{self, Spooled};
 use braid_git::Repo;
 use braid_prov::Ledger;
 use braid_prov::carry::{self, GitHook};
@@ -66,16 +68,18 @@ pub fn agent(slug: &str) {
     }
 }
 
-/// braidd is down: record the edits ourselves and spool the event.
+/// braidd is down: record the edits ourselves and spool the event, as
+/// counts and paths only (`braid_agents::spool`).
 fn offline(home: &Path, agent: Agent, body: &str, headers: &[(&str, String)]) {
     let Ok(event) = braid_agents::parse(agent, body.as_bytes()) else {
         return;
     };
-    let mut edits_done = false;
     if !event.edits.is_empty()
         && let Ok(ledger) = Ledger::open_in(home)
     {
-        edits_done = record(&ledger, &mut Resolver::default(), &event, None, None).is_ok();
+        // If this fails the lines are lost: keeping their text for later
+        // would store file contents, which Braid never does.
+        let _ = record(&ledger, &mut Resolver::default(), &event, None, None);
     }
     let header = |name: &str| {
         headers
@@ -83,36 +87,14 @@ fn offline(home: &Path, agent: Agent, body: &str, headers: &[(&str, String)]) {
             .find(|(h, _)| *h == name)
             .map(|(_, v)| v.clone())
     };
-    let terminal = serde_json::json!({
-        "bundle_id": header("X-Braid-Bundle-Id"),
-        "term_program": header("X-Braid-Term-Program"),
-        "tmux_socket": header("X-Braid-Tmux").and_then(|t| t.split(',').next().map(str::to_string)),
-        "tmux_pane": header("X-Braid-Tmux-Pane"),
-    });
-    let Ok(payload) = serde_json::from_str::<serde_json::Value>(body) else {
-        return;
+    let terminal = Terminal {
+        bundle_id: header("X-Braid-Bundle-Id"),
+        term_program: header("X-Braid-Term-Program"),
+        tmux_socket: header("X-Braid-Tmux").and_then(|t| t.split(',').next().map(str::to_string)),
+        tmux_pane: header("X-Braid-Tmux-Pane"),
     };
-    let line = serde_json::json!({
-        "agent": agent.slug(),
-        "at": braid_prov::ledger::now_ms(),
-        "payload": payload,
-        "terminal": terminal,
-        "edits_done": edits_done,
-    });
-    let dir = home.join("spool");
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    if let Ok(mut f) = opts.open(dir.join("hooks.jsonl")) {
-        let _ = writeln!(f, "{line}");
-    }
+    let spooled = Spooled::new(&event, braid_prov::ledger::now_ms(), terminal);
+    let _ = spool::append(home, &spooled);
 }
 
 /// `braid git-hook post-commit|post-rewrite|post-merge [args]`.

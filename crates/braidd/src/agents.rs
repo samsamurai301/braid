@@ -6,7 +6,6 @@
 //! session's marker goes, and the authorship overlay for edited files.
 
 use std::collections::{HashMap, HashSet};
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -247,42 +246,23 @@ impl Worker {
         }
     }
 
-    /// Events the shim spooled while braidd wasn't running.
+    /// Events the shim spooled while braidd wasn't running. Their edits
+    /// are in the ledger already; only the sessions need them.
     fn replay_spool(&mut self) {
-        let path = self.app.agents.home.join("spool").join("hooks.jsonl");
-        let taken = path.with_extension("jsonl.replaying");
-        if std::fs::rename(&path, &taken).is_err() {
-            return;
-        }
-        if let Ok(f) = std::fs::File::open(&taken) {
-            for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
-                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-                    continue;
-                };
-                let Some(agent) = v["agent"].as_str().and_then(Agent::from_slug) else {
-                    continue;
-                };
-                let Ok(payload) = serde_json::to_vec(&v["payload"]) else {
-                    continue;
-                };
-                let Ok(event) = braid_agents::parse(agent, &payload) else {
-                    continue;
-                };
-                let terminal: Terminal =
-                    serde_json::from_value(v["terminal"].clone()).unwrap_or_default();
-                let at = v["at"].as_i64().unwrap_or_else(now_ms);
-                if let Some(log) = lock(&self.app.agents.log).as_ref() {
-                    let _ = log.append(&event, at);
-                }
-                self.handle(Job::Hook {
-                    event: Box::new(event),
-                    terminal,
-                    at,
-                    edits_done: v["edits_done"].as_bool().unwrap_or(false),
-                });
+        for spooled in braid_agents::spool::take(&self.app.agents.home) {
+            let Some(event) = spooled.event() else {
+                continue;
+            };
+            if let Some(log) = lock(&self.app.agents.log).as_ref() {
+                let _ = log.append(&event, spooled.at);
             }
+            self.handle(Job::Hook {
+                event: Box::new(event),
+                terminal: spooled.terminal,
+                at: spooled.at,
+                edits_done: true,
+            });
         }
-        let _ = std::fs::remove_file(&taken);
     }
 
     fn handle(&mut self, job: Job) {

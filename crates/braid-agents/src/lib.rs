@@ -12,6 +12,7 @@ pub mod events;
 pub mod patch;
 pub mod redact;
 pub mod session;
+pub mod spool;
 
 use std::path::{Path, PathBuf};
 

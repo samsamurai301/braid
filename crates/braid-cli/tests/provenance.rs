@@ -279,6 +279,7 @@ fn a_claude_code_session_is_captured_sealed_and_carried_with_braidd_down() {
     .unwrap();
     for name in [
         "session-start.json",
+        "user-prompt-submit.json",
         "pre-tool-use-write-create.json",
         "post-tool-use-write-create.json",
         "pre-tool-use-edit.json",
@@ -287,11 +288,22 @@ fn a_claude_code_session_is_captured_sealed_and_carried_with_braidd_down() {
     ] {
         env.hook("claude-code", "claude-code/2.1.267", name);
     }
-    // The events wait in the spool for braidd, edits already recorded.
+    // The events wait in the spool for braidd as kinds, paths and counts:
+    // the prompt and the files' contents are nowhere in it.
     let spool = std::fs::read_to_string(env.braid_home.join("spool/hooks.jsonl")).unwrap();
-    assert_eq!(spool.lines().count(), 6);
-    assert!(spool.contains("\"edits_done\":true"));
-    assert!(!spool.contains("\"prompt\""));
+    assert_eq!(spool.lines().count(), 7);
+    for line in spool.lines() {
+        serde_json::from_str::<serde_json::Value>(line).unwrap();
+    }
+    for secret in [
+        "Do exactly these",
+        "items.reduce",
+        "return 'hi'",
+        "\"prompt\":",
+    ] {
+        assert!(!spool.contains(secret), "the spool keeps {secret:?}");
+    }
+    assert!(spool.contains("\"inserted\":1"), "{spool}");
 
     env.git(&["add", "-A"]);
     env.git(&["commit", "-qm", "agent work"]);

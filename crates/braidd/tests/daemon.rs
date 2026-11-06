@@ -50,6 +50,12 @@ struct Server {
 }
 
 async fn start() -> Server {
+    start_with(|_, _| {}).await
+}
+
+/// Like `start`, with a chance to set up braidd's home (given with the
+/// repo's path) before braidd opens it.
+async fn start_with(prep: impl FnOnce(&Path, &Path)) -> Server {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let root = tmp.path().join("acme");
@@ -60,6 +66,7 @@ async fn start() -> Server {
     git(&web, &["add", "-A"]);
     git(&web, &["commit", "-qm", "first"]);
     braid_ws::init_workspace(&root, 4, &home).unwrap();
+    prep(&home, &web.canonicalize().unwrap());
 
     let token = braidd::token::load_or_create(&home).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -464,6 +471,32 @@ async fn a_session_appears_within_two_seconds_and_its_marker_reaches_the_file_wi
     // workspace → group → repo → src → app.ts
     assert_eq!(list[0].target.len(), 5);
     assert_eq!(list[0].target[2], s.repo);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_spooled_while_braidd_was_down_come_back_as_sessions() {
+    use braid_agents::session::Terminal;
+    use braid_agents::spool::{Spooled, append};
+    let srv = start_with(|home, web| {
+        let body = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../braid-agents/tests/fixtures/claude-code/2.1.267/post-tool-use-edit.json"),
+        )
+        .unwrap()
+        .replace("/home/dev/acme/web", &web.display().to_string());
+        let event = braid_agents::parse(braid_agents::Agent::ClaudeCode, body.as_bytes()).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        append(home, &Spooled::new(&event, now, Terminal::default())).unwrap();
+    })
+    .await;
+    let mut ws = subscribed(&srv).await;
+    let list = sessions_until(&mut ws, Duration::from_secs(2), |l| !l.is_empty()).await;
+    assert_eq!(list[0].state, "working");
+    assert_eq!(list[0].repo.as_deref(), Some(srv.repo.as_str()));
+    assert_eq!((list[0].added, list[0].removed), (1, 1));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
