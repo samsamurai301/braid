@@ -47,14 +47,19 @@
     label: string;
     cls: string;
     mono: string;
-    session: Session | null;
+    /** The session it stands for; the "+n" chip has none. */
+    session: string | null;
     glide: boolean;
   }
   /** Agents on the map, placed each frame from the camera. */
   let markers = $state<Marker[]>([]);
   let markerKey = '';
-  /** Which region each session's marker last sat on, and since when. */
-  const hosts = new Map<string, { host: string; at: number }>();
+  /**
+   * Which region each session's marker last sat on, the file it worked on
+   * then, and when it last moved to another file (zooming changes the
+   * region but isn't a move, so it doesn't glide).
+   */
+  const hosts = new Map<string, { host: string; file: string; at: number }>();
   const MARKER = 28;
   const MARKER_GAP = 4;
   const MARKER_PAD = 6;
@@ -122,8 +127,10 @@
     for (const s of live) {
       const host = markerHost(graph, s, side);
       if (!host) continue;
+      const file = s.target[s.target.length - 1] ?? '';
       const prev = hosts.get(s.id);
-      if (!prev || prev.host !== host) hosts.set(s.id, { host, at: prev ? now : -Infinity });
+      if (!prev) hosts.set(s.id, { host, file, at: -Infinity });
+      else if (prev.host !== host) hosts.set(s.id, { host, file, at: prev.file !== file ? now : prev.at });
       const g = groups.get(host);
       if (g) g.push(s);
       else groups.set(host, [s]);
@@ -142,30 +149,41 @@
       // Corner of the part in view, so a marker stays on screen like a label.
       const right = Math.min(sx + sw, cam.width) - MARKER_PAD;
       const top = Math.max(sy, 0) + MARKER_PAD;
+      // A marker must fit inside the map: one that sticks out past an edge
+      // is invisible when focused, and focusing it would scroll the map.
+      const fits = (x: number) => x >= 0 && top + MARKER <= cam.height;
       list.sort((a, b) => Number(b.inbox) - Number(a.inbox) || a.started - b.started);
       const shown = list.length > 3 ? list.slice(0, 2) : list;
       shown.forEach((s, i) => {
+        const x = right - MARKER - i * (MARKER + MARKER_GAP);
+        if (!fits(x)) return;
         const glide = now - (hosts.get(s.id)?.at ?? -Infinity) < GLIDE_MS + 20;
         gliding ||= glide;
         out.push({
           id: s.id,
-          x: right - MARKER - i * (MARKER + MARKER_GAP),
+          x,
           y: top,
           label: accessibleName(s),
           cls: markerClass(s),
           mono: s.monogram,
-          session: s,
+          session: s.id,
           glide,
         });
       });
-      if (list.length > 3) {
+      const rest = list.slice(shown.length);
+      const x = right - MARKER - 2 * (MARKER + MARKER_GAP);
+      if (rest.length && fits(x)) {
+        // Agents waiting on you keep their warning inside the chip.
+        const waiting = rest.filter((s) => s.inbox).length;
         out.push({
           id: `more:${host}`,
-          x: right - MARKER - 2 * (MARKER + MARKER_GAP),
+          x,
           y: top,
-          label: `${list.length - 2} more agents here`,
-          cls: 'bd-agent bd-agent--done',
-          mono: `+${list.length - 2}`,
+          label: waiting
+            ? `${rest.length} more agents here, ${waiting} ${waiting === 1 ? 'needs' : 'need'} you`
+            : `${rest.length} more agents here`,
+          cls: waiting ? 'bd-agent bd-agent--waiting' : 'bd-agent bd-agent--done',
+          mono: `+${rest.length}`,
           session: null,
           glide: false,
         });
@@ -180,11 +198,13 @@
   }
 
   function pickMarker(m: Marker): void {
-    if (m.session) {
-      app.showSession(m.session);
-      app.openAgents(m.session.inbox ? 'inbox' : 'fleet');
+    // The session as it is now, not as it was when the marker was drawn.
+    const s = m.session ? app.sessions.find((x) => x.id === m.session) : undefined;
+    if (s) {
+      app.showSession(s);
+      app.openAgents(s.inbox ? 'inbox' : 'fleet');
     } else {
-      app.openAgents('fleet');
+      app.openAgents(m.cls.includes('waiting') ? 'inbox' : 'fleet');
     }
   }
 
@@ -583,7 +603,8 @@
   .map {
     position: absolute;
     inset: 0;
-    overflow: hidden;
+    /* clip, not hidden: nothing (focus included) may scroll the map. */
+    overflow: clip;
     background: var(--surface);
     cursor: default;
     touch-action: none;
