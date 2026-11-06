@@ -8,6 +8,7 @@ mod client;
 mod daemon;
 mod hook;
 mod init;
+mod install;
 
 #[derive(Parser)]
 #[command(
@@ -43,6 +44,24 @@ enum Command {
         /// Print JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Add Braid's hooks to Claude Code, Codex and your repos' git hooks
+    Install {
+        /// Only show what would change
+        #[arg(long)]
+        dry_run: bool,
+        /// Don't ask before changing anything
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Undo `braid install`, restoring the original files
+    Uninstall {
+        /// Only show what would change
+        #[arg(long)]
+        dry_run: bool,
+        /// Don't ask before changing anything
+        #[arg(long)]
+        yes: bool,
     },
     /// What an agent's hook runs (payload on stdin); prints nothing
     #[command(hide = true)]
@@ -88,6 +107,8 @@ fn main() -> ExitCode {
         Command::Status => daemon::status(),
         Command::Stop => daemon::stop(),
         Command::Blame { file, rev, json } => blame::run(&file, rev.as_deref(), json),
+        Command::Install { dry_run, yes } => install::install(dry_run, yes),
+        Command::Uninstall { dry_run, yes } => install::uninstall(dry_run, yes),
         // Hooks never fail the agent or git.
         Command::Hook { agent } => {
             hook::agent(&agent);
