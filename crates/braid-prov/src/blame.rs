@@ -3,7 +3,8 @@
 //! yet. Every answer carries an evidence grade, and a line without evidence
 //! is unknown, never human.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use braid_git::{NOT_COMMITTED, Repo};
 use serde::Serialize;
@@ -13,7 +14,7 @@ use crate::gitai::{Author, AuthorshipLog};
 use crate::hash::{line_hash, similar};
 use crate::ledger::{Ledger, Pending};
 use crate::seal::read_notes;
-use crate::{AgentId, Grade, Kind, Result};
+use crate::{AI_REF, AgentId, BRAID_REF, Grade, Kind, Result};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LineAuthor {
@@ -76,6 +77,10 @@ struct Noted {
 impl Noted {
     fn load(repo: &Repo, commit: &str) -> Result<Noted> {
         let (ai, braid) = read_notes(repo, commit)?;
+        Ok(Noted::new(ai, braid))
+    }
+
+    fn new(ai: Option<AuthorshipLog>, braid: Option<BraidNote>) -> Noted {
         let braid = braid.unwrap_or_default();
         let mut index = HashMap::new();
         for (path, line, key) in braid.mixed_lines() {
@@ -91,114 +96,239 @@ impl Noted {
                 index.insert((path.to_string(), line), (key.to_string(), kind));
             }
         }
-        Ok(Noted { ai, braid, index })
+        Noted { ai, braid, index }
     }
 }
 
 /// Blames `path` (repo-relative) at `rev`, or the working-tree file when
-/// `rev` is None.
+/// `rev` is None. Reads only the notes of the commits the file's lines come
+/// from; to blame many files, use a [`Blamer`].
 pub fn blame(
     ledger: Option<&Ledger>,
     repo: &Repo,
     path: &str,
     rev: Option<&str>,
 ) -> Result<Vec<LineAuthor>> {
-    let in_history = match rev {
-        Some(_) => true,
-        None => repo.resolve("HEAD")?.is_some() && repo.show_file("HEAD", path)?.is_some(),
-    };
-    let blamed: Vec<braid_git::BlameLine> = if in_history {
-        repo.blame(rev, path)?
-    } else {
-        // New file: every line is uncommitted.
-        let full = repo.root().join(path);
-        let bytes = std::fs::read(&full).map_err(|source| crate::Error::Io {
-            path: full.clone(),
-            source,
-        })?;
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .enumerate()
-            .map(|(i, l)| braid_git::BlameLine {
-                commit: NOT_COMMITTED.to_string(),
-                orig_path: path.to_string(),
-                orig_line: i as u32 + 1,
-                final_line: i as u32 + 1,
-                text: l.to_string(),
-            })
-            .collect()
-    };
+    Blamer::lazy(repo.clone()).blame_at(ledger, path, rev)
+}
 
-    let pending: Vec<Pending> = match (ledger, rev) {
-        (Some(l), None) => l.pending(repo.root(), Some(path))?,
-        _ => Vec::new(),
-    };
-    let mut used = vec![false; pending.len()];
-    let mut notes: HashMap<String, Noted> = HashMap::new();
-    let mut sessions: HashMap<String, Option<AgentId>> = HashMap::new();
-    let mut out = Vec::with_capacity(blamed.len());
+/// Blames many files of one repo. An eager blamer reads every note and the
+/// HEAD tree once up front, so each file then costs one `git blame`; a lazy
+/// one reads notes per commit as lines need them. Either can be shared
+/// across threads.
+pub struct Blamer {
+    repo: Repo,
+    /// Every path in HEAD, or None to ask git per file. `Some(None)` means
+    /// there is no HEAD yet.
+    head: Option<Option<HashSet<String>>>,
+    /// True when `notes` holds every noted commit, so a miss means none.
+    complete: bool,
+    notes: Mutex<HashMap<String, Arc<Noted>>>,
+}
 
-    for b in blamed {
-        let mut author = LineAuthor {
-            line: b.final_line,
-            text: b.text.clone(),
-            kind: Kind::Unknown,
-            grade: Grade::U,
-            agent: None,
-            person: None,
-            commit: None,
-        };
-        if b.commit == NOT_COMMITTED {
-            let h = line_hash(&b.text);
-            let hit = pending
-                .iter()
-                .enumerate()
-                .find(|(i, p)| !used[*i] && p.hash == h)
-                .map(|(i, p)| (i, p.kind))
-                .or_else(|| {
-                    pending
-                        .iter()
-                        .enumerate()
-                        .find(|(i, p)| {
-                            !used[*i] && p.kind != Kind::Human && similar(&b.text, p.sim, p.tokens)
-                        })
-                        .map(|(i, _)| (i, Kind::Mixed))
-                });
-            if let Some((i, kind)) = hit {
-                used[i] = true;
-                let p = &pending[i];
-                author.kind = kind;
-                author.grade = p.grade;
-                author.agent = sessions
-                    .entry(p.session.clone())
-                    .or_insert_with(|| {
-                        ledger
-                            .and_then(|l| l.session(&p.session).ok().flatten())
-                            .map(|s| s.agent)
-                    })
-                    .clone();
-            }
-            out.push(author);
-            continue;
+impl Blamer {
+    pub fn lazy(repo: Repo) -> Blamer {
+        Blamer {
+            repo,
+            head: None,
+            complete: false,
+            notes: Mutex::new(HashMap::new()),
         }
-        author.commit = Some(b.commit.clone());
-        if !notes.contains_key(&b.commit) {
-            notes.insert(b.commit.clone(), Noted::load(repo, &b.commit)?);
-        }
-        let Some(noted) = notes.get(&b.commit) else {
-            out.push(author);
-            continue;
-        };
-        if let Some((key, kind)) = noted.index.get(&(b.orig_path.clone(), b.orig_line)) {
-            author.kind = *kind;
-            author.grade = noted.braid.grade(key).unwrap_or(Grade::C);
-            match noted.ai.as_ref().and_then(|l| l.author(key)) {
-                Some(Author::Agent(a)) => author.agent = Some(a),
-                Some(Author::Human(p)) => author.person = Some(p),
-                None => author.agent = noted.braid.session(key).map(|s| s.agent.clone()),
-            }
-        }
-        out.push(author);
     }
-    Ok(out)
+
+    /// Reads both notes refs and the HEAD tree now.
+    pub fn eager(repo: Repo) -> Result<Blamer> {
+        let head = repo.tree_paths("HEAD")?;
+        let mut ai: HashMap<String, String> = repo.all_notes(AI_REF)?.into_iter().collect();
+        let braid: HashMap<String, String> = repo.all_notes(BRAID_REF)?.into_iter().collect();
+        let commits: HashSet<String> = ai.keys().chain(braid.keys()).cloned().collect();
+        let mut notes = HashMap::with_capacity(commits.len());
+        for c in commits {
+            let log = ai.remove(&c).and_then(|t| AuthorshipLog::parse(&t).ok());
+            let note = braid.get(&c).and_then(|t| BraidNote::parse(t).ok());
+            notes.insert(c, Arc::new(Noted::new(log, note)));
+        }
+        Ok(Blamer {
+            repo,
+            head: Some(head),
+            complete: true,
+            notes: Mutex::new(notes),
+        })
+    }
+
+    pub fn repo(&self) -> &Repo {
+        &self.repo
+    }
+
+    /// Files named by the notes of commits reachable from HEAD. Only an
+    /// eager blamer knows them all; a lazy one returns none.
+    pub fn noted_paths(&self) -> Result<HashSet<String>> {
+        let mut out = HashSet::new();
+        if !self.complete {
+            return Ok(out);
+        }
+        let notes = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
+        if notes.is_empty() {
+            return Ok(out);
+        }
+        let history: HashSet<String> = self
+            .repo
+            .rev_list(&["HEAD"], &[], 2_000_000)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        for (commit, noted) in notes.iter() {
+            if history.contains(commit) {
+                out.extend(noted.index.keys().map(|(p, _)| p.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The working-tree file at `path`.
+    pub fn blame(&self, ledger: Option<&Ledger>, path: &str) -> Result<Vec<LineAuthor>> {
+        self.blame_at(ledger, path, None)
+    }
+
+    fn noted(&self, commit: &str) -> Result<Option<Arc<Noted>>> {
+        if let Some(n) = self
+            .notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(commit)
+        {
+            return Ok(Some(n.clone()));
+        }
+        if self.complete {
+            return Ok(None);
+        }
+        // Read outside the lock, so other threads keep going.
+        let n = Arc::new(Noted::load(&self.repo, commit)?);
+        self.notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(commit.to_string(), n.clone());
+        Ok(Some(n))
+    }
+
+    fn in_head(&self, path: &str) -> Result<bool> {
+        match &self.head {
+            Some(paths) => Ok(paths.as_ref().is_some_and(|p| p.contains(path))),
+            None => Ok(self.repo.exists_at("HEAD", path)?),
+        }
+    }
+
+    pub fn blame_at(
+        &self,
+        ledger: Option<&Ledger>,
+        path: &str,
+        rev: Option<&str>,
+    ) -> Result<Vec<LineAuthor>> {
+        let repo = &self.repo;
+        let in_history = match rev {
+            Some(_) => true,
+            None => self.in_head(path)?,
+        };
+        let blamed: Vec<braid_git::BlameLine> = if in_history {
+            repo.blame(rev, path)?
+        } else {
+            // New file: every line is uncommitted.
+            let full = repo.root().join(path);
+            let bytes = std::fs::read(&full).map_err(|source| crate::Error::Io {
+                path: full.clone(),
+                source,
+            })?;
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .enumerate()
+                .map(|(i, l)| braid_git::BlameLine {
+                    commit: NOT_COMMITTED.to_string(),
+                    orig_path: path.to_string(),
+                    orig_line: i as u32 + 1,
+                    final_line: i as u32 + 1,
+                    text: l.to_string(),
+                })
+                .collect()
+        };
+
+        let pending: Vec<Pending> = match (ledger, rev) {
+            (Some(l), None) => l.pending(repo.root(), Some(path))?,
+            _ => Vec::new(),
+        };
+        let mut used = vec![false; pending.len()];
+        let mut notes: HashMap<String, Option<Arc<Noted>>> = HashMap::new();
+        let mut sessions: HashMap<String, Option<AgentId>> = HashMap::new();
+        let mut out = Vec::with_capacity(blamed.len());
+
+        for b in blamed {
+            let mut author = LineAuthor {
+                line: b.final_line,
+                text: b.text,
+                kind: Kind::Unknown,
+                grade: Grade::U,
+                agent: None,
+                person: None,
+                commit: None,
+            };
+            if b.commit == NOT_COMMITTED {
+                let h = line_hash(&author.text);
+                let hit = pending
+                    .iter()
+                    .enumerate()
+                    .find(|(i, p)| !used[*i] && p.hash == h)
+                    .map(|(i, p)| (i, p.kind))
+                    .or_else(|| {
+                        pending
+                            .iter()
+                            .enumerate()
+                            .find(|(i, p)| {
+                                !used[*i]
+                                    && p.kind != Kind::Human
+                                    && similar(&author.text, p.sim, p.tokens)
+                            })
+                            .map(|(i, _)| (i, Kind::Mixed))
+                    });
+                if let Some((i, kind)) = hit {
+                    used[i] = true;
+                    let p = &pending[i];
+                    author.kind = kind;
+                    author.grade = p.grade;
+                    author.agent = sessions
+                        .entry(p.session.clone())
+                        .or_insert_with(|| {
+                            ledger
+                                .and_then(|l| l.session(&p.session).ok().flatten())
+                                .map(|s| s.agent)
+                        })
+                        .clone();
+                }
+                out.push(author);
+                continue;
+            }
+            let noted = match notes.get(&b.commit) {
+                Some(n) => n.clone(),
+                None => {
+                    let n = self.noted(&b.commit)?;
+                    notes.insert(b.commit.clone(), n.clone());
+                    n
+                }
+            };
+            author.commit = Some(b.commit);
+            let Some(noted) = noted else {
+                out.push(author);
+                continue;
+            };
+            if let Some((key, kind)) = noted.index.get(&(b.orig_path, b.orig_line)) {
+                author.kind = *kind;
+                author.grade = noted.braid.grade(key).unwrap_or(Grade::C);
+                match noted.ai.as_ref().and_then(|l| l.author(key)) {
+                    Some(Author::Agent(a)) => author.agent = Some(a),
+                    Some(Author::Human(p)) => author.person = Some(p),
+                    None => author.agent = noted.braid.session(key).map(|s| s.agent.clone()),
+                }
+            }
+            out.push(author);
+        }
+        Ok(out)
+    }
 }

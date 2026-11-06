@@ -221,6 +221,22 @@ impl Repo {
         self.run_ok(&["cat-file", "blob", &spec])
     }
 
+    /// Whether `path` exists at `rev`; false when `rev` doesn't resolve.
+    pub fn exists_at(&self, rev: &str, path: &str) -> Result<bool> {
+        let spec = format!("{rev}:{path}");
+        Ok(self.run_ok(&["cat-file", "-e", &spec])?.is_some())
+    }
+
+    /// Every file path in the tree at `rev`, or None when `rev` doesn't
+    /// resolve (a repo with no commits yet).
+    pub fn tree_paths(&self, rev: &str) -> Result<Option<HashSet<String>>> {
+        let Some(out) = self.run_ok(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", rev])?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(split_z(&out).into_iter().collect()))
+    }
+
     /// Which of `paths` git ignores.
     pub fn ignored(&self, paths: &[String]) -> Result<HashSet<String>> {
         if paths.is_empty() {

@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use braid_git::Repo;
 use braid_prov::carry::{self, GitHook};
 use braid_prov::{
-    AI_REF, AgentId, AuthorshipLog, BRAID_REF, BraidNote, Capture, Grade, Kind, Ledger,
+    AI_REF, AgentId, AuthorshipLog, BRAID_REF, Blamer, BraidNote, Capture, Grade, Kind, Ledger,
     SessionInfo, blame, counts, inserted_lines, session_key,
 };
 
@@ -188,6 +188,13 @@ impl Lab {
     fn kinds(&self, path: &str) -> String {
         self.no_hook_errors();
         let lines = blame(Some(&self.ledger), &self.repo, path, None).unwrap();
+        // The overlay's blamer reads all notes at once; it must agree.
+        let eager = Blamer::eager(self.repo.clone()).unwrap();
+        assert_eq!(
+            eager.blame(Some(&self.ledger), path).unwrap(),
+            lines,
+            "{path}"
+        );
         for l in &lines {
             match l.kind {
                 Kind::Ai | Kind::Mixed => {

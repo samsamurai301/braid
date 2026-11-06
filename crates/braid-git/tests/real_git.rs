@@ -312,3 +312,21 @@ fn commit_meta_reflog_ancestry_and_dirs() {
     assert!(repo.is_tracked("a.ts").unwrap());
     assert!(!repo.is_tracked("b.ts").unwrap());
 }
+
+#[test]
+fn tree_paths_and_exists_at_see_only_committed_files() {
+    let (tmp, repo) = new_repo();
+    assert_eq!(repo.tree_paths("HEAD").unwrap(), None);
+    assert!(!repo.exists_at("HEAD", "a.ts").unwrap());
+    write(tmp.path(), "src/a b.ts", "one\n");
+    write(tmp.path(), "café.md", "two\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "first"]);
+    write(tmp.path(), "new.ts", "three\n");
+    let paths = repo.tree_paths("HEAD").unwrap().unwrap();
+    let mut sorted: Vec<&str> = paths.iter().map(String::as_str).collect();
+    sorted.sort();
+    assert_eq!(sorted, ["café.md", "src/a b.ts"]);
+    assert!(repo.exists_at("HEAD", "src/a b.ts").unwrap());
+    assert!(!repo.exists_at("HEAD", "new.ts").unwrap());
+}

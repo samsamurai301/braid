@@ -7,15 +7,16 @@
 //! when a workspace opens, then again whenever an agent edits one, a commit
 //! is sealed, or the watcher sees one change.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use braid_git::Repo;
 use braid_graph::NodeId;
-use braid_prov::{AI_REF, AuthorshipLog, BRAID_REF, BraidNote, Ledger, blame, counts};
+use braid_prov::{Blamer, Counts, Ledger, counts};
 
 use crate::state::{AppState, WsHandle, lock};
 
@@ -99,7 +100,7 @@ fn worker(app: Arc<AppState>, rx: Receiver<AuthJob>) {
         }
     };
     // Per repo root: the paths any reachable note names.
-    let mut noted: HashMap<PathBuf, BTreeSet<String>> = HashMap::new();
+    let mut noted: HashMap<PathBuf, HashSet<String>> = HashMap::new();
     while let Ok(first) = rx.recv() {
         // Gather a burst, so one save or one rebase is one pass.
         let mut jobs: BTreeSet<AuthJob> = BTreeSet::new();
@@ -110,8 +111,10 @@ fn worker(app: Arc<AppState>, rx: Receiver<AuthJob>) {
                 break;
             }
         }
-        let mut files: BTreeSet<(String, NodeId, PathBuf, String)> = BTreeSet::new();
-        let mut scanned: HashSet<(String, NodeId)> = HashSet::new();
+        let started = Instant::now();
+        // Per (workspace, repo): whether to rescan it, and the files asked for.
+        let mut repos: BTreeMap<(String, NodeId, PathBuf), (bool, BTreeSet<String>)> =
+            BTreeMap::new();
         for job in jobs {
             match job {
                 AuthJob::File {
@@ -120,55 +123,79 @@ fn worker(app: Arc<AppState>, rx: Receiver<AuthJob>) {
                     root,
                     path,
                 } => {
-                    files.insert((ws, repo, root, path));
+                    repos.entry((ws, repo, root)).or_default().1.insert(path);
                 }
                 AuthJob::Repo { ws, repo, root } => {
-                    if !scanned.insert((ws.clone(), repo)) {
-                        continue;
-                    }
-                    let named = noted_paths(&root);
-                    let mut all = named.clone();
-                    if let Some(l) = &ledger
-                        && let Ok(p) = l.pending_files(&root)
-                    {
-                        all.extend(p);
-                    }
-                    noted.insert(root.clone(), named);
-                    for path in all {
-                        files.insert((ws.clone(), repo, root.clone(), path));
-                    }
+                    repos.entry((ws, repo, root)).or_default().0 = true;
                 }
             }
         }
-        let mut by_ws: HashMap<String, Vec<(NodeId, Option<braid_prov::Counts>)>> = HashMap::new();
         let handles = app.workspaces.blocking_read().clone();
-        for (ws, repo, root, path) in files {
+        let mut by_ws: HashMap<String, Vec<(NodeId, Option<Counts>)>> = HashMap::new();
+        let mut scanned = 0usize;
+        for ((ws, repo, root), (scan, mut paths)) in repos {
             let Some(h) = handles.iter().find(|h| h.id == ws) else {
                 continue;
             };
-            let (node, known) = {
-                let inner = h.lock();
-                let node = inner.file_at(repo, &path);
-                let known = node.is_some_and(|n| inner.auth_files().any(|f| *f == n));
-                (node, known)
+            let Ok(git) = Repo::open(&root) else { continue };
+            // A scan, a first look at this repo or a big burst reads every
+            // note once; a save or two reads only the notes it needs.
+            let eager = scan || !noted.contains_key(&root) || paths.len() > 8;
+            let blamer = if eager {
+                match Blamer::eager(git) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        tracing::warn!("can't read the notes of {}: {e}", root.display());
+                        continue;
+                    }
+                }
+            } else {
+                Blamer::lazy(git)
             };
-            let Some(node) = node else { continue };
-            let pending = ledger
-                .as_ref()
-                .and_then(|l| l.pending(&root, Some(&path)).ok())
-                .is_some_and(|p| !p.is_empty());
-            let named = noted
-                .entry(root.clone())
-                .or_insert_with(|| noted_paths(&root))
-                .contains(&path);
-            if !(known || pending || named) {
-                continue;
+            if eager {
+                noted.insert(root.clone(), blamer.noted_paths().unwrap_or_default());
             }
-            let c = Repo::open(&root)
-                .ok()
-                .and_then(|r| blame(ledger.as_ref(), &r, &path, None).ok())
-                .map(|lines| counts(&lines));
-            by_ws.entry(ws).or_default().push((node, c));
+            if scan {
+                scanned += 1;
+                paths.extend(noted.get(&root).into_iter().flatten().cloned());
+                if let Some(l) = &ledger
+                    && let Ok(p) = l.pending_files(&root)
+                {
+                    paths.extend(p);
+                }
+            }
+            let named = noted.get(&root);
+            let mut todo: Vec<(NodeId, String)> = Vec::new();
+            {
+                let inner = h.lock();
+                let known: HashSet<NodeId> = inner.auth_files().copied().collect();
+                for path in paths {
+                    let Some(node) = inner.file_at(repo, &path) else {
+                        continue;
+                    };
+                    let pending = || {
+                        ledger
+                            .as_ref()
+                            .and_then(|l| l.pending(&root, Some(&path)).ok())
+                            .is_some_and(|p| !p.is_empty())
+                    };
+                    if known.contains(&node)
+                        || named.is_some_and(|n| n.contains(&path))
+                        || pending()
+                    {
+                        todo.push((node, path));
+                    }
+                }
+            }
+            let counted = blame_all(&app.home, &blamer, todo);
+            by_ws.entry(ws).or_default().extend(counted);
+        }
+        let blamed: usize = by_ws.values().map(Vec::len).sum();
+        let ms = started.elapsed().as_millis() as u64;
+        if scanned == 0 {
+            tracing::debug!(files = blamed, ms, "authorship");
+        } else {
+            tracing::info!(repos = scanned, files = blamed, ms, "authorship");
         }
         for (ws, updates) in by_ws {
             if let Some(h) = handles.iter().find(|h| h.id == ws) {
@@ -178,34 +205,54 @@ fn worker(app: Arc<AppState>, rx: Receiver<AuthJob>) {
     }
 }
 
-/// Files named by notes on commits reachable from HEAD.
-fn noted_paths(root: &Path) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let Ok(repo) = Repo::open(root) else {
-        return out;
-    };
-    let mut notes = repo.all_notes(AI_REF).unwrap_or_default();
-    let braid = repo.all_notes(BRAID_REF).unwrap_or_default();
-    if notes.is_empty() && braid.is_empty() {
-        return out;
+/// Blames `files` on a few threads (each `git blame` is its own process),
+/// each with its own ledger connection.
+fn blame_all(
+    home: &Path,
+    blamer: &Blamer,
+    files: Vec<(NodeId, String)>,
+) -> Vec<(NodeId, Option<Counts>)> {
+    if files.is_empty() {
+        return Vec::new();
     }
-    let history: HashSet<String> = repo
-        .rev_list(&["HEAD"], &[], 2_000_000)
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    notes.retain(|(c, _)| history.contains(c));
-    for (_, text) in notes {
-        if let Ok(log) = AuthorshipLog::parse(&text) {
-            out.extend(log.files.into_iter().map(|(p, _)| p));
-        }
+    let threads = std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .clamp(1, 4)
+        .min(files.len());
+    if threads <= 1 {
+        let ledger = Ledger::open_in(home).ok();
+        return files
+            .into_iter()
+            .map(|(node, path)| (node, count(blamer, ledger.as_ref(), &path)))
+            .collect();
     }
-    for (c, text) in braid {
-        if history.contains(&c)
-            && let Ok(note) = BraidNote::parse(&text)
-        {
-            out.extend(note.mixed.into_keys());
-        }
-    }
-    out
+    let next = AtomicUsize::new(0);
+    let files = &files;
+    let next = &next;
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(move || {
+                    let ledger = Ledger::open_in(home).ok();
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((node, path)) = files.get(i) else {
+                            break;
+                        };
+                        out.push((*node, count(blamer, ledger.as_ref(), path)));
+                    }
+                    out
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_default())
+            .collect()
+    })
+}
+
+fn count(blamer: &Blamer, ledger: Option<&Ledger>, path: &str) -> Option<Counts> {
+    blamer.blame(ledger, path).ok().map(|lines| counts(&lines))
 }
