@@ -1,6 +1,7 @@
 //! `braid blame <file>`: who or what wrote each line, with the evidence
 //! grade. Works without braidd.
 
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::Context;
@@ -34,16 +35,35 @@ pub fn run(file: &Path, rev: Option<&str>, json: bool) -> anyhow::Result<()> {
     let home = braid_ws::braid_home()?;
     let ledger = Ledger::open_in(&home).ok();
     let lines = blame(ledger.as_ref(), &repo, &rel, rev)?;
-    let c = counts(&lines);
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    match print(&mut out, &rel, &lines, json).and_then(|()| Ok(out.flush()?)) {
+        // `braid blame f | head`: the reader stopped; that's fine.
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) =>
+        {
+            Ok(())
+        }
+        r => r,
+    }
+}
 
+fn print(
+    out: &mut impl Write,
+    rel: &str,
+    lines: &[braid_prov::LineAuthor],
+    json: bool,
+) -> anyhow::Result<()> {
+    let c = counts(lines);
     if json {
-        let out = serde_json::json!({ "path": rel, "counts": c, "lines": lines });
-        println!("{}", serde_json::to_string_pretty(&out)?);
+        let doc = serde_json::json!({ "path": rel, "counts": c, "lines": lines });
+        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
         return Ok(());
     }
     let total = c.total().max(1);
     let pct = |n: u64| (n * 100 + total / 2) / total;
-    println!(
+    writeln!(
+        out,
         "{rel}: {} of {} lines by agents ({}%), {} by agents then changed by a person, {} by people, {} unknown.",
         c.ai,
         c.total(),
@@ -51,12 +71,13 @@ pub fn run(file: &Path, rev: Option<&str>, json: bool) -> anyhow::Result<()> {
         c.mixed,
         c.human,
         c.unknown
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "Grades: A captured from the agent's hook, C imported from another tool, U unknown (never counted as human)."
-    );
+    )?;
     let width = lines.len().to_string().len();
-    for l in &lines {
+    for l in lines {
         let kind = match l.kind {
             Kind::Ai => "agent",
             Kind::Mixed => "mixed",
@@ -70,12 +91,13 @@ pub fn run(file: &Path, rev: Option<&str>, json: bool) -> anyhow::Result<()> {
             _ => String::new(),
         };
         let who: String = who.chars().take(32).collect();
-        println!(
+        writeln!(
+            out,
             "{:>width$}  {kind:<7} {}  {who:<32}  {}",
             l.line,
             l.grade.letter(),
             l.text
-        );
+        )?;
     }
     Ok(())
 }
