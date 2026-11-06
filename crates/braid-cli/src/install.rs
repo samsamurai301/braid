@@ -443,14 +443,54 @@ fn load_state(dir: &Path) -> anyhow::Result<InstallState> {
 }
 
 fn save_state(dir: &Path, state: &InstallState) -> anyhow::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    replace_atomically(&dir.join(STATE_FILE), &serde_json::to_vec_pretty(state)?)
+    private_dir(dir)?;
+    write_private(&dir.join(STATE_FILE), &serde_json::to_vec_pretty(state)?)
+}
+
+/// `~/.braid/install` holds copies of settings files, which can carry
+/// secrets (Claude Code's `env`, for one): only the owner may look inside.
+fn private_dir(dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("can't make {} private", dir.display()))?;
+    }
+    Ok(())
+}
+
+/// Opens a new file only its owner can read, whatever the umask.
+fn create_private(path: &Path, open: &mut std::fs::OpenOptions) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    open.write(true).open(path)
+}
+
+/// Writes one of Braid's own files in the install folder.
+fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    let perms = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(std::fs::Permissions::from_mode(0o600))
+    };
+    #[cfg(not(unix))]
+    let perms = None;
+    replace_atomically(path, bytes, perms)
 }
 
 /// Replaces `path` with `bytes` in one step: they go to a temporary file
 /// next to it, reach the disk, and the temporary file is renamed over
 /// `path`. A crash leaves the old file or the new one, never half of one.
-fn replace_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+/// The new file gets `perms`, or the usual default for a new file.
+fn replace_atomically(
+    path: &Path,
+    bytes: &[u8],
+    perms: Option<std::fs::Permissions>,
+) -> anyhow::Result<()> {
     let name = path
         .file_name()
         .with_context(|| format!("{} has no file name", path.display()))?;
@@ -460,8 +500,18 @@ fn replace_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         std::process::id()
     ));
     let written = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
+        // Private while being written; its own permissions come after.
+        let mut f = match &perms {
+            Some(_) => create_private(
+                &tmp,
+                std::fs::OpenOptions::new().create(true).truncate(true),
+            )?,
+            None => std::fs::File::create(&tmp)?,
+        };
         f.write_all(bytes)?;
+        if let Some(p) = perms {
+            f.set_permissions(p)?;
+        }
         f.sync_all()?;
         std::fs::rename(&tmp, path)
     })();
@@ -469,6 +519,29 @@ fn replace_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     written.with_context(|| format!("can't write {}", path.display()))
+}
+
+/// Where writing to `path` really lands: symlinks followed to the end, also
+/// when the last one points at a file that isn't there yet.
+fn resolve_links(path: &Path) -> anyhow::Result<PathBuf> {
+    let mut p = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let to = std::fs::read_link(&p)
+                    .with_context(|| format!("can't follow the link {}", p.display()))?;
+                // A relative link is relative to its own folder.
+                p = match p.parent() {
+                    Some(dir) => dir.join(to),
+                    None => to,
+                };
+            }
+            Ok(_) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(p),
+            Err(e) => return Err(e).with_context(|| format!("can't look at {}", p.display())),
+        }
+    }
+    bail!("{}: too many levels of symlinks", path.display())
 }
 
 /// A backup that is there although the state has no record of the file:
@@ -488,11 +561,7 @@ fn orphan_backup(backup: &Path, of: &Path) -> anyhow::Error {
 
 /// Keeps a file's original bytes; never over an existing backup.
 fn write_backup(path: &Path, bytes: &[u8], of: &Path) -> anyhow::Result<()> {
-    let mut f = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
+    let mut f = match create_private(path, std::fs::OpenOptions::new().create_new(true)) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(orphan_backup(path, of));
@@ -515,21 +584,38 @@ fn file_id(path: &Path) -> String {
     format!("{h:016x}")
 }
 
+/// Writes one of the user's files. A symlink stays a symlink: the file it
+/// points to is what changes. The file keeps its permissions; a new one is
+/// made executable when `executable` (a git hook) and gets the usual default
+/// otherwise.
 fn write_file(path: &Path, bytes: &[u8], executable: bool) -> anyhow::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    let target = resolve_links(path)?;
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
     }
-    let tmp = path.with_extension("braid-tmp");
-    std::fs::write(&tmp, bytes)?;
+    let perms = match std::fs::metadata(&target) {
+        Ok(m) => Some(m.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => new_file_perms(executable),
+        Err(e) => return Err(e).with_context(|| format!("can't look at {}", target.display())),
+    };
+    replace_atomically(&target, bytes, perms)
+}
+
+fn new_file_perms(executable: bool) -> Option<std::fs::Permissions> {
     #[cfg(unix)]
     if executable {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        return Some(std::fs::Permissions::from_mode(0o755));
     }
     #[cfg(not(unix))]
     let _ = executable;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    None
+}
+
+/// Deletes a file Braid made, through a symlink that was there before it.
+fn delete_file(path: &Path) -> anyhow::Result<()> {
+    let target = resolve_links(path)?;
+    std::fs::remove_file(&target).with_context(|| format!("can't delete {}", target.display()))
 }
 
 fn confirm(question: &str, yes: bool) -> anyhow::Result<bool> {
@@ -600,7 +686,7 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
         println!("Nothing changed.");
         return Ok(());
     }
-    std::fs::create_dir_all(&dir)?;
+    private_dir(&dir)?;
     for c in &plan.changes {
         let id = file_id(&c.path);
         let original = format!("{id}.orig");
@@ -624,7 +710,7 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
             save_state(&dir, &state)?;
         }
         write_file(&c.path, &c.after, c.kind == Kind::GitHook)?;
-        replace_atomically(&dir.join(&written), &c.after)?;
+        write_private(&dir.join(&written), &c.after)?;
     }
     println!("Done. {} files changed.", plan.changes.len());
     finish()
@@ -716,7 +802,7 @@ fn undo(dir: &Path, path: &Path, rec: &Record, step: &Step) -> anyhow::Result<()
                 .with_context(|| format!("the original of {} is missing", path.display()))?;
             write_file(path, &orig, rec.kind == Kind::GitHook)?;
         }
-        Step::Delete => std::fs::remove_file(path)?,
+        Step::Delete => delete_file(path)?,
         Step::Strip => {
             let bytes = std::fs::read(path)?;
             let mut doc = serde_json::from_slice::<Value>(&bytes)

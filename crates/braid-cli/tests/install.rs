@@ -270,3 +270,71 @@ fn a_backup_without_a_record_is_never_overwritten() {
     assert!(text.contains("backup"), "{text}");
     assert_eq!(backups(&env), kept);
 }
+
+#[cfg(unix)]
+fn is_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .file_type()
+        .is_symlink()
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_keep_their_links_and_modes_and_backups_are_private() {
+    let env = Env::new();
+    // Claude Code's settings live in a dotfiles folder, linked in.
+    let dotfiles = env.base.join("dotfiles");
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    let target = dotfiles.join("claude-settings.json");
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    std::fs::write(&target, original).unwrap();
+    set_mode(&target, 0o640);
+    std::fs::create_dir_all(env.settings().parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, env.settings()).unwrap();
+    // Codex's hooks are a plain file only its owner may read.
+    let codex_original = "{}\n";
+    std::fs::create_dir_all(env.codex().parent().unwrap()).unwrap();
+    std::fs::write(env.codex(), codex_original).unwrap();
+    set_mode(&env.codex(), 0o600);
+
+    ok(&env.braid(&["install", "--yes"]));
+    assert!(is_link(&env.settings()));
+    assert!(read(&target).contains(" hook claude-code"));
+    assert_eq!(mode(&target), 0o640);
+    assert!(read(&env.codex()).contains(" hook codex"));
+    assert_eq!(mode(&env.codex()), 0o600);
+    assert_eq!(mode(&env.git_hook("post-commit")) & 0o111, 0o111);
+    // Backups can hold secrets (settings carry env vars): owner only.
+    assert_eq!(mode(&env.install_dir()), 0o700);
+    for entry in std::fs::read_dir(env.install_dir()).unwrap() {
+        let p = entry.unwrap().path();
+        assert_eq!(mode(&p), 0o600, "{}", p.display());
+    }
+
+    ok(&env.braid(&["uninstall", "--yes"]));
+    assert!(is_link(&env.settings()));
+    assert_eq!(read(&target), original);
+    assert_eq!(mode(&target), 0o640);
+    assert_eq!(read(&env.codex()), codex_original);
+    assert_eq!(mode(&env.codex()), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_not_there_yet_is_written_through_and_left_as_it_was() {
+    let env = Env::new();
+    let dotfiles = env.base.join("dotfiles");
+    std::fs::create_dir_all(&dotfiles).unwrap();
+    std::fs::create_dir_all(env.settings().parent().unwrap()).unwrap();
+    // Relative, as dotfile managers often make them.
+    std::os::unix::fs::symlink("../../dotfiles/claude.json", env.settings()).unwrap();
+
+    ok(&env.braid(&["install", "--yes"]));
+    assert!(is_link(&env.settings()));
+    assert!(read(&dotfiles.join("claude.json")).contains(" hook claude-code"));
+
+    ok(&env.braid(&["uninstall", "--yes"]));
+    assert!(is_link(&env.settings()));
+    assert!(!dotfiles.join("claude.json").exists());
+}
