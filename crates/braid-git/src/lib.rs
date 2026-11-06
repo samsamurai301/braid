@@ -4,6 +4,7 @@
 //! parse correctly, and `GIT_OPTIONAL_LOCKS=0`, so the daemon never takes
 //! the index lock from under a person or an agent.
 
+mod history;
 mod parse;
 
 use std::collections::{HashMap, HashSet};
@@ -11,6 +12,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub use history::{
+    AddedLines, BlameLine, CommitMeta, EMPTY_TREE, NOT_COMMITTED, parse_added, parse_blame,
+    unquote_c,
+};
 pub use parse::{NumstatEntry, parse_numstat};
 
 #[derive(Debug, thiserror::Error)]

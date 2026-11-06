@@ -197,3 +197,118 @@ fn opening_a_plain_folder_says_it_is_not_a_repo() {
     let err = Repo::open(tmp.path()).unwrap_err();
     assert!(err.to_string().ends_with("is not a git repo"));
 }
+
+#[test]
+fn added_lines_cover_root_commits_edits_and_renames() {
+    let (tmp, repo) = new_repo();
+    write(tmp.path(), "src/a b.ts", "one\ntwo\nthree\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "first"]);
+    let root = repo.resolve("HEAD").unwrap().unwrap();
+    let added = repo.added_lines(None, &root).unwrap();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].path, "src/a b.ts");
+    assert_eq!(added[0].lines.len(), 3);
+
+    git(tmp.path(), &["mv", "src/a b.ts", "src/moved.ts"]);
+    write(tmp.path(), "src/moved.ts", "one\nTWO\nthree\nfour\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "second"]);
+    let added = repo.added_lines(Some(&root), "HEAD").unwrap();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].path, "src/moved.ts");
+    assert_eq!(added[0].old_path.as_deref(), Some("src/a b.ts"));
+    assert_eq!(
+        added[0].lines,
+        vec![(2, "TWO".to_string()), (4, "four".to_string())]
+    );
+}
+
+#[test]
+fn notes_round_trip_and_list() {
+    let (tmp, repo) = new_repo();
+    write(tmp.path(), "a.ts", "x\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "first"]);
+    let head = repo.resolve("HEAD").unwrap().unwrap();
+    assert_eq!(repo.note("refs/notes/ai", &head).unwrap(), None);
+    // No identity configured at all: Braid signs the notes commit itself.
+    repo.set_note("refs/notes/ai", &head, "a.ts\n  s_1::t_2 1\n---\n{}\n")
+        .unwrap();
+    assert_eq!(
+        repo.note("refs/notes/ai", &head).unwrap().as_deref(),
+        Some("a.ts\n  s_1::t_2 1\n---\n{}\n")
+    );
+    repo.set_note("refs/notes/ai", &head, "replaced\n").unwrap();
+    assert_eq!(
+        repo.note("refs/notes/ai", &head).unwrap().as_deref(),
+        Some("replaced\n")
+    );
+    assert_eq!(
+        repo.noted_commits("refs/notes/ai").unwrap(),
+        vec![head.clone()]
+    );
+    assert!(repo.noted_commits("refs/notes/braid").unwrap().is_empty());
+    repo.remove_note("refs/notes/ai", &head).unwrap();
+    repo.remove_note("refs/notes/ai", &head).unwrap();
+    assert_eq!(repo.note("refs/notes/ai", &head).unwrap(), None);
+}
+
+#[test]
+fn blame_sees_committed_and_working_tree_lines() {
+    let (tmp, repo) = new_repo();
+    write(tmp.path(), "a.ts", "one\ntwo\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "first"]);
+    let first = repo.resolve("HEAD").unwrap().unwrap();
+    // A whitespace-only change doesn't take the line from its author.
+    write(tmp.path(), "a.ts", "  one\ntwo\nthree\n");
+    git(tmp.path(), &["commit", "-qam", "second"]);
+    write(tmp.path(), "a.ts", "  one\nnew\ntwo\nthree\n");
+    let lines = repo.blame(None, "a.ts").unwrap();
+    let commits: Vec<&str> = lines.iter().map(|l| l.commit.as_str()).collect();
+    assert_eq!(commits[0], first);
+    assert_eq!(commits[1], braid_git::NOT_COMMITTED);
+    assert_eq!(commits[2], first);
+    assert_eq!(lines[1].text, "new");
+    assert_eq!(lines[3].orig_line, 3);
+    let at_head = repo.blame(Some("HEAD"), "a.ts").unwrap();
+    assert_eq!(at_head.len(), 3);
+}
+
+#[test]
+fn commit_meta_reflog_ancestry_and_dirs() {
+    let (tmp, repo) = new_repo();
+    write(tmp.path(), "a.ts", "x\n");
+    git(tmp.path(), &["add", "-A"]);
+    git_at(
+        tmp.path(),
+        &["commit", "-qm", "first\n\nbody"],
+        Some("2026-11-01T10:00:00Z"),
+    );
+    write(tmp.path(), "a.ts", "y\n");
+    git(tmp.path(), &["commit", "-qam", "second"]);
+    let meta = repo.commit_meta("HEAD~1").unwrap();
+    assert_eq!(meta.author, "Test <test@example.com>");
+    assert_eq!(meta.author_time, 1_793_527_200);
+    assert_eq!(meta.message, "first\n\nbody");
+    assert!(meta.parents.is_empty());
+    let head = repo.commit_meta("HEAD").unwrap();
+    assert_eq!(head.parents, vec![meta.sha.clone()]);
+    assert!(repo.is_ancestor(&meta.sha, &head.sha).unwrap());
+    assert!(!repo.is_ancestor(&head.sha, &meta.sha).unwrap());
+    assert_eq!(
+        repo.rev_list(&["HEAD"], &[&meta.sha], 10).unwrap(),
+        vec![head.sha.clone()]
+    );
+    let reflog = repo.reflog(2).unwrap();
+    assert_eq!(reflog[0], (head.sha.clone(), "commit: second".to_string()));
+    assert_eq!(reflog[1].1, "commit (initial): first");
+    let git_dir = repo.git_dir().unwrap();
+    assert!(git_dir.ends_with(".git"));
+    assert_eq!(repo.common_dir().unwrap(), git_dir.canonicalize().unwrap());
+    assert!(repo.hooks_dir().unwrap().ends_with(".git/hooks"));
+    assert_eq!(repo.resolve("nope").unwrap(), None);
+    assert!(repo.is_tracked("a.ts").unwrap());
+    assert!(!repo.is_tracked("b.ts").unwrap());
+}
