@@ -5,7 +5,8 @@
 //! - `waiting`: it asked the person for permission or for input;
 //! - `ready`: it finished its turn;
 //! - `ended`: it closed, or went silent for 30 minutes (a guess, and
-//!   marked as one).
+//!   marked as one). A waiting session is silent because it waits for the
+//!   person, so silence never ends it.
 //!
 //! The inbox is the sessions that are waiting, plus finished turns the
 //! person hasn't seen. Any later prompt or tool call means the person
@@ -236,8 +237,13 @@ impl Session {
     }
 
     /// Ends a session that has been silent too long. Returns whether it changed.
+    ///
+    /// A waiting session is never ended this way: it is silent because it is
+    /// blocked on the person, and its request stays in the inbox until they
+    /// answer it or the agent says otherwise.
     pub fn tick(&mut self, now: i64) -> bool {
-        if self.state != State::Ended && now - self.last_event > SILENT_MS {
+        let silent = now - self.last_event > SILENT_MS;
+        if silent && !matches!(self.state, State::Ended | State::Waiting) {
             self.state = State::Ended;
             self.state_since = now;
             self.waiting = None;
@@ -332,6 +338,34 @@ mod tests {
         assert_eq!(s.state, State::Ended);
         assert!(s.guessed);
         assert!(!s.tick(SILENT_MS * 3));
+    }
+
+    #[test]
+    fn a_waiting_session_is_never_ended_by_silence() {
+        let start = ev(EventKind::SessionStart);
+        let mut s = Session::new(&start, 0);
+        s.apply(&ev(EventKind::Prompt), 0);
+        let mut ask = ev(EventKind::PermissionRequest);
+        ask.tool = Some("Bash".into());
+        ask.summary = Some("Wants to run npm test".into());
+        s.apply(&ask, 10);
+        // The person went to lunch: the request waits for them.
+        assert!(!s.tick(SILENT_MS * 20));
+        assert_eq!(s.state, State::Waiting);
+        assert!(!s.guessed);
+        assert_eq!(s.waiting.as_ref().unwrap().summary, "Wants to run npm test");
+        assert!(s.needs_person());
+
+        let mut input = Session::new(&start, 0);
+        input.apply(&ev(EventKind::NeedsInput), 0);
+        assert!(!input.tick(SILENT_MS * 20));
+        assert_eq!(input.state, State::Waiting);
+
+        // Once answered, silence ends it as before.
+        s.apply(&ev(EventKind::TurnEnd), SILENT_MS * 20);
+        assert!(s.tick(SILENT_MS * 41));
+        assert_eq!(s.state, State::Ended);
+        assert!(s.guessed);
     }
 
     #[test]
