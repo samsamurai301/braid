@@ -205,3 +205,68 @@ fn uninstall_keeps_the_backup_of_a_file_it_cant_read() {
     ok(&env.braid(&["uninstall", "--yes"]));
     assert_eq!(read(&env.settings()), original);
 }
+
+/// The backups `braid install` keeps, by file name.
+fn backups(env: &Env) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = std::fs::read_dir(env.install_dir())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "orig"))
+        .map(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read(&p).unwrap())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Takes Braid's Claude Code hooks out by hand, so install has work again.
+fn drop_braid_hooks(env: &Env) {
+    let mut doc: serde_json::Value = serde_json::from_str(&read(&env.settings())).unwrap();
+    doc.as_object_mut().unwrap().remove("hooks");
+    std::fs::write(env.settings(), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+}
+
+#[test]
+fn a_damaged_state_file_stops_install_and_uninstall_and_keeps_the_backups() {
+    let env = Env::new();
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    env.write_settings(original);
+    ok(&env.braid(&["install", "--yes"]));
+    let kept = backups(&env);
+    assert!(kept.iter().any(|(_, b)| b == original.as_bytes()));
+    let state = env.install_dir().join("state.json");
+    // Cut short, as a crash in the middle of writing it would leave it.
+    let bytes = std::fs::read(&state).unwrap();
+    std::fs::write(&state, &bytes[..bytes.len() / 2]).unwrap();
+    drop_braid_hooks(&env);
+
+    for args in [["install", "--yes"], ["uninstall", "--yes"]] {
+        let out = env.braid(&args);
+        let text = all_output(&out);
+        assert!(!out.status.success(), "{args:?}: {text}");
+        assert!(text.contains(&state.display().to_string()), "{text}");
+        assert_eq!(backups(&env), kept, "{args:?}");
+    }
+    // Neither got as far as the settings.
+    assert!(!read(&env.settings()).contains("braid"));
+}
+
+#[test]
+fn a_backup_without_a_record_is_never_overwritten() {
+    let env = Env::new();
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    env.write_settings(original);
+    ok(&env.braid(&["install", "--yes"]));
+    let kept = backups(&env);
+    // The record is lost but the backups are still there.
+    std::fs::remove_file(env.install_dir().join("state.json")).unwrap();
+    drop_braid_hooks(&env);
+
+    let out = env.braid(&["install", "--yes"]);
+    let text = all_output(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("backup"), "{text}");
+    assert_eq!(backups(&env), kept);
+}

@@ -420,16 +420,89 @@ fn install_dir() -> anyhow::Result<PathBuf> {
     Ok(braid_ws::braid_home()?.join("install"))
 }
 
-fn load_state(dir: &Path) -> InstallState {
-    std::fs::read(dir.join("state.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+const STATE_FILE: &str = "state.json";
+
+/// What earlier installs changed. No file means nothing; a file Braid can't
+/// read or parse stops everything, because without it Braid can't tell its
+/// backups from nothing and would overwrite them.
+fn load_state(dir: &Path) -> anyhow::Result<InstallState> {
+    let path = dir.join(STATE_FILE);
+    let damaged = |why: String| {
+        anyhow::anyhow!(
+            "{} {why}. It records which files braid install changed and where their \
+             originals are kept ({}), so nothing was changed. Fix or restore it and try again.",
+            path.display(),
+            dir.display()
+        )
+    };
+    match read_existing(&path) {
+        Ok(None) => Ok(InstallState::default()),
+        Ok(Some(b)) => serde_json::from_slice(&b).map_err(|e| damaged(format!("is damaged ({e})"))),
+        Err(e) => Err(damaged(format!("can't be read ({e})"))),
+    }
 }
 
 fn save_state(dir: &Path, state: &InstallState) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("state.json"), serde_json::to_vec_pretty(state)?)?;
+    replace_atomically(&dir.join(STATE_FILE), &serde_json::to_vec_pretty(state)?)
+}
+
+/// Replaces `path` with `bytes` in one step: they go to a temporary file
+/// next to it, reach the disk, and the temporary file is renamed over
+/// `path`. A crash leaves the old file or the new one, never half of one.
+fn replace_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let name = path
+        .file_name()
+        .with_context(|| format!("{} has no file name", path.display()))?;
+    let tmp = path.with_file_name(format!(
+        ".{}.braid-{}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let written = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.with_context(|| format!("can't write {}", path.display()))
+}
+
+/// A backup that is there although the state has no record of the file:
+/// left by an install that stopped half way, or a state file someone
+/// removed. It may be the only copy of the original, so it is never
+/// overwritten.
+fn orphan_backup(backup: &Path, of: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} holds a backup of {} that {STATE_FILE} has no record of, so nothing was changed. \
+         If it is the original you want back, copy it over {} yourself; then delete the \
+         backup and run `braid install` again.",
+        backup.display(),
+        of.display(),
+        of.display()
+    )
+}
+
+/// Keeps a file's original bytes; never over an existing backup.
+fn write_backup(path: &Path, bytes: &[u8], of: &Path) -> anyhow::Result<()> {
+    let mut f = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(orphan_backup(path, of));
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("can't write {}", path.display()));
+        }
+    };
+    f.write_all(bytes)?;
+    f.sync_all()?;
     Ok(())
 }
 
@@ -474,6 +547,8 @@ fn confirm(question: &str, yes: bool) -> anyhow::Result<bool> {
 }
 
 pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
+    let dir = install_dir()?;
+    let mut state = load_state(&dir)?;
     let exe = exe();
     let plan = plan(&exe)?;
     if plan.changes.is_empty() {
@@ -492,7 +567,7 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
         }
         println!(
             "\nThe original files are kept in {}; `braid uninstall` puts them back.",
-            install_dir()?.display()
+            dir.display()
         );
     }
     for n in &plan.notes {
@@ -514,14 +589,18 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
     if dry_run || plan.changes.is_empty() {
         return finish();
     }
+    for c in &plan.changes {
+        let backup = dir.join(format!("{}.orig", file_id(&c.path)));
+        if !state.files.contains_key(&c.path) && backup.exists() {
+            return Err(orphan_backup(&backup, &c.path));
+        }
+    }
     println!();
     if !confirm("Make these changes?", yes)? {
         println!("Nothing changed.");
         return Ok(());
     }
-    let dir = install_dir()?;
     std::fs::create_dir_all(&dir)?;
-    let mut state = load_state(&dir);
     for c in &plan.changes {
         let id = file_id(&c.path);
         let original = format!("{id}.orig");
@@ -529,7 +608,7 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
         if !state.files.contains_key(&c.path) {
             // First touch: keep the original bytes as they are.
             if let Some(b) = &c.before {
-                std::fs::write(dir.join(&original), b)?;
+                write_backup(&dir.join(&original), b, &c.path)?;
             }
             state.files.insert(
                 c.path.clone(),
@@ -540,10 +619,12 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
                     written: written.clone(),
                 },
             );
+            // Recorded before the file changes, so a crash right after still
+            // leaves uninstall what it needs.
+            save_state(&dir, &state)?;
         }
         write_file(&c.path, &c.after, c.kind == Kind::GitHook)?;
-        std::fs::write(dir.join(&written), &c.after)?;
-        save_state(&dir, &state)?;
+        replace_atomically(&dir.join(&written), &c.after)?;
     }
     println!("Done. {} files changed.", plan.changes.len());
     finish()
@@ -551,7 +632,7 @@ pub fn install(dry_run: bool, yes: bool) -> anyhow::Result<()> {
 
 pub fn uninstall(dry_run: bool, yes: bool) -> anyhow::Result<()> {
     let dir = install_dir()?;
-    let mut state = load_state(&dir);
+    let mut state = load_state(&dir)?;
     if state.files.is_empty() {
         println!("Nothing to undo: braid install hasn't changed anything here.");
         return Ok(());
@@ -614,7 +695,7 @@ pub fn uninstall(dry_run: bool, yes: bool) -> anyhow::Result<()> {
         }
     }
     if state.files.is_empty() {
-        std::fs::remove_file(dir.join("state.json"))?;
+        std::fs::remove_file(dir.join(STATE_FILE))?;
     } else {
         save_state(&dir, &state)?;
     }
