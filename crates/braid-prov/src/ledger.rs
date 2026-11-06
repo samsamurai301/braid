@@ -16,8 +16,6 @@ use crate::{Error, Grade, Kind, Result};
 const SCHEMA_VERSION: i64 = 1;
 /// Pending lines older than this are forgotten.
 pub const PENDING_TTL: Duration = Duration::from_secs(14 * 24 * 3600);
-/// Pre-write snapshots older than this are forgotten.
-const SNAPSHOT_TTL: Duration = Duration::from_secs(3600);
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -137,11 +135,6 @@ impl Ledger {
                  id TEXT NOT NULL,
                  model TEXT NOT NULL,
                  braid_session TEXT,
-                 at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS snapshots (
-                 key TEXT PRIMARY KEY,
-                 hashes BLOB NOT NULL,
                  at INTEGER NOT NULL
              );",
         )?;
@@ -349,44 +342,6 @@ impl Ledger {
             .execute("DELETE FROM pending WHERE at < ?1", [cutoff])?;
         Ok(())
     }
-
-    /// Keeps the hashes of a file's lines before a tool overwrites it.
-    pub fn put_snapshot(&self, key: &str, text: &str) -> Result<()> {
-        let mut blob = Vec::new();
-        for l in text.lines() {
-            blob.extend_from_slice(&line_hash(l).to_le_bytes());
-        }
-        let at = now_ms();
-        self.conn.execute(
-            "INSERT OR REPLACE INTO snapshots (key, hashes, at) VALUES (?1, ?2, ?3)",
-            params![key, blob, at],
-        )?;
-        self.conn.execute(
-            "DELETE FROM snapshots WHERE at < ?1",
-            [at - SNAPSHOT_TTL.as_millis() as i64],
-        )?;
-        Ok(())
-    }
-
-    /// Takes (and forgets) a snapshot: line hash → count.
-    pub fn take_snapshot(&self, key: &str) -> Result<Option<HashMap<i64, usize>>> {
-        let blob: Option<Vec<u8>> = self
-            .conn
-            .query_row("SELECT hashes FROM snapshots WHERE key = ?1", [key], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        let Some(blob) = blob else { return Ok(None) };
-        self.conn
-            .execute("DELETE FROM snapshots WHERE key = ?1", [key])?;
-        let mut counts = HashMap::new();
-        for chunk in blob.chunks_exact(8) {
-            let mut b = [0u8; 8];
-            b.copy_from_slice(chunk);
-            *counts.entry(i64::from_le_bytes(b)).or_default() += 1;
-        }
-        Ok(Some(counts))
-    }
 }
 
 /// An attributed line moved back into the working state.
@@ -400,19 +355,6 @@ pub struct RestoredLine {
     pub grade: Grade,
     pub session: String,
     pub trace: String,
-}
-
-/// Lines of `after` not in the snapshot, with multiplicity.
-pub fn inserted_since(snapshot: &HashMap<i64, usize>, after: &str) -> Vec<String> {
-    let mut left = snapshot.clone();
-    let mut out = Vec::new();
-    for l in after.lines() {
-        match left.get_mut(&line_hash(l)) {
-            Some(n) if *n > 0 => *n -= 1,
-            _ => out.push(l.to_string()),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -464,16 +406,5 @@ mod tests {
             ledger.session(&later.key).unwrap().unwrap().agent.model,
             "claude-opus-5"
         );
-    }
-
-    #[test]
-    fn snapshots_count_lines_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ledger = Ledger::open_in(tmp.path()).unwrap();
-        ledger.put_snapshot("toolu_1", "a\nb\nb\n").unwrap();
-        let snap = ledger.take_snapshot("toolu_1").unwrap().unwrap();
-        assert_eq!(snap.get(&line_hash("b")), Some(&2));
-        assert!(ledger.take_snapshot("toolu_1").unwrap().is_none());
-        assert_eq!(inserted_since(&snap, "a\nb\nc\nb\nb\n"), vec!["c", "b"]);
     }
 }

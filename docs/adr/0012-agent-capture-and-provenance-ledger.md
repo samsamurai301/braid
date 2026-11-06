@@ -8,7 +8,7 @@ v0.1's hook capture, ledger and notes were lost with its code. Agent lanes, the 
 
 ## Decision
 
-**Capture.** Agents run `braid hook claude-code` or `braid hook codex` as a command hook. The shim posts the payload to braidd (`/hooks/claude-code`, `/hooks/codex`) with the per-install token, prints nothing and always exits 0, so a hook can never approve, deny or block. braidd appends a redacted event to `~/.braid/events.db`, replies `{}` and does the work afterwards. The one exception: before replying to a Claude Code `PreToolUse` for `Write`, braidd hashes the file's current lines, because the tool overwrites it after the reply. When braidd isn't running, the shim writes the edit to the ledger itself and spools the event for braidd to replay later.
+**Capture.** Agents run `braid hook claude-code` or `braid hook codex` as a command hook. The shim posts the payload to braidd (`/hooks/claude-code`, `/hooks/codex`) with the per-install token, prints nothing and always exits 0, so a hook can never approve, deny or block. braidd appends a redacted event to `~/.braid/events.db`, replies `{}` and does the work afterwards. Nothing has to be read before the reply: Claude Code's `PostToolUse` carries the file as it was before (`originalFile`) and the exact change (`structuredPatch`), and Codex's carries the patch. When braidd isn't running, the shim writes the edit to the ledger itself and spools the event for braidd to replay later.
 
 **Privacy.** Events keep their kind, time, tool, repo-relative paths, line counts and a short, redacted summary of a permission request. Prompts and file contents are never stored. The ledger stores line hashes, not lines.
 
