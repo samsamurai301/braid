@@ -121,8 +121,10 @@ pub fn session_key(tool: &str, conversation_id: &str) -> String {
 
 /// A fresh Git AI trace ID: `t_` plus 14 random hex characters.
 pub fn trace_id() -> String {
+    // A ULID's random part is its low 80 bits; take the last 56.
     let r = ulid::Ulid::new().random();
-    format!("t_{}", &hex(&r.to_be_bytes())[2..16])
+    let h = hex(&r.to_be_bytes());
+    format!("t_{}", &h[h.len() - 14..])
 }
 
 /// What changed between two versions of some text, by line, as multisets:
@@ -213,6 +215,15 @@ mod tests {
         let t = trace_id();
         assert_eq!(t.len(), 16);
         assert_ne!(t, trace_id());
+        // Every hex digit is random: across many IDs, each position varies.
+        let ids: Vec<String> = (0..64).map(|_| trace_id()).collect();
+        for pos in 2..16 {
+            let first = ids[0].as_bytes()[pos];
+            assert!(
+                ids.iter().any(|t| t.as_bytes()[pos] != first),
+                "digit {pos} never changes"
+            );
+        }
     }
 
     #[test]
