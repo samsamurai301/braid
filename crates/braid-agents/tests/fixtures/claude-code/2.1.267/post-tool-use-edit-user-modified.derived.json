@@ -1,0 +1,43 @@
+{
+  "session_id": "2c423559-5961-4c8f-916e-a1c17eeadd19",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-acme-web/2c423559-5961-4c8f-916e-a1c17eeadd19.jsonl",
+  "cwd": "/home/dev/acme/web",
+  "prompt_id": "2fe8b17c-86e1-44dd-941e-0ff5856bf66c",
+  "permission_mode": "acceptEdits",
+  "effort": {
+    "level": "xhigh"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Edit",
+  "tool_input": {
+    "file_path": "/home/dev/acme/web/cart.ts",
+    "old_string": "  return 0;",
+    "new_string": "  return items.reduce((sum, item) => sum + item.price, 0);",
+    "replace_all": false
+  },
+  "tool_response": {
+    "filePath": "/home/dev/acme/web/cart.ts",
+    "oldString": "  return 0;",
+    "newString": "  // Prices are in cents.\n  return items.reduce((sum, item) => sum + item.price, 0);",
+    "originalFile": "export function total(items) {\n  return 0;\n}\n",
+    "structuredPatch": [
+      {
+        "oldStart": 1,
+        "oldLines": 3,
+        "newStart": 1,
+        "newLines": 4,
+        "lines": [
+          " export function total(items) {",
+          "-  return 0;",
+          "+  // Prices are in cents.",
+          "+  return items.reduce((sum, item) => sum + item.price, 0);",
+          " }"
+        ]
+      }
+    ],
+    "userModified": true,
+    "replaceAll": false
+  },
+  "tool_use_id": "toolu_016rtTf7LrYTbjvjGdkeh4Ho",
+  "duration_ms": 4
+}

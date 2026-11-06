@@ -5,7 +5,7 @@ Every agent hook format Braid reads has a fixture here (CLAUDE.md). The tests in
 
 ## How they were made
 
-- `claude-code/2.1.267/*.json` (no `.docs` in the name) were **recorded** on
+- `claude-code/2.1.267/*.json` (no `.docs` or `.derived` in the name) were **recorded** on
   6 Nov 2026 from Claude Code 2.1.267: two headless runs (`claude -p`) in a scratch
   repo whose `.claude/settings.json` sent every hook event to a script that saved
   stdin. Paths were then rewritten to `/home/dev/acme/web`; nothing else changed.
@@ -13,6 +13,14 @@ Every agent hook format Braid reads has a fixture here (CLAUDE.md). The tests in
   a headless run can't produce them: Claude Code's `PermissionRequest` and
   `Notification` only fire when an interactive session asks a person. They follow
   the documented examples field for field.
+- `*.derived.json` were **derived by hand from a recorded fixture**, for what
+  neither a headless run nor the documentation shows.
+  `post-tool-use-edit-user-modified.derived.json` is `post-tool-use-edit.json`
+  with `userModified: true` and the result changed as if the person had added
+  a comment line in their editor's diff before accepting Claude's line: the
+  response's `newString` and `structuredPatch` hold what they accepted, while
+  `tool_input` keeps Claude's proposal. Replace it with a recording when one
+  is made from an interactive session with an IDE.
 - `codex/0.167.0/` was **recorded** on 6 Nov 2026 from Codex CLI 0.167.0: one
   headless run (`codex exec -m gpt-5.6-luna`) in a scratch repo whose
   `.codex/hooks.json` sent every event to the same saving script, after the person

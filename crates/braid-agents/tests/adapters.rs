@@ -311,6 +311,53 @@ fn derived_in(
     parse(agent, &serde_json::to_vec(&v).unwrap()).unwrap()
 }
 
+#[test]
+fn lines_the_person_changed_before_accepting_are_not_claimed() {
+    // Derived (see the fixtures README): the person added a comment in the
+    // IDE's diff before accepting Claude's line.
+    let e = load(
+        Agent::ClaudeCode,
+        "post-tool-use-edit-user-modified.derived.json",
+    );
+    assert_eq!(
+        e.edits[0].inserted,
+        vec!["  return items.reduce((sum, item) => sum + item.price, 0);"]
+    );
+    assert_eq!(e.edits[0].removed, vec!["  return 0;"]);
+
+    // The same edit with Claude's line itself changed: nothing is Claude's.
+    let changed = derived(
+        Agent::ClaudeCode,
+        "post-tool-use-edit-user-modified.derived.json",
+        |v| {
+            v["tool_response"]["structuredPatch"][0]["lines"][3] =
+                "+  return items.reduce((sum, item) => sum + item.cents, 0);".into();
+        },
+    );
+    assert!(changed.edits[0].inserted.is_empty());
+    assert_eq!(changed.edits[0].removed, vec!["  return 0;"]);
+
+    // A Write the person trimmed: the line Claude proposed never landed.
+    let trimmed = derived(Agent::ClaudeCode, "post-tool-use-write-update.json", |v| {
+        let r = &mut v["tool_response"];
+        r["userModified"] = true.into();
+        r["content"] = "# demo\n".into();
+        r["structuredPatch"] = serde_json::json!([]);
+    });
+    assert!(trimmed.edits.iter().all(|e| e.inserted.is_empty()));
+    // And one they added to: only Claude's line is Claude's.
+    let added = derived(Agent::ClaudeCode, "post-tool-use-write-update.json", |v| {
+        let r = &mut v["tool_response"];
+        r["userModified"] = true.into();
+        r["content"] = "# demo\nA small cart module.\nEdited by Ana.\n".into();
+    });
+    assert_eq!(added.edits[0].inserted, vec!["A small cart module."]);
+
+    // Without the patch, the person's version is in `newString`.
+    let fallback = without_patch("post-tool-use-edit-user-modified.derived.json", |_| {});
+    assert_eq!(fallback.edits, e.edits);
+}
+
 /// A recorded Edit as an agent that sends no `structuredPatch` would.
 fn without_patch(name: &str, change: impl FnOnce(&mut serde_json::Value)) -> HookEvent {
     derived(Agent::ClaudeCode, name, |v| {

@@ -1,5 +1,6 @@
 //! Claude Code's hook payloads (recorded from 2.1.267; see the fixtures).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -111,10 +112,38 @@ fn lines(s: &str) -> Vec<String> {
 }
 
 /// What a Write, Edit or MultiEdit inserted.
+///
+/// With `userModified`, the person changed Claude's proposal in their
+/// editor's diff before accepting it: the response (`content`, `newString`,
+/// `structuredPatch`) holds what landed, the input still holds what Claude
+/// proposed. Only landed lines that Claude proposed too are claimed; the
+/// person's own lines get no claim, and when what landed can't be told,
+/// nothing is claimed.
 fn edit(tool: &str, input: &Value, response: Option<&Value>, path: PathBuf) -> Option<FileEdit> {
     let resp = response.unwrap_or(&Value::Null);
+    let modified = resp.get("userModified").and_then(Value::as_bool) == Some(true);
+    let mut e = landed(tool, input, resp, modified, path)?;
+    if modified {
+        keep_proposed(&mut e.inserted, &proposed(tool, input, resp));
+    }
+    Some(e)
+}
+
+/// What the tool call left in the file.
+fn landed(
+    tool: &str,
+    input: &Value,
+    resp: &Value,
+    modified: bool,
+    path: PathBuf,
+) -> Option<FileEdit> {
     if tool == "Write" {
-        let content = input.get("content")?.as_str()?;
+        // The response's content is what landed; the input's is Claude's.
+        let content = match resp.get("content") {
+            Some(Value::String(c)) => c.as_str(),
+            _ if modified => return None,
+            _ => input.get("content")?.as_str()?,
+        };
         return Some(match resp.get("originalFile") {
             Some(Value::String(before)) => {
                 let (inserted, removed) = braid_prov::inserted_lines(before, content);
@@ -171,58 +200,108 @@ fn edit(tool: &str, input: &Value, response: Option<&Value>, path: PathBuf) -> O
             base: EditBase::Exact,
         });
     }
-    // No patch in the response: work it out from the strings.
-    let pairs: Vec<(String, String, bool)> = if tool == "MultiEdit" {
-        input
-            .get("edits")?
-            .as_array()?
-            .iter()
-            .filter_map(|e| {
-                Some((
-                    e.get("old_string")?.as_str()?.to_string(),
-                    e.get("new_string")?.as_str()?.to_string(),
-                    e.get("replace_all")
-                        .and_then(|x| x.as_bool())
-                        .unwrap_or(false),
-                ))
-            })
-            .collect()
-    } else {
+    // No patch in the response: work it out from the strings, the person's
+    // when they changed them (only an Edit's response has them).
+    let pairs = if modified {
+        if tool != "Edit" {
+            return None;
+        }
+        let all = resp
+            .get("replaceAll")
+            .or_else(|| input.get("replace_all"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         vec![(
-            input.get("old_string")?.as_str()?.to_string(),
-            input.get("new_string")?.as_str()?.to_string(),
-            input
-                .get("replace_all")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(false),
+            resp.get("oldString")?.as_str()?.to_string(),
+            resp.get("newString")?.as_str()?.to_string(),
+            all,
         )]
+    } else {
+        pairs(tool, input)?
     };
-    if let Some(before) = resp.get("originalFile").and_then(|x| x.as_str())
-        && let Some(after) = replay(before, &pairs)
-    {
-        let (inserted, removed) = braid_prov::inserted_lines(before, &after);
-        return Some(FileEdit {
-            path,
-            inserted,
-            removed,
-            base: EditBase::Exact,
-        });
-    }
-    // No file to replay on, or too costly: each pair's own lines, once. That
-    // may claim fewer lines than a replace_all wrote, never more.
-    let mut inserted = Vec::new();
-    let mut removed = Vec::new();
-    for (old, new, _) in &pairs {
-        let (ins, rem) = braid_prov::inserted_lines(old, new);
-        inserted.extend(ins);
-        removed.extend(rem);
-    }
+    let before = resp.get("originalFile").and_then(|x| x.as_str());
+    let (inserted, removed) = applied(before, &pairs);
     Some(FileEdit {
         path,
         inserted,
         removed,
         base: EditBase::Exact,
     })
+}
+
+/// The lines Claude's own proposal (the tool's input) inserts.
+fn proposed(tool: &str, input: &Value, resp: &Value) -> Vec<String> {
+    let before = resp.get("originalFile").and_then(|x| x.as_str());
+    if tool == "Write" {
+        return match input.get("content").and_then(Value::as_str) {
+            Some(content) => braid_prov::inserted_lines(before.unwrap_or(""), content).0,
+            None => Vec::new(),
+        };
+    }
+    match pairs(tool, input) {
+        Some(pairs) => applied(before, &pairs).0,
+        None => Vec::new(),
+    }
+}
+
+/// Keeps the inserted lines that are also in `proposed`, each at most as
+/// often as it is there.
+fn keep_proposed(inserted: &mut Vec<String>, proposed: &[String]) {
+    let mut have: HashMap<i64, usize> = HashMap::new();
+    for l in proposed {
+        *have.entry(braid_prov::line_hash(l)).or_default() += 1;
+    }
+    inserted.retain(|l| match have.get_mut(&braid_prov::line_hash(l)) {
+        Some(n) if *n > 0 => {
+            *n -= 1;
+            true
+        }
+        _ => false,
+    });
+}
+
+/// An Edit's or MultiEdit's (old_string, new_string, replace_all) pairs.
+fn pairs(tool: &str, input: &Value) -> Option<Vec<(String, String, bool)>> {
+    let pair = |e: &Value| {
+        Some((
+            e.get("old_string")?.as_str()?.to_string(),
+            e.get("new_string")?.as_str()?.to_string(),
+            e.get("replace_all")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+        ))
+    };
+    if tool == "MultiEdit" {
+        Some(
+            input
+                .get("edits")?
+                .as_array()?
+                .iter()
+                .filter_map(pair)
+                .collect(),
+        )
+    } else {
+        Some(vec![pair(input)?])
+    }
+}
+
+/// The lines `pairs` inserted and removed: replayed on the file before them
+/// when there is one, else each pair's own lines, once. That may claim
+/// fewer lines than a replace_all wrote, never more.
+fn applied(before: Option<&str>, pairs: &[(String, String, bool)]) -> (Vec<String>, Vec<String>) {
+    if let Some(before) = before
+        && let Some(after) = replay(before, pairs)
+    {
+        return braid_prov::inserted_lines(before, &after);
+    }
+    let mut inserted = Vec::new();
+    let mut removed = Vec::new();
+    for (old, new, _) in pairs {
+        let (ins, rem) = braid_prov::inserted_lines(old, new);
+        inserted.extend(ins);
+        removed.extend(rem);
+    }
+    (inserted, removed)
 }
 
 /// The file after `pairs` (old, new, replace_all), replayed in order on the
