@@ -99,6 +99,9 @@ async function hook(request: APIRequestContext, agent: 'claude-code' | 'codex', 
 const run = Date.now().toString(36);
 const cc = `e2e-cc-${run}`;
 const cx = `thr_e2e_${run}`;
+// Per-run words, so rows left by an earlier run can't pass for this one's.
+const ask = `npm test -- e2e-${run}`;
+const model = `gpt-e2e-${run}`;
 
 test.describe('agents', () => {
   test.describe.configure({ mode: 'serial' });
@@ -120,21 +123,21 @@ test.describe('agents', () => {
       session_id: cc,
       hook_event_name: 'PermissionRequest',
       tool_name: 'Bash',
-      tool_input: { command: 'npm test', description: 'Run the tests' },
+      tool_input: { command: ask, description: 'Run the tests' },
     });
     const patch = '*** Begin Patch\n*** Update File: README.md\n@@\n-x\n+y\n*** End Patch\n';
-    await hook(request, 'codex', { ...base, session_id: cx, model: 'gpt-5.5-codex', hook_event_name: 'SessionStart', source: 'startup' });
+    await hook(request, 'codex', { ...base, session_id: cx, model, hook_event_name: 'SessionStart', source: 'startup' });
     await hook(request, 'codex', {
       ...base,
       session_id: cx,
-      model: 'gpt-5.5-codex',
+      model,
       hook_event_name: 'PreToolUse',
       turn_id: 't1',
       tool_name: 'apply_patch',
       tool_use_id: 'call_e2e',
       tool_input: { command: patch },
     });
-    await hook(request, 'codex', { ...base, session_id: cx, model: 'gpt-5.5-codex', hook_event_name: 'Stop', turn_id: 't1' });
+    await hook(request, 'codex', { ...base, session_id: cx, model, hook_event_name: 'Stop', turn_id: 't1' });
   });
 
   test.afterAll(async ({ request }) => {
@@ -156,9 +159,14 @@ test.describe('agents', () => {
       await expect(inboxTab).toBeFocused();
       await expect(inboxTab).toHaveAttribute('aria-selected', 'true');
 
-      const asking = panel.getByRole('listitem').filter({ hasText: 'Wants to run npm test' }).last();
-      await expect(asking).toBeVisible();
-      await expect(panel.getByRole('listitem').filter({ hasText: 'Codex' }).filter({ hasText: 'Finished its turn' }).last()).toBeVisible();
+      const asking = panel.getByRole('listitem').filter({ hasText: `Wants to run ${ask}` });
+      await expect(asking).toHaveCount(1);
+      await expect(panel.getByRole('listitem').filter({ hasText: model }).filter({ hasText: 'Finished its turn' })).toHaveCount(1);
+      // Tab order: the selected tab, then Close, then the newest item's first action.
+      await page.keyboard.press('Tab');
+      await expect(panel.getByRole('button', { name: 'Close agents' })).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(panel.getByRole('button', { name: 'Jump to session' }).first()).toBeFocused();
       // Nothing here answers the agent: only jumping to it, or showing it.
       await expect(panel.getByRole('button', { name: /allow|approve|deny/i })).toHaveCount(0);
       await page.screenshot({ path: `test-results/inbox-${scheme}.png` });
@@ -180,11 +188,22 @@ test.describe('agents', () => {
       await page.keyboard.press('ArrowRight');
       const fleetTab = panel.getByRole('tab', { name: /Fleet/ });
       await expect(fleetTab).toHaveAttribute('aria-selected', 'true');
-      await expect(panel.getByRole('button', { name: /Codex · gpt-5\.5-codex/ }).last()).toBeVisible();
+      await expect(panel.getByRole('button', { name: `Codex · ${model}` })).toBeVisible();
       await expect(panel.getByText('Needs you').first()).toBeVisible();
       await page.screenshot({ path: `test-results/fleet-${scheme}.png` });
       await page.keyboard.press('Escape');
       await expect(panel).toBeHidden();
+      // Focus goes back to where the panel was opened from, never to <body>.
+      await expect(map).toBeFocused();
+      // The same for its Close button, opened from the top bar.
+      const toggle = page.getByRole('button', { name: /^Agents panel/ });
+      await toggle.focus();
+      await page.keyboard.press('Enter');
+      await expect(panel.getByRole('tab', { selected: true })).toBeFocused();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Enter');
+      await expect(panel).toBeHidden();
+      await expect(toggle).toBeFocused();
       expect(errors).toEqual([]);
     });
   }
@@ -194,11 +213,26 @@ test.describe('agents', () => {
     await expect(page.getByRole('button', { name: /^Claude Code in .+, waiting for permission$/ }).last()).toBeVisible();
     await expect(page.getByRole('button', { name: /^Codex in .+, finished its turn$/ }).last()).toBeVisible();
     await expect(page.getByRole('button', { name: /^Agents panel, \d+ needs? you$/ })).toBeVisible();
+    // Every marker sits wholly inside the map, so focusing one never scrolls it.
+    const area = await page.getByRole('application').boundingBox();
+    const markers = page.getByRole('group', { name: 'Agents on the map' }).getByRole('button');
+    for (const box of await Promise.all((await markers.all()).map((m) => m.boundingBox()))) {
+      expect(box && area).toBeTruthy();
+      if (!box || !area) continue;
+      expect(box.x).toBeGreaterThanOrEqual(area.x);
+      expect(box.y).toBeGreaterThanOrEqual(area.y);
+      expect(box.x + box.width).toBeLessThanOrEqual(area.x + area.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(area.y + area.height);
+    }
     // A marker is a button: Enter on it opens the inbox at its session.
     const marker = page.getByRole('button', { name: /^Claude Code in .+, waiting for permission$/ }).last();
     await marker.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('complementary', { name: 'Agents' })).toBeVisible();
+    const panel = page.getByRole('complementary', { name: 'Agents' });
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole('tab', { name: /Inbox/ })).toBeFocused();
+    const scrolled = await page.getByRole('application').evaluate((el) => el.scrollTop + el.scrollLeft);
+    expect(scrolled).toBe(0);
     await page.screenshot({ path: 'test-results/markers.png' });
   });
 
