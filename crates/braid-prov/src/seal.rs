@@ -2,11 +2,12 @@
 //! and against the commits it was made from, written as notes.
 //!
 //! Matching order for each added line, first hit wins:
-//! 1. a pending ledger line with the same hash in the same file (newest
-//!    first);
-//! 2. a source commit's attributed line with the same hash in the same file
+//! 1. a source commit's attributed line with the same hash in the same file
 //!    (newest source first: "the last session wins");
-//! 3. the same, in a file this commit doesn't touch (moved or renamed);
+//! 2. the same, in a file this commit doesn't touch (moved or renamed);
+//! 3. a pending ledger line with the same hash in the same file (newest
+//!    first), unless the newest source already had the line: then it came
+//!    from the source, and stays unknown if the source claimed nothing;
 //! 4. a pending or source AI line it closely resembles: mixed;
 //! 5. nothing: no claim, the line stays unknown.
 
@@ -217,7 +218,7 @@ pub(crate) fn seal_commit(
     let added = repo.added_lines(meta.parents.first().map(String::as_str), &meta.sha)?;
     let worktree = repo.root().to_path_buf();
 
-    let mut pending: Vec<Pending> = match ledger {
+    let pending: Vec<Pending> = match ledger {
         Some(l) => l.pending(&worktree, None)?,
         None => Vec::new(),
     };
@@ -230,8 +231,12 @@ pub(crate) fn seal_commit(
             carried.add(&note);
         }
     }
+    let beyond = match sources.last() {
+        Some(newest) => Some(beyond_source(repo, newest, &meta.sha)?),
+        None => None,
+    };
 
-    let mut result = match_lines(&added, &mut pending, &source_lines, ledger);
+    let mut result = match_lines(&added, &pending, &source_lines, beyond, ledger);
     if how == Sources::Likely && !source_lines.is_empty() {
         let ai_sources = source_lines
             .iter()
@@ -239,11 +244,7 @@ pub(crate) fn seal_commit(
             .count();
         if result.from_sources * 2 < ai_sources {
             // Mostly not here: an unrelated reset. Don't borrow from it.
-            let mut fresh = match ledger {
-                Some(l) => l.pending(&worktree, None)?,
-                None => Vec::new(),
-            };
-            result = match_lines(&added, &mut fresh, &[], ledger);
+            result = match_lines(&added, &pending, &[], None, ledger);
             carried = Carried::default();
         }
     }
@@ -258,6 +259,23 @@ pub(crate) fn seal_commit(
         }
     }
     Ok(report)
+}
+
+/// Path → line hash → how many of the lines a commit adds its newest
+/// source didn't have. Only these can be the ledger's: a line the source
+/// already had came from the source, attributed or not, even when an
+/// agent has an identical line (a `}`) pending elsewhere.
+type Beyond = HashMap<String, HashMap<i64, usize>>;
+
+fn beyond_source(repo: &Repo, source: &str, commit: &str) -> Result<Beyond> {
+    let mut out = Beyond::new();
+    for file in repo.added_lines(Some(source), commit)? {
+        let counts = out.entry(file.path).or_default();
+        for (_, text) in &file.lines {
+            *counts.entry(line_hash(text)).or_default() += 1;
+        }
+    }
+    Ok(out)
 }
 
 /// Line hash → count of the file as it is on disk now.
@@ -280,8 +298,9 @@ struct Matched {
 
 fn match_lines(
     added: &[AddedLines],
-    pending: &mut [Pending],
+    pending: &[Pending],
     sources: &[Attributed],
+    mut beyond: Option<Beyond>,
     ledger: Option<&Ledger>,
 ) -> Matched {
     let mut pending_by_path: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -363,8 +382,35 @@ fn match_lines(
         for (line_no, text) in &file.lines {
             let h = line_hash(text);
             let mut claim: Option<Claim> = None;
-            // 1. The ledger, same file.
-            if let Some(i) = pend_exact.take(h, &used_pending) {
+            // 1. Sources, same file; 2. sources, a file this commit doesn't
+            // touch. A line the commit was made from is the source's.
+            let hit = src_exact
+                .take(h, &used_source)
+                .or_else(|| source_elsewhere.take(h, &used_source));
+            if let Some(i) = hit {
+                used_source[i] = true;
+                from_sources += 1;
+                claim = Some(source_claim(&sources[i], sources[i].kind));
+            }
+            // The source had this line but claimed nothing for it: it stays
+            // unknown, whatever is pending.
+            let had = claim.is_none()
+                && beyond.as_mut().is_some_and(|b| {
+                    match b.get_mut(&file.path).and_then(|m| m.get_mut(&h)) {
+                        Some(n) if *n > 0 => {
+                            *n -= 1;
+                            false
+                        }
+                        _ => true,
+                    }
+                });
+            if had {
+                continue;
+            }
+            // 3. The ledger, same file.
+            if claim.is_none()
+                && let Some(i) = pend_exact.take(h, &used_pending)
+            {
                 used_pending[i] = true;
                 let p = &pending[i];
                 claim = Some(Claim {
@@ -377,17 +423,6 @@ fn match_lines(
                     record: None,
                     carried: false,
                 });
-            }
-            // 2. Sources, same file; 3. sources, a file this commit doesn't touch.
-            if claim.is_none() {
-                let hit = src_exact
-                    .take(h, &used_source)
-                    .or_else(|| source_elsewhere.take(h, &used_source));
-                if let Some(i) = hit {
-                    used_source[i] = true;
-                    from_sources += 1;
-                    claim = Some(source_claim(&sources[i], sources[i].kind));
-                }
             }
             // 4. Close to an AI line nothing else matched: an agent wrote it,
             // a person changed it.

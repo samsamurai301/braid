@@ -320,6 +320,26 @@ fn amend_keeps_attribution_and_drops_the_old_note() {
     });
 }
 
+/// Rewording the last commit while the agent keeps working: the pending
+/// lines aren't in the amended commit, so they mustn't be spent on the
+/// lines it took from the old one (its `}`, or a person's blank line).
+#[test]
+fn amend_leaves_unrelated_pending_agent_work_pending() {
+    each_tool(|lab| {
+        lab.agent_write("src/cart.ts", CART);
+        lab.human_write("src/cart.ts", &format!("{CART}\n"));
+        lab.commit("cart");
+        assert_eq!(lab.kinds("src/cart.ts"), "aaa?");
+        lab.agent_append("src/cart.ts", "export function f() {\n\n  return 1;\n}\n");
+        lab.git(&["commit", "-q", "--amend", "-m", "cart, better message"]);
+        assert_eq!(lab.kinds("src/cart.ts"), "aaa?aaaa");
+        assert_eq!(lab.ledger.pending(&lab.dir, None).unwrap().len(), 4);
+        lab.commit("more");
+        assert_eq!(lab.kinds("src/cart.ts"), "aaa?aaaa");
+        assert!(lab.ledger.pending(&lab.dir, None).unwrap().is_empty());
+    });
+}
+
 #[test]
 fn rebase_onto_a_moved_base_recomputes_line_numbers() {
     each_tool(|lab| {
