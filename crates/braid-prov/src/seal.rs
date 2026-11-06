@@ -6,12 +6,14 @@
 //!    (newest source first: "the last session wins");
 //! 2. the same, in a file this commit doesn't touch (moved or renamed);
 //! 3. a pending ledger line with the same hash in the same file (newest
-//!    first), unless the newest source already had the line: then it came
+//!    first), else in a file this commit doesn't touch and the line is gone
+//!    from; unless the newest source already had the line: then it came
 //!    from the source, and stays unknown if the source claimed nothing;
 //! 4. a pending or source AI line it closely resembles: mixed;
 //! 5. nothing: no claim, the line stays unknown.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 
 use braid_git::{AddedLines, CommitMeta, Repo};
 use serde_json::{Map, Value};
@@ -237,7 +239,7 @@ pub(crate) fn seal_commit(
         None => None,
     };
 
-    let mut result = match_lines(&added, &pending, &source_lines, beyond, ledger);
+    let mut result = match_lines(&added, &pending, &source_lines, beyond, &worktree, ledger);
     if how == Sources::Likely
         && !source_lines.is_empty()
         && let Some(newest) = sources.last()
@@ -245,7 +247,7 @@ pub(crate) fn seal_commit(
         let live = live_lines(repo, newest, &source_lines)?;
         if live == 0 || result.from_sources * 2 < live {
             // Mostly not here: an unrelated reset. Don't borrow from it.
-            result = match_lines(&added, &pending, &[], None, ledger);
+            result = match_lines(&added, &pending, &[], None, &worktree, ledger);
             carried = Carried::default();
         }
     }
@@ -415,11 +417,41 @@ struct Matched {
     from_sources: usize,
 }
 
+/// The pending lines of files outside `own` that are gone from their file
+/// on disk (with multiplicity, the oldest copies first), by hash. A line
+/// still in its own file is that file's; one that's gone may have moved
+/// with its file: renamed before it was committed, or by a squashed
+/// branch.
+fn gone_elsewhere(
+    worktree: &Path,
+    pending: &[Pending],
+    by_path: &HashMap<&str, Vec<usize>>,
+    own: &HashSet<&str>,
+) -> ByHash {
+    let mut gone = Vec::new();
+    for (path, ids) in by_path {
+        if own.contains(path) {
+            continue;
+        }
+        let mut have = present_hashes(&worktree.join(path));
+        // Newest first: the newest copies are the ones still there.
+        for &i in ids {
+            match have.get_mut(&pending[i].hash) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => gone.push(i),
+            }
+        }
+    }
+    gone.sort_unstable();
+    ByHash::new(gone.into_iter().map(|i| (pending[i].hash, i)))
+}
+
 fn match_lines(
     added: &[AddedLines],
     pending: &[Pending],
     sources: &[Attributed],
     mut beyond: Option<Beyond>,
+    worktree: &Path,
     ledger: Option<&Ledger>,
 ) -> Matched {
     let mut pending_by_path: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -466,6 +498,13 @@ fn match_lines(
             .filter(|(_, a)| !touched.contains(a.path.as_str()))
             .map(|(i, a)| (a.hash, i)),
     );
+    // Pending lines of the files this commit doesn't touch, as a fallback;
+    // read from disk only once a line needs them.
+    let own: HashSet<&str> = added
+        .iter()
+        .flat_map(|a| std::iter::once(a.path.as_str()).chain(a.old_path.as_deref()))
+        .collect();
+    let mut pending_elsewhere: Option<ByHash> = None;
     // Each file's candidates: pending and source lines, newest first,
     // across its path and the path it was renamed from.
     let candidates: Vec<(Vec<usize>, Vec<usize>)> = added
@@ -528,8 +567,16 @@ fn match_lines(
             if had {
                 continue;
             }
-            // 3. The ledger, same file.
-            if let Some(i) = pend_exact.take(h, &used_pending) {
+            // 3. The ledger, same file; then a file this commit doesn't
+            // touch, for a line that is gone from it.
+            let hit = pend_exact.take(h, &used_pending).or_else(|| {
+                pending_elsewhere
+                    .get_or_insert_with(|| {
+                        gone_elsewhere(worktree, pending, &pending_by_path, &own)
+                    })
+                    .take(h, &used_pending)
+            });
+            if let Some(i) = hit {
                 used_pending[i] = true;
                 let p = &pending[i];
                 let c = Claim {

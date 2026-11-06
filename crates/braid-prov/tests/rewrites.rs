@@ -541,6 +541,47 @@ fn merge_squash_moves_attribution_into_the_next_commit() {
     });
 }
 
+/// Pending lines are kept per file, so a file renamed before its lines
+/// were committed lost them: across a `merge --squash` whose branch
+/// renamed the file, and a rename before the first commit.
+#[test]
+fn pending_lines_follow_a_renamed_file() {
+    each_tool(|lab| {
+        lab.git(&["checkout", "-qb", "side"]);
+        lab.agent_write("src/a.ts", CART);
+        lab.commit("a");
+        lab.git(&["mv", "src/a.ts", "src/b.ts"]);
+        lab.commit("rename");
+        lab.git(&["checkout", "-q", "main"]);
+        lab.git(&["merge", "-q", "--squash", "side"]);
+        lab.git(&["commit", "-q", "--no-edit"]);
+        assert_eq!(lab.kinds("src/b.ts"), "aaa");
+
+        lab.agent_write(
+            "src/c.ts",
+            "export const moved = 1;\nexport const along = 2;\n",
+        );
+        std::fs::rename(lab.dir.join("src/c.ts"), lab.dir.join("src/d.ts")).unwrap();
+        lab.commit("d");
+        assert_eq!(lab.kinds("src/d.ts"), "aa");
+        assert!(lab.ledger.pending(&lab.dir, None).unwrap().is_empty());
+    });
+}
+
+/// The other side: a line still in its own file stays that file's, so a
+/// person's identical line elsewhere is never taken for it.
+#[test]
+fn a_pending_line_still_in_its_file_is_not_lent_to_another() {
+    each_tool(|lab| {
+        lab.agent_write("src/a.ts", "export const shared = 1;\n");
+        lab.human_write("src/b.ts", "export const shared = 1;\n");
+        lab.git(&["add", "src/b.ts"]);
+        lab.git(&["commit", "-qm", "b only"]);
+        assert_eq!(lab.kinds("src/b.ts"), "?");
+        assert_eq!(lab.kinds("src/a.ts"), "a");
+    });
+}
+
 #[test]
 fn reset_soft_then_commit_keeps_attribution() {
     each_tool(|lab| {
