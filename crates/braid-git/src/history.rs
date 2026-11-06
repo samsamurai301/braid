@@ -109,6 +109,40 @@ impl Repo {
         })
     }
 
+    /// Author and author time of many commits in one call: (sha, `Name
+    /// <email>`, unix seconds). Unknown SHAs are skipped.
+    pub fn author_idents(&self, shas: &[String]) -> Result<Vec<(String, String, i64)>> {
+        if shas.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut input = String::new();
+        for s in shas {
+            input.push_str(s);
+            input.push('\n');
+        }
+        let out = self.run_with_input(
+            &[
+                "log",
+                "--no-walk=unsorted",
+                "--ignore-missing",
+                "--stdin",
+                "--format=%H%x1f%an <%ae>%x1f%at",
+            ],
+            input.as_bytes(),
+            &[0],
+        )?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.split('\u{1f}');
+                let sha = p.next()?.to_string();
+                let author = p.next()?.to_string();
+                let at = p.next()?.trim().parse().ok()?;
+                Some((sha, author, at))
+            })
+            .collect())
+    }
+
     /// The lines `to` adds compared with `from` (None: the empty tree), with
     /// rename detection.
     pub fn added_lines(&self, from: Option<&str>, to: &str) -> Result<Vec<AddedLines>> {
