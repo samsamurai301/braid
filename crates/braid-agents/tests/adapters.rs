@@ -311,6 +311,77 @@ fn derived_in(
     parse(agent, &serde_json::to_vec(&v).unwrap()).unwrap()
 }
 
+/// A recorded Edit as an agent that sends no `structuredPatch` would.
+fn without_patch(name: &str, change: impl FnOnce(&mut serde_json::Value)) -> HookEvent {
+    derived(Agent::ClaudeCode, name, |v| {
+        v["tool_response"]
+            .as_object_mut()
+            .unwrap()
+            .remove("structuredPatch");
+        change(v);
+    })
+}
+
+#[test]
+fn edits_without_a_patch_claim_what_the_patch_would() {
+    for name in [
+        "post-tool-use-edit-replace-all.json",
+        "post-tool-use-edit.json",
+    ] {
+        let with = load(Agent::ClaudeCode, name);
+        let without = without_patch(name, |_| {});
+        assert_eq!(without.edits, with.edits, "{name}");
+    }
+    // MultiEdit: the edits in order, each on the result of the one before.
+    let multi = without_patch("post-tool-use-edit.json", |v| {
+        v["tool_name"] = "MultiEdit".into();
+        v["tool_input"] = serde_json::json!({
+            "file_path": "/home/dev/acme/web/cart.ts",
+            "edits": [
+                {"old_string": "  return 0;", "new_string": "  return items.length;"},
+                {"old_string": "items.length", "new_string": "items.length * 2"},
+                {"old_string": "items", "new_string": "lines", "replace_all": true},
+            ],
+        });
+    });
+    assert_eq!(
+        multi.edits[0].inserted,
+        vec![
+            "export function total(lines) {",
+            "  return lines.length * 2;"
+        ]
+    );
+    assert_eq!(
+        multi.edits[0].removed,
+        vec!["export function total(items) {", "  return 0;"]
+    );
+}
+
+#[test]
+fn a_large_replace_all_costs_no_more_than_its_payload() {
+    // Each of 2,000 one-line occurrences replaced by 500 lines: replaying it
+    // would make a million lines out of a 5 KB payload.
+    let original = "x\n".repeat(2_000);
+    let new = "y\n".repeat(500);
+    let e = without_patch("post-tool-use-edit-replace-all.json", |v| {
+        v["tool_input"]["old_string"] = "x".into();
+        v["tool_input"]["new_string"] = new.clone().into();
+        v["tool_response"]["originalFile"] = original.clone().into();
+    });
+    let payload = original.len() + new.len() + 1;
+    let lines: usize = e
+        .edits
+        .iter()
+        .map(|x| x.inserted.len() + x.removed.len())
+        .sum();
+    assert!(
+        lines <= payload,
+        "{lines} lines from a {payload}-byte payload"
+    );
+    // What it does claim is in the file: the new lines, once.
+    assert_eq!(e.edits[0].inserted.len(), 500);
+}
+
 #[test]
 fn a_codex_patch_counts_only_when_it_applied() {
     let recorded = |response: serde_json::Value| {

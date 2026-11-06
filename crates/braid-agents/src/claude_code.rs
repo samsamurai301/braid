@@ -197,19 +197,25 @@ fn edit(tool: &str, input: &Value, response: Option<&Value>, path: PathBuf) -> O
                 .unwrap_or(false),
         )]
     };
-    let original = resp.get("originalFile").and_then(|x| x.as_str());
+    if let Some(before) = resp.get("originalFile").and_then(|x| x.as_str())
+        && let Some(after) = replay(before, &pairs)
+    {
+        let (inserted, removed) = braid_prov::inserted_lines(before, &after);
+        return Some(FileEdit {
+            path,
+            inserted,
+            removed,
+            base: EditBase::Exact,
+        });
+    }
+    // No file to replay on, or too costly: each pair's own lines, once. That
+    // may claim fewer lines than a replace_all wrote, never more.
     let mut inserted = Vec::new();
     let mut removed = Vec::new();
-    for (old, new, all) in pairs {
-        let times = match (all, original) {
-            (true, Some(text)) if !old.is_empty() => text.matches(old.as_str()).count().max(1),
-            _ => 1,
-        };
-        let (ins, rem) = braid_prov::inserted_lines(&old, &new);
-        for _ in 0..times {
-            inserted.extend(ins.iter().cloned());
-            removed.extend(rem.iter().cloned());
-        }
+    for (old, new, _) in &pairs {
+        let (ins, rem) = braid_prov::inserted_lines(old, new);
+        inserted.extend(ins);
+        removed.extend(rem);
     }
     Some(FileEdit {
         path,
@@ -217,4 +223,49 @@ fn edit(tool: &str, input: &Value, response: Option<&Value>, path: PathBuf) -> O
         removed,
         base: EditBase::Exact,
     })
+}
+
+/// The file after `pairs` (old, new, replace_all), replayed in order on the
+/// file before them, so a replace_all inside lines claims the whole lines
+/// it changed, as the structured patch does. Parsing runs before the hook's
+/// reply, so the work stays proportional to the payload: `None` when the
+/// text would grow past twice what the payload carries (a short string
+/// replaced everywhere by a long one), when replaying would scan more than
+/// eight times that, or when an `old_string` isn't there to replace.
+fn replay(before: &str, pairs: &[(String, String, bool)]) -> Option<String> {
+    let carried = before.len()
+        + pairs
+            .iter()
+            .map(|(o, n, _)| o.len() + n.len())
+            .sum::<usize>();
+    let mut budget = 8 * carried;
+    let mut text = before.to_string();
+    for (old, new, all) in pairs {
+        if old.is_empty() {
+            // Only creates a file.
+            if !text.is_empty() {
+                return None;
+            }
+            text.clone_from(new);
+            continue;
+        }
+        budget = budget.checked_sub(2 * text.len())?;
+        let n = if *all {
+            text.matches(old.as_str()).count()
+        } else {
+            usize::from(text.contains(old.as_str()))
+        };
+        if n == 0
+            || (text.len() - n * old.len()).saturating_add(n.saturating_mul(new.len()))
+                > 2 * carried
+        {
+            return None;
+        }
+        text = if *all {
+            text.replace(old.as_str(), new)
+        } else {
+            text.replacen(old.as_str(), new, 1)
+        };
+    }
+    Some(text)
 }
