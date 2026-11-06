@@ -449,3 +449,103 @@ fn a_settings_file_braid_made_goes_when_only_braids_hooks_were_in_it() {
     ok(&env.braid(&["uninstall", "--yes"]));
     assert!(!env.settings().exists());
 }
+
+/// Puts the braid binary at `to` (a hard link, or a copy across file
+/// systems), as an install or an upgrade would.
+fn place_binary(to: &Path) {
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    let from = Path::new(env!("CARGO_BIN_EXE_braid"));
+    if std::fs::hard_link(from, to).is_err() {
+        std::fs::copy(from, to).unwrap();
+    }
+}
+
+/// Every command Braid's hooks run, in both settings files and the git
+/// hooks.
+fn hook_commands(env: &Env) -> Vec<String> {
+    let mut out = Vec::new();
+    for path in [env.settings(), env.codex()] {
+        let doc: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+        for list in doc["hooks"].as_object().unwrap().values() {
+            for entry in list.as_array().unwrap() {
+                for h in entry["hooks"].as_array().unwrap() {
+                    out.push(h["command"].as_str().unwrap().to_string());
+                }
+            }
+        }
+    }
+    for hook in ["post-commit", "post-rewrite", "post-merge"] {
+        let script = read(&env.git_hook(hook));
+        let exec = script.lines().find(|l| l.starts_with("exec ")).unwrap();
+        out.push(exec.trim_start_matches("exec ").to_string());
+    }
+    out
+}
+
+#[test]
+fn installing_from_a_moved_binary_points_every_hook_at_it() {
+    let env = Env::new();
+    let original = "{\n  \"model\": \"opus\"\n}\n";
+    env.write_settings(original);
+    let old = env.base.join("old/bin/braid");
+    place_binary(&old);
+    ok(&env.braid_at(&old, &["install", "--yes"]));
+    // The binary moves; the old one is gone.
+    let new = env.base.join("new/bin/braid");
+    place_binary(&new);
+    std::fs::remove_file(&old).unwrap();
+
+    let out = ok(&env.braid_at(&new, &["install", "--yes"]));
+    assert!(
+        out.contains("update Braid's 10 hooks that run another braid binary"),
+        "{out}"
+    );
+    assert!(out.contains("update the post-commit git hook"), "{out}");
+    let commands = hook_commands(&env);
+    assert_eq!(commands.len(), 10 + 8 + 3);
+    let new_path = new.display().to_string();
+    for c in &commands {
+        assert!(c.starts_with(&format!("{new_path} ")), "{c}");
+    }
+    assert!(!read(&env.settings()).contains("old/bin"));
+    // Nobody else touched the file, so uninstall still restores it exactly.
+    ok(&env.braid_at(&new, &["uninstall", "--yes"]));
+    assert_eq!(read(&env.settings()), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_call_a_package_managers_link_not_its_versioned_folder() {
+    // Homebrew's layout: bin/braid links to Cellar/braid/<version>/bin/braid,
+    // and an upgrade deletes that versioned folder.
+    let env = Env::new();
+    place_binary(&env.base.join("brew/Cellar/braid/0.2.0/bin/braid"));
+    let bin = env.base.join("brew/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("../Cellar/braid/0.2.0/bin/braid", bin.join("braid")).unwrap();
+    let link = bin.join("braid").display().to_string();
+
+    // Run by its path.
+    ok(&env.braid_at(&bin.join("braid"), &["install", "--yes"]));
+    for c in hook_commands(&env) {
+        assert!(c.starts_with(&format!("{link} ")), "{c}");
+    }
+    ok(&env.braid_at(&bin.join("braid"), &["uninstall", "--yes"]));
+
+    // Run by name, found on PATH, as a shell does.
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let out = env
+        .cmd("braid")
+        .env("PATH", &path)
+        .args(["install", "--yes"])
+        .output()
+        .unwrap();
+    ok(&out);
+    for c in hook_commands(&env) {
+        assert!(c.starts_with(&format!("{link} ")), "{c}");
+    }
+}

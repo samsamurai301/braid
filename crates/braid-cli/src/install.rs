@@ -168,8 +168,30 @@ fn hook_command(exe: &Path, agent: &str) -> String {
     format!("{} hook {agent}", shell_quote(exe))
 }
 
+/// Undoes `shell_quote`; None for anything it wouldn't have written.
+fn shell_unquote(s: &str) -> Option<String> {
+    match s.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(inner) => Some(inner.replace("'\\''", "'")),
+        None => s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+".contains(&b))
+            .then(|| s.to_string()),
+    }
+}
+
+/// Whether a hook command is one `hook_command` wrote, for any path to a
+/// braid binary: install points those at the current binary and uninstall
+/// takes them out, so a command of the user's that merely mentions braid
+/// (`~/bin/braid-log hook codex`) must not count.
 fn is_ours(command: &str, agent: &str) -> bool {
-    command.contains("braid") && command.ends_with(&format!(" hook {agent}"))
+    command
+        .strip_suffix(&format!(" hook {agent}"))
+        .and_then(shell_unquote)
+        .is_some_and(|program| {
+            Path::new(&program)
+                .file_name()
+                .is_some_and(|n| n == "braid" || n == "braid.exe")
+        })
 }
 
 /// One of Braid's entries, matcher first as both agents' docs write it.
@@ -200,18 +222,29 @@ fn braid_commands<'a>(
         .collect()
 }
 
-/// Adds Braid's hook to every event of a settings file. The file changes
-/// only where Braid's entries go: its layout, key order, numbers and escapes
-/// stay as they are, and new lines follow its indentation. Returns None when
-/// every hook is in place already, and also what Braid made, so uninstall
-/// can take out exactly that.
+/// What `add_hooks` did to a settings file.
+struct Added {
+    text: String,
+    /// What Braid made, so uninstall can take out exactly that.
+    created: Created,
+    /// Events that got Braid's hook.
+    events: Vec<String>,
+    /// Braid's hooks that ran another path to braid and now run `command`.
+    repointed: usize,
+}
+
+/// Adds Braid's hook to every event of a settings file, and points Braid's
+/// hooks that are there already at `command` (after the binary moved, say).
+/// The file changes only where Braid's entries are: its layout, key order,
+/// numbers and escapes stay as they are, and new lines follow its
+/// indentation. None when every hook is in place already.
 fn add_hooks(
     text: &str,
     events: &[(&str, bool)],
     matcher: &str,
     command: &str,
     agent: &str,
-) -> anyhow::Result<Option<(String, Created)>> {
+) -> anyhow::Result<Option<Added>> {
     let entry = |takes_matcher: bool| hook_entry(command, takes_matcher.then_some(matcher));
     let all = || -> (serde_json::Map<String, Value>, Created) {
         let mut hooks = serde_json::Map::new();
@@ -225,9 +258,15 @@ fn add_hooks(
         }
         (hooks, created)
     };
+    let names = || events.iter().map(|(e, _)| e.to_string()).collect();
     if text.bytes().all(|b| b.is_ascii_whitespace()) {
         let (hooks, created) = all();
-        return Ok(Some((to_text(&json!({ "hooks": hooks })), created)));
+        return Ok(Some(Added {
+            text: to_text(&json!({ "hooks": hooks })),
+            created,
+            events: names(),
+            repointed: 0,
+        }));
     }
     let root = jsontext::parse(text).context("isn't valid JSON; fix it first")?;
     if root.members().is_none() {
@@ -235,6 +274,8 @@ fn add_hooks(
     }
     let style = jsontext::Style::detect(text, &root);
     let mut edits = Vec::new();
+    let mut added = Vec::new();
+    let mut repointed = 0;
     let created = match root.get("hooks") {
         None => {
             let (hooks, created) = all();
@@ -244,6 +285,7 @@ fn add_hooks(
                 &[(Some("hooks"), Value::Object(hooks))],
                 &style,
             ));
+            added = names();
             created
         }
         Some(hooks) => {
@@ -256,18 +298,27 @@ fn add_hooks(
                 let Some(list) = hooks.get(event) else {
                     created.events.insert(event.to_string());
                     new_events.push((Some(*event), json!([entry(*takes_matcher)])));
+                    added.push(event.to_string());
                     continue;
                 };
                 let Some(entries) = list.elements() else {
                     bail!("its \"hooks\".\"{event}\" isn't a list; fix it first");
                 };
-                if braid_commands(text, entries, agent).is_empty() {
+                let ours = braid_commands(text, entries, agent);
+                if ours.is_empty() {
                     edits.push(jsontext::append(
                         text,
                         list,
                         &[(None, entry(*takes_matcher))],
                         &style,
                     ));
+                    added.push(event.to_string());
+                }
+                for c in ours {
+                    if c.as_str(text).as_deref() != Some(command) {
+                        edits.push(jsontext::replace(c, &Value::String(command.into())));
+                        repointed += 1;
+                    }
                 }
             }
             if !new_events.is_empty() {
@@ -279,8 +330,12 @@ fn add_hooks(
     if edits.is_empty() {
         return Ok(None);
     }
-    let after = jsontext::apply(text, edits).context("Braid couldn't edit it")?;
-    Ok(Some((after, created)))
+    Ok(Some(Added {
+        text: jsontext::apply(text, edits).context("Braid couldn't edit it")?,
+        created,
+        events: added,
+        repointed,
+    }))
 }
 
 /// Takes `agent`'s Braid hooks out of a settings file, and the entries,
@@ -415,23 +470,32 @@ fn json_change(
             .with_context(|| format!("{} isn't valid JSON; fix it first", path.display()))?,
     };
     let command = hook_command(exe, agent);
-    let Some((after, created)) = add_hooks(text, events, matcher, &command, agent)
+    let Some(added) = add_hooks(text, events, matcher, &command, agent)
         .with_context(|| path.display().to_string())?
     else {
         return Ok(None);
     };
-    let names: Vec<&str> = events.iter().map(|(e, _)| *e).collect();
+    let mut what = Vec::new();
+    if !added.events.is_empty() {
+        what.push(format!(
+            "add hooks for {} that run `{command}`",
+            added.events.join(", ")
+        ));
+    }
+    if added.repointed > 0 {
+        what.push(format!(
+            "update Braid's {} hook{} that run another braid binary to run `{command}`",
+            added.repointed,
+            if added.repointed == 1 { "" } else { "s" }
+        ));
+    }
     Ok(Some(Change {
-        what: format!(
-            "{}: add hooks for {} that run `{command}`",
-            name,
-            names.join(", ")
-        ),
+        what: format!("{name}: {}", what.join("; ")),
         path,
         kind,
         before,
-        after: after.into_bytes(),
-        created,
+        after: added.text.into_bytes(),
+        created: added.created,
     }))
 }
 
@@ -560,12 +624,62 @@ fn plan(exe: &Path) -> anyhow::Result<Plan> {
     Ok(plan)
 }
 
-/// The braid binary as hooks should call it.
+/// The braid binary as hooks should call it: the path it was run by, when
+/// that leads to this very binary, else where the binary really is.
+///
+/// Package managers keep the binary in a versioned folder and link to it
+/// from a stable one (Homebrew: `bin/braid` -> `../Cellar/braid/0.2.0/bin/
+/// braid`), and an upgrade deletes the versioned folder and moves the link.
+/// Resolving the link would write the versioned path into every hook, and
+/// they would all break at the next upgrade; the link the user runs is the
+/// path the package manager keeps working.
 fn exe() -> PathBuf {
-    std::env::current_exe()
+    let real = std::env::current_exe()
         .ok()
-        .and_then(|p| p.canonicalize().ok())
-        .unwrap_or_else(|| PathBuf::from("braid"))
+        .and_then(|p| p.canonicalize().ok());
+    let invoked = match (std::env::args_os().next(), std::env::current_dir()) {
+        (Some(argv0), Ok(cwd)) => invoked_path(&argv0, std::env::var_os("PATH"), &cwd),
+        _ => None,
+    };
+    choose_exe(real, invoked)
+}
+
+fn choose_exe(real: Option<PathBuf>, invoked: Option<PathBuf>) -> PathBuf {
+    match (real, invoked) {
+        (Some(real), Some(invoked)) if invoked.canonicalize().ok().as_ref() == Some(&real) => {
+            invoked
+        }
+        (Some(real), _) => real,
+        (None, _) => PathBuf::from("braid"),
+    }
+}
+
+/// The path `argv0` names, as the shell found it: itself when it has a
+/// folder in it, else the first match on PATH. The folder is resolved (so
+/// `./braid` and `../bin/braid` become absolute); the file name, which may
+/// be a link, is kept.
+fn invoked_path(
+    argv0: &std::ffi::OsStr,
+    path_var: Option<std::ffi::OsString>,
+    cwd: &Path,
+) -> Option<PathBuf> {
+    let p = Path::new(argv0);
+    let has_folder = p.parent().is_some_and(|d| !d.as_os_str().is_empty());
+    let found = if has_folder {
+        cwd.join(p)
+    } else {
+        std::env::split_paths(&path_var?)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(p))
+            .find(|candidate| candidate.is_file())?
+    };
+    Some(
+        found
+            .parent()?
+            .canonicalize()
+            .ok()?
+            .join(found.file_name()?),
+    )
 }
 
 fn install_dir() -> anyhow::Result<PathBuf> {
@@ -1404,6 +1518,15 @@ mod jsontext {
         }
     }
 
+    /// Puts `value` (a scalar) where `node` is.
+    pub fn replace(node: &Node, value: &Value) -> Edit {
+        Edit {
+            start: node.start,
+            end: node.end,
+            text: value.to_string(),
+        }
+    }
+
     /// Takes children (by position, in order) out of an object or array,
     /// with their commas: the opposite of `append`.
     pub fn remove(node: &Node, which: &[usize]) -> Vec<Edit> {
@@ -1453,7 +1576,9 @@ mod tests {
     const CMD: &str = "/usr/local/bin/braid hook claude-code";
 
     fn add(text: &str) -> Option<(String, Created)> {
-        add_hooks(text, &CLAUDE_EVENTS, "*", CMD, "claude-code").unwrap()
+        add_hooks(text, &CLAUDE_EVENTS, "*", CMD, "claude-code")
+            .unwrap()
+            .map(|a| (a.text, a.created))
     }
 
     #[test]
@@ -1577,6 +1702,62 @@ mod tests {
             "'/Applications/My Braid.app/braid'"
         );
         assert!(is_ours("'/x y/braid' hook codex", "codex"));
+        assert!(is_ours("'/it'\\''s/braid' hook codex", "codex"));
+        assert!(is_ours("braid hook codex", "codex"));
         assert!(!is_ours("other hook codex", "codex"));
+        assert!(!is_ours("/usr/local/bin/braid hook claude-code", "codex"));
+        // The user's own commands that only mention braid.
+        assert!(!is_ours("/home/ana/bin/braid-log hook codex", "codex"));
+        assert!(!is_ours("/opt/braid/bin/tee hook codex", "codex"));
+        assert!(!is_ours("echo braid hook codex", "codex"));
+    }
+
+    #[test]
+    fn hooks_of_an_older_path_are_pointed_at_this_one() {
+        let old = "/old/bin/braid hook claude-code";
+        let text = format!(
+            "{{\n  \"hooks\": {{\n    \"Stop\": [\n      {{\n        \"hooks\": [\n          {{ \"type\": \"command\", \"command\": \"{old}\", \"timeout\": 5 }}\n        ]\n      }}\n    ]\n  }}\n}}\n"
+        );
+        let added = add_hooks(&text, &[("Stop", false)], "*", CMD, "claude-code")
+            .unwrap()
+            .unwrap();
+        assert_eq!(added.text, text.replace(old, CMD));
+        assert_eq!(added.repointed, 1);
+        assert!(added.events.is_empty());
+        let user = text.replace(old, "/home/ana/bin/braid-log hook claude-code");
+        let added = add_hooks(&user, &[("Stop", false)], "*", CMD, "claude-code")
+            .unwrap()
+            .unwrap();
+        assert!(added.text.contains("braid-log"), "{}", added.text);
+        assert_eq!((added.repointed, added.events.len()), (0, 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hooks_call_braid_by_the_path_it_was_run_by() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let real = base.join("Cellar/braid/0.2.0/bin/braid");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "").unwrap();
+        let bin = base.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(&real, bin.join("braid")).unwrap();
+        std::fs::write(bin.join("other"), "").unwrap();
+        let path = std::env::join_paths([Path::new("relative"), &base, &bin]).ok();
+        let invoked = |argv0: &str| invoked_path(argv0.as_ref(), path.clone(), &base);
+
+        assert_eq!(invoked("braid"), Some(bin.join("braid")));
+        assert_eq!(invoked("./bin/braid"), Some(bin.join("braid")));
+        assert_eq!(invoked("bin/../bin/braid"), Some(bin.join("braid")));
+        assert_eq!(invoked("nothing"), None);
+        // The link when it leads to the running binary, else the binary.
+        assert_eq!(
+            choose_exe(Some(real.clone()), invoked("braid")),
+            bin.join("braid")
+        );
+        assert_eq!(choose_exe(Some(real.clone()), invoked("other")), real);
+        assert_eq!(choose_exe(Some(real.clone()), None), real);
+        assert_eq!(choose_exe(None, invoked("braid")), PathBuf::from("braid"));
     }
 }
