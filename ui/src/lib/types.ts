@@ -65,11 +65,41 @@ export interface Session {
   focusable: boolean;
 }
 
+/** One worktree of a workspace repo (never its main checkout). */
+export interface Worktree {
+  /** Braid's ID (a ULID), or the path when Braid has no record. */
+  id: string;
+  /** The repo node. */
+  repo: string;
+  repo_name: string;
+  /** The folder name. */
+  name: string;
+  path: string;
+  branch: string | null;
+  base: string | null;
+  /** On disk but off the map. */
+  parked: boolean;
+  /** The folder is gone. */
+  missing: boolean;
+  locked: boolean;
+  /** Braid created it and its branch. */
+  braid: boolean;
+  setup: 'running' | 'ok' | 'failed' | null;
+  setup_code: number | null;
+  setup_log: string | null;
+  changed: number;
+  ahead: number | null;
+  behind: number | null;
+  /** Unix seconds; 0 when unknown. */
+  created: number;
+}
+
 export type ServerMsg =
   | { t: 'snapshot'; ws: string; version: number; root: string; world: [number, number]; nodes: MapNode[] }
   | { t: 'diff'; ws: string; from: number; to: number; upserts: MapNode[]; removes: string[] }
   | { t: 'nodes'; ws: string; version: number; nodes: MapNode[] }
   | { t: 'sessions'; ws: string; sessions: Session[] }
+  | { t: 'worktrees'; ws: string; worktrees: Worktree[] }
   | { t: 'error'; message: string };
 
 export type ClientMsg =

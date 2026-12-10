@@ -1,3 +1,4 @@
+import { existsSync, writeFileSync } from 'node:fs';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 const token = process.env.BRAID_TOKEN ?? '';
@@ -252,6 +253,116 @@ test.describe('agents', () => {
       await page.screenshot({ path: `test-results/ai-share-${scheme}.png` });
       await page.keyboard.press('1');
       await expect(page.getByRole('button', { name: 'Changes' })).toHaveAttribute('aria-pressed', 'true');
+    });
+  }
+});
+
+// Worktree per task: create, park, unpark and remove from the panel, by
+// keyboard alone. Removal asks first when it would lose work, and says what.
+
+interface WireWorktree {
+  name: string;
+  path: string;
+  parked: boolean;
+}
+
+async function worktrees(request: APIRequestContext): Promise<{ ws: string; list: WireWorktree[] }> {
+  const res = await request.get('/v1/workspaces', { headers: auth });
+  const [info] = (await res.json()) as { id: string }[];
+  if (!info) throw new Error('no workspace served');
+  const list = await request.get(`/v1/worktrees?ws=${info.id}&fresh=true`, { headers: auth });
+  expect(list.status()).toBe(200);
+  return { ws: info.id, list: (await list.json()) as WireWorktree[] };
+}
+
+test.describe('worktrees', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  test.afterAll(async ({ request }) => {
+    // Leave nothing behind, even when a test failed halfway.
+    const { ws, list } = await worktrees(request);
+    for (const w of list.filter((x) => x.name.startsWith(`e2e-${run}`))) {
+      await request.post('/v1/worktrees/remove', { headers: auth, data: { ws, path: w.path, force: true } });
+    }
+  });
+
+  for (const scheme of ['light', 'dark'] as const) {
+    test(`a worktree per task, by keyboard alone in ${scheme}`, async ({ page, request }) => {
+      const errors = await open(page, scheme, 1440);
+      const name = `e2e-${run}-${scheme}`;
+      await page.getByRole('application').focus();
+      await page.keyboard.press('w');
+      const panel = page.getByRole('complementary', { name: 'Agents' });
+      const tab = panel.getByRole('tab', { name: /Worktrees/ });
+      await expect(tab).toBeFocused();
+      await expect(tab).toHaveAttribute('aria-selected', 'true');
+
+      // The selected tab, then Close, then "New worktree".
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      await expect(panel.getByRole('button', { name: 'New worktree' })).toBeFocused();
+      await page.keyboard.press('Enter');
+      const form = panel.getByRole('form', { name: 'New worktree' });
+      await expect(form.getByRole('textbox', { name: 'Task' })).toBeFocused();
+      await page.keyboard.type(`E2E ${run} ${scheme}`);
+      await expect(form).toContainText(`braid/${name}`);
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      // CI checks out a detached commit with no default branch: start from it.
+      await expect(form.getByRole('textbox', { name: 'From' })).toBeFocused();
+      await page.keyboard.type('HEAD');
+      await page.keyboard.press('Enter');
+      await expect(panel.getByRole('status').first()).toContainText(`Created`);
+      const card = panel.getByRole('listitem').filter({ has: page.getByRole('heading', { name }) });
+      await expect(card).toHaveCount(1);
+      await expect(card).toContainText(`braid/${name}`);
+      await expect(card).toContainText('No changes yet');
+      await page.screenshot({ path: `test-results/worktrees-${scheme}.png` });
+
+      // Park: it leaves the list for "Parked", and comes back.
+      await card.getByRole('button', { name: 'Park' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(panel).toContainText(`Parked`);
+      await expect(panel.getByRole('list', { name: 'Worktrees' }).getByRole('heading', { name })).toHaveCount(0);
+      const parked = panel.getByRole('button', { name: /^Parked/ });
+      await parked.focus();
+      await page.keyboard.press('Enter');
+      await expect(parked).toHaveAttribute('aria-expanded', 'true');
+      const inParked = panel.getByRole('list', { name: 'Parked worktrees' }).getByRole('listitem').filter({ hasText: name });
+      await inParked.getByRole('button', { name: 'Unpark' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(panel.getByRole('list', { name: 'Worktrees' }).getByRole('heading', { name })).toHaveCount(1);
+      // Focus followed it back.
+      await expect(card.getByRole('button', { name: 'Park' })).toBeFocused();
+
+      // An uncommitted file: removal refuses, names it, and asks.
+      const { list } = await worktrees(request);
+      const made = list.find((w) => w.name === name);
+      expect(made?.parked).toBe(false);
+      if (!made) return;
+      writeFileSync(`${made.path}/e2e-note.txt`, 'unsaved work\n');
+      await card.getByRole('button', { name: 'Remove worktree' }).focus();
+      await page.keyboard.press('Enter');
+      const confirm = card.getByRole('group', { name: `Confirm removing ${name}` });
+      await expect(confirm).toContainText('1 uncommitted change');
+      await expect(confirm).toContainText('e2e-note.txt');
+      // The safe choice has focus; losing work takes a deliberate step.
+      await expect(confirm.getByRole('button', { name: 'Keep it' })).toBeFocused();
+      await page.screenshot({ path: `test-results/worktree-remove-${scheme}.png` });
+      await page.keyboard.press('Shift+Tab');
+      await expect(confirm.getByRole('button', { name: 'Remove anyway' })).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(panel.getByRole('status').first()).toContainText(`and its branch braid/${name}`);
+      await expect(card).toHaveCount(0);
+      expect(existsSync(made.path)).toBe(false);
+      expect((await worktrees(request)).list.some((w) => w.name === name)).toBe(false);
+
+      await page.keyboard.press('Escape');
+      await expect(panel).toBeHidden();
+      // The browser logs braidd's 409 (removal would lose work) as an error;
+      // that answer is the point of the test, anything else isn't.
+      expect(errors.filter((e) => !e.includes('409 (Conflict)'))).toEqual([]);
+      expect(errors.filter((e) => e.includes('409 (Conflict)'))).toHaveLength(1);
     });
   }
 });

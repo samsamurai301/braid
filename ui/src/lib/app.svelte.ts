@@ -4,9 +4,10 @@ import { api, currentToken, signIn } from './api.ts';
 import { Graph } from './graph.ts';
 import type { LensId } from './map/lens.ts';
 import { Stream, type StreamStatus } from './stream.ts';
-import type { ServerMsg, Session, WorkspaceInfo } from './types.ts';
+import type { ServerMsg, Session, WorkspaceInfo, Worktree } from './types.ts';
 
 export type Theme = 'system' | 'light' | 'dark';
+export type AgentsTab = 'inbox' | 'fleet' | 'worktrees';
 export type Phase = 'starting' | 'signin' | 'expired' | 'unreachable' | 'empty' | 'ready';
 
 export interface MapControls {
@@ -47,9 +48,13 @@ class App {
   paletteMode = $state<'search' | 'workspaces'>('search');
   /** Agent sessions in this workspace, as the daemon last sent them. */
   sessions = $state<Session[]>([]);
-  /** The floating agents panel (inbox and fleet). */
+  /** Worktrees of this workspace's repos, as the daemon last sent them. */
+  worktrees = $state<Worktree[]>([]);
+  /** The floating agents panel (inbox, fleet and worktrees). */
   agents = $state(false);
-  agentsTab = $state<'inbox' | 'fleet'>('inbox');
+  agentsTab = $state<AgentsTab>('inbox');
+  /** Set to open the worktrees tab with its "New worktree" form showing. */
+  worktreeForm = $state(false);
   /** The session last picked from a marker or a card. */
   session = $state<string | null>(null);
 
@@ -101,6 +106,7 @@ class App {
     this.hovered = null;
     this.panel = false;
     this.sessions = [];
+    this.worktrees = [];
     this.session = null;
     this.ws = id;
     this.phase = 'ready';
@@ -122,6 +128,10 @@ class App {
     }
     if (msg.t === 'sessions') {
       if (msg.ws === this.ws) this.sessions = msg.sessions;
+      return;
+    }
+    if (msg.t === 'worktrees') {
+      if (msg.ws === this.ws) this.worktrees = msg.worktrees;
       return;
     }
     if (this.graph.apply(msg) === 'gap') {
@@ -180,7 +190,7 @@ class App {
   }
 
   /** Opens the agents panel on a tab. */
-  openAgents(tab: 'inbox' | 'fleet' = this.agentsTab): void {
+  openAgents(tab: AgentsTab = this.agentsTab): void {
     this.agentsTab = tab;
     this.agents = true;
   }
@@ -195,6 +205,61 @@ class App {
   /** Brings the session's terminal forward. Answering happens there. */
   async jump(id: string): Promise<{ focused: boolean; message: string; cwd: string }> {
     return api(`/v1/sessions/${encodeURIComponent(id)}/focus`, { method: 'POST' });
+  }
+
+  /** Opens the worktrees tab at its "New worktree" form. */
+  newWorktree(): void {
+    this.worktreeForm = true;
+    this.openAgents('worktrees');
+  }
+
+  /** Reads every worktree now, not from braidd's last read. */
+  async loadWorktrees(): Promise<void> {
+    const ws = this.ws;
+    if (!ws) return;
+    const list = await api<Worktree[]>(`/v1/worktrees?ws=${encodeURIComponent(ws)}&fresh=true`);
+    if (this.ws === ws) this.worktrees = list;
+  }
+
+  /** Gives a task its own worktree and branch; braidd runs the repo's setup. */
+  async createWorktree(repo: string, name: string, from: string): Promise<Worktree> {
+    const wt = await api<Worktree>('/v1/worktrees', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ws: this.ws, repo, name, from: from.trim() || null }),
+    });
+    // The next worktrees frame says the same; show it now.
+    if (!this.worktrees.some((w) => w.path === wt.path)) this.worktrees = [...this.worktrees, wt];
+    return wt;
+  }
+
+  async parkWorktree(w: Worktree, parked: boolean): Promise<void> {
+    await this.worktreeCall('park', { path: w.path, parked });
+    this.worktrees = this.worktrees.map((x) => (x.path === w.path ? { ...x, parked } : x));
+  }
+
+  async setupWorktree(w: Worktree): Promise<void> {
+    await this.worktreeCall('setup', { path: w.path });
+    this.worktrees = this.worktrees.map((x) => (x.path === w.path ? { ...x, setup: 'running' } : x));
+  }
+
+  /** Removes it and the branch Braid made for it. Without `force`, braidd
+   * refuses (409) while anything would be lost. */
+  async removeWorktree(w: Worktree, force: boolean): Promise<{ deleted_branch: string | null; kept_branch: string | null }> {
+    const r = await this.worktreeCall<{ deleted_branch: string | null; kept_branch: string | null }>('remove', {
+      path: w.path,
+      force,
+    });
+    this.worktrees = this.worktrees.filter((x) => x.path !== w.path);
+    return r;
+  }
+
+  private worktreeCall<T = unknown>(action: string, body: object): Promise<T> {
+    return api<T>(`/v1/worktrees/${action}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ws: this.ws, ...body }),
+    });
   }
 
   async tidy(): Promise<void> {

@@ -48,6 +48,7 @@ export class Graph {
         this.version = msg.to;
         return 'ok';
       case 'sessions':
+      case 'worktrees':
       case 'error':
         return 'ok';
     }

@@ -50,6 +50,14 @@
         run: () => app.openAgents('inbox'),
       },
       { id: 'a:fleet', label: 'Show the fleet', kind: 'action', run: () => app.openAgents('fleet') },
+      { id: 'a:worktrees', label: 'Show worktrees', hint: 'W', kind: 'action', run: () => app.openAgents('worktrees') },
+      {
+        id: 'a:new-worktree',
+        label: 'New worktree',
+        detail: 'A worktree and branch for one task, set up and ready for an agent.',
+        kind: 'action',
+        run: () => app.newWorktree(),
+      },
       {
         id: 'a:panel',
         label: app.panel ? 'Hide details' : 'Show details',

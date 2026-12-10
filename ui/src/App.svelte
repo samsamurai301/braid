@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { app } from './lib/app.svelte.ts';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import DetailsPanel from './lib/components/DetailsPanel.svelte';
@@ -149,6 +149,18 @@
         if (!app.agents) app.openAgents();
         else if (target?.closest?.('.agents')) app.agents = false;
         else document.querySelector<HTMLElement>('.agents [role="tab"][aria-selected="true"]')?.focus();
+        break;
+      case 'w':
+      case 'W':
+        // Straight to the worktrees tab of the agents panel.
+        if (app.agents && app.agentsTab === 'worktrees' && target?.closest?.('.agents')) app.agents = false;
+        else if (!app.agents) app.openAgents('worktrees');
+        else {
+          app.agentsTab = 'worktrees';
+          void tick().then(() =>
+            document.querySelector<HTMLElement>('.agents [role="tab"][aria-selected="true"]')?.focus(),
+          );
+        }
         break;
       case 'Escape':
         if (app.agents && target?.closest?.('.agents')) app.agents = false;

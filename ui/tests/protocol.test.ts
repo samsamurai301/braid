@@ -6,6 +6,7 @@ import type { MapNode, ServerMsg } from '../src/lib/types.ts';
 
 const fixture = new URL('../../crates/braid-stream/tests/fixtures/snapshot.msgpack', import.meta.url);
 const sessionsFixture = new URL('../../crates/braid-stream/tests/fixtures/sessions.msgpack', import.meta.url);
+const worktreesFixture = new URL('../../crates/braid-stream/tests/fixtures/worktrees.msgpack', import.meta.url);
 
 function node(id: string, kind: MapNode['kind'], parent: string | null, name: string, changes = 0): MapNode {
   return { id, kind, parent, name, path: name, lines: 10, files: kind === 'file' ? 1 : 0, changes, binary: false, kids: 0, rect: [0, 0, 10, 10], ai: 0, mixed: 0, human: 0 };
@@ -50,6 +51,40 @@ describe('the sessions frame', () => {
       focusable: true,
     });
     expect(cx).toMatchObject({ agent: 'codex', state: 'working', model: null, reason: null, inbox: false });
+    const g = new Graph();
+    expect(g.apply(msg)).toBe('ok');
+    expect(g.nodes.size).toBe(0);
+  });
+});
+
+describe('the worktrees frame', () => {
+  it('decodes the worktrees braid-stream encodes, and leaves the map alone', () => {
+    const msg = decode(readFileSync(worktreesFixture)) as ServerMsg;
+    expect(msg.t).toBe('worktrees');
+    if (msg.t !== 'worktrees') return;
+    expect(msg.ws).toBe('01J0WS');
+    const [cart, probe] = msg.worktrees;
+    expect(cart).toEqual({
+      id: '01JWORKTREE1',
+      repo: 'R',
+      repo_name: 'web',
+      name: 'cart',
+      path: '/home/dev/acme/web.worktrees/cart',
+      branch: 'braid/cart',
+      base: 'main',
+      parked: false,
+      missing: false,
+      locked: false,
+      braid: true,
+      setup: 'failed',
+      setup_code: 1,
+      setup_log: '/home/dev/.braid/logs/setup/web/cart.log',
+      changed: 3,
+      ahead: 2,
+      behind: 0,
+      created: 1_793_900_000,
+    });
+    expect(probe).toMatchObject({ name: 'probe', braid: false, parked: true, base: null, setup: null, ahead: null });
     const g = new Graph();
     expect(g.apply(msg)).toBe('ok');
     expect(g.nodes.size).toBe(0);

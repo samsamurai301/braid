@@ -12,9 +12,10 @@
     title,
   } from '../agents.ts';
   import { ApiError } from '../api.ts';
-  import { app } from '../app.svelte.ts';
+  import { app, type AgentsTab } from '../app.svelte.ts';
   import { formatNumber } from '../format.ts';
   import type { Session } from '../types.ts';
+  import WorktreesTab from './WorktreesTab.svelte';
 
   let now = $state(Date.now());
   /** What happened after "Jump to session", per session. */
@@ -22,6 +23,11 @@
 
   const inbox = $derived(inboxOrder(app.sessions));
   const fleet = $derived(fleetOrder(app.sessions));
+  const tabs = $derived<{ id: AgentsTab; label: string; n: number }[]>([
+    { id: 'inbox', label: 'Inbox', n: inbox.length },
+    { id: 'fleet', label: 'Fleet', n: fleet.length },
+    { id: 'worktrees', label: 'Worktrees', n: app.worktrees.filter((w) => !w.parked).length },
+  ]);
 
   let panel: HTMLElement;
 
@@ -79,13 +85,13 @@
   }
 
   function tabKey(e: KeyboardEvent): void {
-    const tabs = ['inbox', 'fleet'] as const;
-    const i = tabs.indexOf(app.agentsTab);
-    const to: Record<string, number> = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 };
+    const ids = tabs.map((t) => t.id);
+    const i = ids.indexOf(app.agentsTab);
+    const to: Record<string, number> = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: ids.length - 1 };
     const next = to[e.key];
     if (next === undefined) return;
     e.preventDefault();
-    app.agentsTab = tabs[(next + tabs.length) % tabs.length] ?? 'inbox';
+    app.agentsTab = ids[(next + ids.length) % ids.length] ?? 'inbox';
     void tick().then(focusTab);
   }
 
@@ -97,7 +103,7 @@
 <aside class="agents" aria-label="Agents" bind:this={panel}>
   <header>
     <div class="tabs" role="tablist" aria-label="Agents">
-      {#each [{ id: 'inbox', label: 'Inbox', n: inbox.length }, { id: 'fleet', label: 'Fleet', n: fleet.length }] as t (t.id)}
+      {#each tabs as t (t.id)}
         <button
           id="agents-tab-{t.id}"
           class="tab"
@@ -105,7 +111,7 @@
           aria-selected={app.agentsTab === t.id}
           aria-controls={app.agentsTab === t.id ? `agents-panel-${t.id}` : undefined}
           tabindex={app.agentsTab === t.id ? 0 : -1}
-          onclick={() => (app.agentsTab = t.id as 'inbox' | 'fleet')}
+          onclick={() => (app.agentsTab = t.id)}
           onkeydown={tabKey}
         >
           {t.label}
@@ -150,6 +156,8 @@
       {/if}
       <p class="rule">You answer in the agent’s own window. Braid never answers for you.</p>
     </div>
+  {:else if app.agentsTab === 'worktrees'}
+    <WorktreesTab />
   {:else}
     <div id="agents-panel-fleet" role="tabpanel" aria-labelledby="agents-tab-fleet" class="body">
       {#if fleet.length === 0}

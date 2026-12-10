@@ -11,6 +11,8 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The whole JSON answer, for errors that carry more than words. */
+    readonly body: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -79,6 +81,6 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers: { ...init.headers, authorization: `Bearer ${token ?? ''}` },
   });
   const body = (await res.json().catch(() => ({}))) as { error?: string };
-  if (!res.ok) throw new ApiError(res.status, body.error ?? `Request failed (${res.status}).`);
+  if (!res.ok) throw new ApiError(res.status, body.error ?? `Request failed (${res.status}).`, body);
   return body as T;
 }
