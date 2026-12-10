@@ -13,20 +13,20 @@ The full plan lives in `docs/plan/` (read the file for the area you touch before
 
 ## Current state
 
-- v0.1 (the 30 Oct 2026 spike) was lost before it reached GitHub. Braid was rebuilt from `docs/plan/` on 5 Nov 2026, covering M0 Foundations and M1 Map; agent capture and provenance followed on 6 Nov (ADR-012).
+- v0.1 (the 30 Oct 2026 spike) was lost before it reached GitHub. Braid was rebuilt from `docs/plan/` on 5 Nov 2026, covering M0 Foundations and M1 Map; agent capture and provenance followed on 6 Nov (ADR-012), and the worktree lifecycle on 10 Dec.
 - Crates:
-  - `braid-ws`: `braid.toml`, repo discovery, the `~/.braid` registry;
-  - `braid-git`: git reads and writes through the CLI (notes, added lines, blame, reflog);
+  - `braid-ws`: `braid.toml`, repo discovery, the `~/.braid` registry, and the worktree lifecycle (`<repo>.worktrees/<name>` on `braid/<name>`, setup, park, removal that loses nothing unless forced; Braid's record of each worktree sits in its folder under `.git/worktrees/`);
+  - `braid-git`: git reads and writes through the CLI (notes, added lines, blame, reflog, worktrees);
   - `braid-graph`: stable IDs, SQLite, the indexer, the Changes lens;
   - `braid-map`: the layout, wasm-buildable, with a stability and shape test on a recorded corpus;
   - `braid-stream`: the protocol (map nodes with authorship counts, and a `sessions` frame);
   - `braid-prov`: the ledger of agent-written lines (`~/.braid/ledger.db`, hashes only), sealing into `refs/notes/ai` (Git AI Standard v3) and `refs/notes/braid` (grades, mixed lines), carrying through amend, rebase, squash, cherry-pick, reset and `merge --squash`, and blame;
   - `braid-agents`: Claude Code and Codex hook payloads (fixtures in `crates/braid-agents/tests/fixtures/`), session states, the redacted event log (`~/.braid/events.db`);
   - `braidd`: the daemon on 127.0.0.1:7471, with `/hooks/claude-code`, `/hooks/codex` and `/hooks/git`, the fleet and the authorship overlay;
-  - `braid-cli`: `braid init`, `status`, `open`, `stop`, `blame`, `install`, `uninstall`, and the hidden shims `braid hook` and `braid git-hook`; `braid ws init` stays as an alias.
+  - `braid-cli`: `braid init`, `status`, `open`, `stop`, `blame`, `install`, `uninstall`, `wt` (`new`, `list`, `park`, `unpark`, `setup`, `rm`), and the hidden shims `braid hook` and `braid git-hook`; `braid ws init` stays as an alias.
 - Also: `ui/` is the Svelte 5 map app with Braid's own WebGL2 renderer (ADR-006): the Changes and AI share lenses, agent markers, and the agents panel (inbox and fleet); `desktop/` is the Tauri 2 shell (its own Cargo workspace).
 - CI checks fmt, clippy and tests on macOS and Linux, cargo-deny, an npm licence gate, the wasm build, DCO sign-off, the 500 KB budget, Playwright screenshots in both themes and the desktop build.
-- Not built yet: the watcher's grade B fill for edits made through shell commands, the Agents (activity) lens, notes push/fetch refspecs, `braid carry` for forge squash-merges, `braid diff` (Oxc), worktrees and collision checks, the MCP server, the Claude Code plugin package, Cursor. Hook fixtures for Claude Code 2.1.267 and Codex 0.167.0 are recorded; events a headless run can't produce come from the docs (see the fixtures README).
+- Not built yet: the watcher's grade B fill for edits made through shell commands, the Agents (activity) lens, notes push/fetch refspecs, `braid carry` for forge squash-merges, `braid diff` (Oxc), worktrees in braidd and the UI (the CLI has them), collision checks, the MCP server, the Claude Code plugin package, Cursor. Hook fixtures for Claude Code 2.1.267 and Codex 0.167.0 are recorded; events a headless run can't produce come from the docs (see the fixtures README).
 - Tasks and dates are in `docs/plan/05-execution.md`. Decisions that changed the plan: ADR-006 (own renderer instead of deck.gl), ADR-011 (git CLI, in-memory search, HTTP for the CLI) and ADR-012 (capture and the provenance ledger).
 
 ## Architecture in brief

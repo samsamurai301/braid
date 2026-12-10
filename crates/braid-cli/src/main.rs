@@ -9,6 +9,7 @@ mod daemon;
 mod hook;
 mod init;
 mod install;
+mod worktree;
 
 #[derive(Parser)]
 #[command(
@@ -44,6 +45,11 @@ enum Command {
         /// Print JSON
         #[arg(long)]
         json: bool,
+    },
+    /// A worktree per task: create, list, park and remove
+    Wt {
+        #[command(subcommand)]
+        command: worktree::WtCommand,
     },
     /// Add Braid's hooks to Claude Code, Codex and your repos' git hooks
     Install {
@@ -123,6 +129,7 @@ fn main() -> ExitCode {
         Command::Status => daemon::status(),
         Command::Stop => daemon::stop(),
         Command::Blame { file, rev, json } => blame::run(&file, rev.as_deref(), json),
+        Command::Wt { command } => worktree::run(command),
         Command::Install { dry_run, yes } => install::install(dry_run, yes),
         Command::Uninstall { dry_run, yes } => install::uninstall(dry_run, yes),
         // Hooks never fail the agent or git.
