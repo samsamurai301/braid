@@ -455,3 +455,97 @@ fn tree_paths_and_exists_at_see_only_committed_files() {
     assert!(repo.exists_at("HEAD", "src/a b.ts").unwrap());
     assert!(!repo.exists_at("HEAD", "new.ts").unwrap());
 }
+
+#[test]
+fn worktrees_add_list_and_remove_with_their_branch() {
+    let (tmp, repo) = new_repo();
+    write(tmp.path(), "a.ts", "one\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "first"]);
+    let wt = tmp.path().join("wt dir");
+
+    repo.add_worktree(&wt, "braid/fix-cart", "main").unwrap();
+    let list = repo.worktrees().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].branch.as_deref(), Some("main"));
+    assert_eq!(
+        list[1].path.canonicalize().unwrap(),
+        wt.canonicalize().unwrap()
+    );
+    assert_eq!(list[1].branch.as_deref(), Some("braid/fix-cart"));
+    assert_eq!(list[1].head, list[0].head);
+    assert!(repo.branch_exists("braid/fix-cart").unwrap());
+    // `--no-track`: the new branch never pushes to its base.
+    let linked = Repo::open(&wt).unwrap();
+    assert_eq!(linked.config("branch.braid/fix-cart.merge").unwrap(), None);
+
+    // A branch that exists can't be added again.
+    assert!(
+        repo.add_worktree(&tmp.path().join("other"), "braid/fix-cart", "main")
+            .is_err()
+    );
+
+    // Changes: git refuses without force.
+    write(&wt, "a.ts", "two\n");
+    write(&wt, "new file.ts", "x\n");
+    assert_eq!(linked.changed_paths().unwrap(), ["a.ts", "new file.ts"]);
+    assert!(repo.remove_worktree(&wt, false).is_err());
+    repo.remove_worktree(&wt, true).unwrap();
+    assert!(!wt.exists());
+    assert_eq!(repo.worktrees().unwrap().len(), 1);
+    repo.delete_branch("braid/fix-cart").unwrap();
+    assert!(!repo.branch_exists("braid/fix-cart").unwrap());
+}
+
+#[test]
+fn commits_only_on_a_branch_are_the_ones_a_removal_would_lose() {
+    let (tmp, repo) = new_repo();
+    write(tmp.path(), "a.ts", "one\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "first"]);
+    let wt = tmp.path().join("wt");
+    repo.add_worktree(&wt, "braid/task", "main").unwrap();
+    let own = Some("braid/task");
+    assert_eq!(repo.commits_only_on(&["braid/task"], own).unwrap(), 0);
+    assert_eq!(repo.ahead_behind("main", "braid/task").unwrap(), (0, 0));
+
+    write(&wt, "b.ts", "b\n");
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-qm", "b"]);
+    write(&wt, "c.ts", "c\n");
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-qm", "c"]);
+    write(tmp.path(), "d.ts", "d\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "d"]);
+    assert_eq!(repo.commits_only_on(&["braid/task"], own).unwrap(), 2);
+    assert_eq!(repo.ahead_behind("main", "braid/task").unwrap(), (2, 1));
+    // Without leaving its own branch out, nothing is unique.
+    assert_eq!(repo.commits_only_on(&["braid/task"], None).unwrap(), 0);
+
+    // Another branch holding one of them saves it; a remote saves the rest.
+    git(tmp.path(), &["branch", "keep", "braid/task~1"]);
+    assert_eq!(repo.commits_only_on(&["braid/task"], own).unwrap(), 1);
+    git(
+        tmp.path(),
+        &["update-ref", "refs/remotes/origin/braid/task", "braid/task"],
+    );
+    assert_eq!(repo.commits_only_on(&["braid/task"], own).unwrap(), 0);
+}
+
+#[test]
+fn a_worktree_folder_deleted_by_hand_is_prunable_then_pruned() {
+    let (tmp, repo) = new_repo();
+    write(tmp.path(), "a.ts", "one\n");
+    git(tmp.path(), &["add", "-A"]);
+    git(tmp.path(), &["commit", "-qm", "first"]);
+    let wt = tmp.path().join("gone");
+    repo.add_worktree(&wt, "braid/gone", "main").unwrap();
+    std::fs::remove_dir_all(&wt).unwrap();
+    let list = repo.worktrees().unwrap();
+    assert!(list[1].prunable);
+    repo.prune_worktrees().unwrap();
+    assert_eq!(repo.worktrees().unwrap().len(), 1);
+    // The branch stays until it is deleted on purpose.
+    assert!(repo.branch_exists("braid/gone").unwrap());
+}

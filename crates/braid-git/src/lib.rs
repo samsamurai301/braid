@@ -1,4 +1,4 @@
-//! Braid's git reads, through the git CLI (ADR-011).
+//! Braid's git reads and writes, through the git CLI (ADR-011).
 //!
 //! Every call uses `-z` output, so paths with spaces, quotes or newlines
 //! parse correctly, and `GIT_OPTIONAL_LOCKS=0`, so the daemon never takes
@@ -6,6 +6,7 @@
 
 mod history;
 mod parse;
+mod worktree;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -17,6 +18,7 @@ pub use history::{
     unquote_c,
 };
 pub use parse::{NumstatEntry, parse_numstat};
+pub use worktree::{WorktreeEntry, parse_status, parse_worktrees};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
