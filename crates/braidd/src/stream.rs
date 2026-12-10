@@ -49,6 +49,13 @@ struct Sub {
     rx: broadcast::Receiver<Update>,
 }
 
+fn worktrees_msg(app: &AppState, ws: &str) -> ServerMsg {
+    ServerMsg::Worktrees {
+        ws: ws.to_string(),
+        worktrees: app.worktrees.list(ws),
+    }
+}
+
 fn sessions_msg(app: &AppState, ws: &str) -> ServerMsg {
     ServerMsg::Sessions {
         ws: ws.to_string(),
@@ -59,8 +66,20 @@ fn sessions_msg(app: &AppState, ws: &str) -> ServerMsg {
 async fn run(mut socket: WebSocket, app: Arc<AppState>) {
     let mut sub: Option<Sub> = None;
     let mut fleet = app.agents.changed.subscribe();
+    let mut worktrees = app.worktrees.changed.subscribe();
     loop {
         tokio::select! {
+            changed = worktrees.recv() => {
+                let Some(s) = sub.as_ref() else { continue };
+                let relevant = match changed {
+                    Ok(ws) => ws == s.handle.id,
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => false,
+                };
+                if relevant && send(&mut socket, &worktrees_msg(&app, &s.handle.id)).await.is_err() {
+                    break;
+                }
+            }
             changed = fleet.recv() => {
                 let Some(s) = sub.as_ref() else { continue };
                 let relevant = match changed {
@@ -115,10 +134,12 @@ async fn run(mut socket: WebSocket, app: Arc<AppState>) {
                 {
                     break;
                 }
-                // Every (re)subscription also gets the fleet as it is now.
+                // Every (re)subscription also gets the fleet and the
+                // worktrees as they are now.
                 if subscribed
                     && let Some(s) = sub.as_ref()
-                    && send(&mut socket, &sessions_msg(&app, &s.handle.id)).await.is_err()
+                    && (send(&mut socket, &sessions_msg(&app, &s.handle.id)).await.is_err()
+                        || send(&mut socket, &worktrees_msg(&app, &s.handle.id)).await.is_err())
                 {
                     break;
                 }

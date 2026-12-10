@@ -25,6 +25,7 @@ pub struct AppState {
     pub shutdown: Notify,
     pub agents: crate::agents::Agents,
     pub prov: crate::prov::Prov,
+    pub worktrees: crate::worktrees::Worktrees,
     codes: Mutex<HashMap<String, Instant>>,
 }
 
@@ -33,9 +34,15 @@ pub struct WsHandle {
     pub id: String,
     pub inner: Mutex<WsInner>,
     pub tx: broadcast::Sender<Update>,
-    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    pub(crate) watcher: Mutex<Option<notify::RecommendedWatcher>>,
     /// Where file changes go for the authorship overlay.
     pub auth_jobs: Mutex<Option<std::sync::mpsc::Sender<crate::prov::AuthJob>>>,
+    /// Something may have changed a worktree: read the list again.
+    pub worktrees_dirty: Notify,
+    /// The linked worktrees' folders (canonical), to route watcher events.
+    pub wt_paths: Mutex<HashSet<PathBuf>>,
+    /// The ones outside every repo, which need watches of their own.
+    pub wt_watched: Mutex<HashSet<PathBuf>>,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +70,7 @@ impl AppState {
         Self {
             agents: crate::agents::Agents::open(&home),
             prov: crate::prov::Prov::default(),
+            worktrees: crate::worktrees::Worktrees::new(&home),
             token,
             home,
             port,
@@ -116,6 +124,9 @@ impl AppState {
                         inner: Mutex::new(inner),
                         watcher: Mutex::new(None),
                         auth_jobs: Mutex::new(self.prov.sender()),
+                        worktrees_dirty: Notify::new(),
+                        wt_paths: Mutex::new(HashSet::new()),
+                        wt_watched: Mutex::new(HashSet::new()),
                     });
                     match crate::watch::start(handle.clone()) {
                         Ok(w) => *lock(&handle.watcher) = Some(w),
@@ -125,6 +136,7 @@ impl AppState {
                     }
                     self.workspaces.write().await.push(handle.clone());
                     self.prov.scan_workspace(&handle);
+                    crate::worktrees::start(self.clone(), handle.clone());
                 }
                 Ok(Err(e)) => {
                     tracing::warn!(root = %entry.root.display(), "can't open workspace: {e}")

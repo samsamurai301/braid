@@ -117,6 +117,43 @@ pub struct WireSession {
     pub focusable: bool,
 }
 
+/// One worktree of a workspace repo (not its main checkout), as the
+/// worktree panel shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireWorktree {
+    /// Braid's ID for it (a ULID), or its path when Braid has no record.
+    pub id: String,
+    /// The repo node it belongs to.
+    pub repo: String,
+    pub repo_name: String,
+    /// The folder name.
+    pub name: String,
+    pub path: String,
+    /// None when HEAD is detached.
+    pub branch: Option<String>,
+    /// What it started from, when Braid created it.
+    pub base: Option<String>,
+    /// On disk but off the map.
+    pub parked: bool,
+    /// The folder is gone.
+    pub missing: bool,
+    pub locked: bool,
+    /// Braid created it and its branch.
+    pub braid: bool,
+    /// `running`, `ok` or `failed`; None when no setup ran.
+    pub setup: Option<String>,
+    pub setup_code: Option<i32>,
+    /// Where the last setup run by braidd wrote its output.
+    pub setup_log: Option<String>,
+    /// Paths with uncommitted changes, untracked files included.
+    pub changed: u32,
+    /// Commits ahead of and behind `base`.
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+    /// Unix seconds; 0 when unknown.
+    pub created: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
@@ -148,6 +185,11 @@ pub enum ServerMsg {
     Sessions {
         ws: String,
         sessions: Vec<WireSession>,
+    },
+    /// Every worktree in the workspace, whole, whenever any of them changes.
+    Worktrees {
+        ws: String,
+        worktrees: Vec<WireWorktree>,
     },
     Error {
         message: String,

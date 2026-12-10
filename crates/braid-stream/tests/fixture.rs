@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use braid_stream::{ServerMsg, WireNode, WireSession, decode_server, encode};
+use braid_stream::{ServerMsg, WireNode, WireSession, WireWorktree, decode_server, encode};
 
 fn node(id: &str, kind: &str, parent: Option<&str>, name: &str, rect: [f32; 4]) -> WireNode {
     WireNode {
@@ -115,4 +115,42 @@ fn sessions_fixture_matches() {
         ],
     };
     check("sessions.msgpack", &msg);
+}
+
+#[test]
+fn worktrees_fixture_matches() {
+    let msg = ServerMsg::Worktrees {
+        ws: "01J0WS".into(),
+        worktrees: vec![
+            WireWorktree {
+                id: "01JWORKTREE1".into(),
+                repo: "R".into(),
+                repo_name: "web".into(),
+                name: "cart".into(),
+                path: "/home/dev/acme/web.worktrees/cart".into(),
+                branch: Some("braid/cart".into()),
+                base: Some("main".into()),
+                braid: true,
+                setup: Some("failed".into()),
+                setup_code: Some(1),
+                setup_log: Some("/home/dev/.braid/logs/setup/web/cart.log".into()),
+                changed: 3,
+                ahead: Some(2),
+                behind: Some(0),
+                created: 1_793_900_000,
+                ..WireWorktree::default()
+            },
+            WireWorktree {
+                id: "/home/dev/acme/web/.claude/worktrees/probe".into(),
+                repo: "R".into(),
+                repo_name: "web".into(),
+                name: "probe".into(),
+                path: "/home/dev/acme/web/.claude/worktrees/probe".into(),
+                branch: Some("probe".into()),
+                parked: true,
+                ..WireWorktree::default()
+            },
+        ],
+    };
+    check("worktrees.msgpack", &msg);
 }

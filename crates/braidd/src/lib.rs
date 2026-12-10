@@ -11,6 +11,7 @@ mod state;
 mod stream;
 pub mod token;
 mod watch;
+mod worktrees;
 
 use std::sync::Arc;
 

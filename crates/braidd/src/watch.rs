@@ -70,6 +70,9 @@ pub fn start(handle: Arc<WsHandle>) -> notify::Result<notify::RecommendedWatcher
 }
 
 fn apply(handle: &WsHandle, manifest: &std::path::Path, batch: Vec<PathBuf>) {
+    if hints_worktrees(handle, &batch) {
+        handle.worktrees_dirty.notify_one();
+    }
     if batch
         .iter()
         .any(|p| p == manifest || p.ends_with(braid_ws::MANIFEST_FILE))
@@ -124,6 +127,39 @@ fn apply(handle: &WsHandle, manifest: &std::path::Path, batch: Vec<PathBuf>) {
     }
 }
 
+/// Whether the batch may have changed a worktree: a save inside one, or
+/// git's own record of worktrees and branches.
+fn hints_worktrees(handle: &WsHandle, batch: &[PathBuf]) -> bool {
+    let worktrees = crate::state::lock(&handle.wt_paths);
+    batch
+        .iter()
+        .any(|p| worktree_record(p) || (relevant(p) && worktrees.iter().any(|w| p.starts_with(w))))
+}
+
+/// A ref move, or a change under `.git/worktrees/` other than an index, a
+/// lock or a reflog: a worktree added, removed, switched, locked or parked.
+fn worktree_record(path: &std::path::Path) -> bool {
+    let parts: Vec<&str> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect();
+    let Some(i) = parts.iter().position(|p| *p == ".git") else {
+        return false;
+    };
+    let rest = &parts[i + 1..];
+    if rest.last().is_some_and(|l| l.ends_with(".lock")) {
+        return false;
+    }
+    match rest.first() {
+        Some(&"worktrees") => !rest.get(2).is_some_and(|f| *f == "index" || *f == "logs"),
+        Some(&"HEAD") | Some(&"refs") | Some(&"packed-refs") => true,
+        _ => false,
+    }
+}
+
 /// Skips dependency folders and git internals, except the refs that move
 /// when someone commits or switches branch.
 fn relevant(path: &std::path::Path) -> bool {
@@ -163,5 +199,30 @@ mod tests {
         assert!(!relevant(Path::new("/w/web/.git/objects/ab/cdef")));
         assert!(!relevant(Path::new("/w/web/.git/index")));
         assert!(!relevant(Path::new("/w/web/node_modules/x/index.js")));
+    }
+
+    #[test]
+    fn worktree_records_are_adds_parks_switches_and_ref_moves() {
+        assert!(worktree_record(Path::new("/w/web/.git/worktrees/cart")));
+        assert!(worktree_record(Path::new(
+            "/w/web/.git/worktrees/cart/braid-worktree.toml"
+        )));
+        assert!(worktree_record(Path::new(
+            "/w/web/.git/worktrees/cart/HEAD"
+        )));
+        assert!(worktree_record(Path::new(
+            "/w/web/.git/refs/heads/braid/cart"
+        )));
+        assert!(!worktree_record(Path::new(
+            "/w/web/.git/worktrees/cart/index"
+        )));
+        assert!(!worktree_record(Path::new(
+            "/w/web/.git/worktrees/cart/logs/HEAD"
+        )));
+        assert!(!worktree_record(Path::new(
+            "/w/web/.git/worktrees/cart/HEAD.lock"
+        )));
+        assert!(!worktree_record(Path::new("/w/web/.git/objects/ab/cd")));
+        assert!(!worktree_record(Path::new("/w/web/src/a.ts")));
     }
 }

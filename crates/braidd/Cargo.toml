@@ -30,6 +30,8 @@ ulid.workspace = true
 [dev-dependencies]
 futures-util = "0.3"
 tempfile.workspace = true
+# Drives the router in-process, without a socket.
+tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.30"
 
 [lints]

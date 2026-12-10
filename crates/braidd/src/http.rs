@@ -32,6 +32,13 @@ pub fn router(app: Arc<AppState>) -> Router {
         .route("/v1/sessions", get(sessions))
         .route("/v1/sessions/{id}/seen", post(seen))
         .route("/v1/sessions/{id}/focus", post(focus))
+        .route(
+            "/v1/worktrees",
+            get(crate::worktrees::list).post(crate::worktrees::create),
+        )
+        .route("/v1/worktrees/park", post(crate::worktrees::park))
+        .route("/v1/worktrees/setup", post(crate::worktrees::setup))
+        .route("/v1/worktrees/remove", post(crate::worktrees::remove))
         .route("/hooks/git", post(crate::hooks::git))
         .route("/hooks/{agent}", post(crate::hooks::agent))
         .layer(DefaultBodyLimit::max(braid_agents::MAX_PAYLOAD))
