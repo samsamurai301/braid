@@ -1,11 +1,12 @@
-//! Braid workspaces: the `braid.toml` manifest, repo discovery and the
-//! local registry of workspaces in `~/.braid`.
+//! Braid workspaces: the `braid.toml` manifest, repo discovery, the local
+//! registry of workspaces in `~/.braid`, and a worktree per task.
 
 mod discover;
 mod home;
 mod init;
 mod manifest;
 mod registry;
+pub mod worktree;
 
 use std::path::PathBuf;
 
@@ -14,6 +15,7 @@ pub use home::braid_home;
 pub use init::{InitReport, init_workspace};
 pub use manifest::{Group, MANIFEST_FILE, Manifest, RepoEntry, WorkspaceMeta, find_manifest};
 pub use registry::{Registry, RegistryEntry};
+pub use worktree::{Loss, Worktree};
 
 /// How deep `braid init` looks for repos by default.
 pub const DEFAULT_DEPTH: usize = 4;
@@ -42,6 +44,31 @@ pub enum Error {
     NoRepos(PathBuf),
     #[error("No braid.toml in {0} or any folder above it. Run `braid init` first.")]
     NoManifest(PathBuf),
+    #[error(transparent)]
+    Git(#[from] braid_git::Error),
+    #[error("`{0}` can't name a worktree: use letters, digits and dashes.")]
+    BadWorktreeName(String),
+    #[error("{0} already exists.")]
+    WorktreeExists(PathBuf),
+    #[error("The branch {0} already exists.")]
+    BranchExists(String),
+    #[error("Can't find {0} to start the worktree from.")]
+    NoBase(String),
+    #[error("No worktree named {name} in {}.", .repo.display())]
+    NoSuchWorktree { name: String, repo: PathBuf },
+    #[error("More than one worktree matches {name}: {}. Name it by its path.", list_paths(.paths))]
+    AmbiguousWorktree { name: String, paths: Vec<PathBuf> },
+    #[error("{} is the repo's main checkout. Braid only parks and removes worktrees.", .0.display())]
+    MainCheckout(PathBuf),
+    #[error("{0} is locked with `git worktree lock`.")]
+    WorktreeLocked(String),
+    #[error("{name} has {}.", .loss.describe())]
+    WouldLoseWork { name: String, loss: Loss },
+}
+
+fn list_paths(list: &[PathBuf]) -> String {
+    let shown: Vec<String> = list.iter().map(|p| p.display().to_string()).collect();
+    shown.join(", ")
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

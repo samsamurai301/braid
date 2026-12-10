@@ -243,6 +243,7 @@ dependencies = [
 name = "braid-ws"
 version = "0.2.0"
 dependencies = [
+ "braid-git",
  "serde",
  "tempfile",
  "thiserror",
