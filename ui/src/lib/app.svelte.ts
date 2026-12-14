@@ -4,7 +4,7 @@ import { api, currentToken, signIn } from './api.ts';
 import { Graph } from './graph.ts';
 import type { LensId } from './map/lens.ts';
 import { Stream, type StreamStatus } from './stream.ts';
-import type { ServerMsg, Session, WorkspaceInfo, Worktree } from './types.ts';
+import type { FolderPreview, FolderSuggestion, ServerMsg, Session, WorkspaceInfo, Worktree } from './types.ts';
 
 export type Theme = 'system' | 'light' | 'dark';
 export type AgentsTab = 'inbox' | 'fleet' | 'worktrees';
@@ -57,6 +57,11 @@ class App {
   worktreeForm = $state(false);
   /** The session last picked from a marker or a card. */
   session = $state<string | null>(null);
+  /** The "Add a workspace" dialog, over the map. */
+  adding = $state(false);
+  /** A passing word after an action that has no place of its own. */
+  notice = $state<string | null>(null);
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
   controls: MapControls | null = null;
   private stream: Stream | null = null;
@@ -205,6 +210,68 @@ class App {
   /** Brings the session's terminal forward. Answering happens there. */
   async jump(id: string): Promise<{ focused: boolean; message: string; cwd: string }> {
     return api(`/v1/sessions/${encodeURIComponent(id)}/focus`, { method: 'POST' });
+  }
+
+  /** Folders of repos where code usually lives on this machine. */
+  suggestFolders(): Promise<FolderSuggestion[]> {
+    return api<FolderSuggestion[]>('/v1/folders/suggest');
+  }
+
+  /** What mapping a folder would find; braidd writes nothing. */
+  previewFolder(path: string): Promise<FolderPreview> {
+    return api<FolderPreview>('/v1/folders/preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+  }
+
+  /** Maps a folder (what `braid init` does), then opens it. */
+  async addWorkspace(path: string): Promise<void> {
+    const r = await api<{ id: string }>('/v1/workspaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    this.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
+    this.adding = false;
+    this.open(r.id);
+  }
+
+  /** Stops mapping this workspace. Its folder and braid.toml stay. */
+  async forgetWorkspace(): Promise<void> {
+    const gone = this.workspace;
+    if (!gone) return;
+    await api('/v1/workspaces/forget', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ws: gone.id }),
+    });
+    this.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
+    this.say(`Braid stopped mapping ${gone.name}. Its folder and braid.toml are as they were: add the folder again to bring it back.`);
+    const next = this.workspaces[0];
+    if (next) {
+      this.open(next.id);
+      return;
+    }
+    this.stream?.stop();
+    this.stream = null;
+    this.graph = new Graph();
+    this.ws = null;
+    this.sessions = [];
+    this.worktrees = [];
+    this.agents = false;
+    this.panel = false;
+    this.phase = 'empty';
+    this.rev++;
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
+  }
+
+  /** Shows a short notice for a few seconds. */
+  say(text: string): void {
+    this.notice = text;
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => (this.notice = null), 10_000);
   }
 
   /** Opens the worktrees tab at its "New worktree" form. */

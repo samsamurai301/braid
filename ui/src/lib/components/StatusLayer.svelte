@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../app.svelte.ts';
+  import AddWorkspace from './AddWorkspace.svelte';
 
   const root = $derived.by(() => {
     void app.rev;
@@ -12,7 +13,7 @@
   <div class="center">
     <section class="card">
       <h2>Open Braid from your terminal</h2>
-      <p>Run <code>braid open</code> in a workspace folder. It signs this tab in.</p>
+      <p>Run <code>braid open</code> in a terminal. It signs this tab in.</p>
     </section>
   </div>
 {:else if app.phase === 'expired'}
@@ -32,10 +33,7 @@
   </div>
 {:else if app.phase === 'empty'}
   <div class="center">
-    <section class="card">
-      <h2>No workspace yet</h2>
-      <p>Run <code>braid init</code> in a folder of repos, then <code>braid open</code>.</p>
-    </section>
+    <AddWorkspace />
   </div>
 {:else if app.phase === 'ready' && root && root.files === 0 && app.graph.version !== null}
   <div class="center">
@@ -57,6 +55,10 @@
   <div class="banner" role="status">
     <span class="bd-badge bd-badge--crit">Error</span>
     <span>{app.message}</span>
+  </div>
+{:else if app.notice}
+  <div class="banner" role="status">
+    <span>{app.notice}</span>
   </div>
 {/if}
 

@@ -101,6 +101,24 @@
         run: () => app.open(w.id),
       });
     }
+    list.push({
+      id: 'w:add',
+      label: 'Add a workspace',
+      detail: 'Map another folder of repos',
+      kind: 'workspace',
+      run: () => (app.adding = true),
+    });
+    const current = app.workspace;
+    if (current) {
+      list.push({
+        id: 'a:forget',
+        label: `Stop mapping ${current.name}`,
+        detail: 'Braid forgets it. The folder and its braid.toml stay as they are.',
+        kind: 'action',
+        run: () =>
+          void app.forgetWorkspace().catch((e: unknown) => app.say(e instanceof Error ? e.message : 'Can’t reach braidd.')),
+      });
+    }
     return list;
   });
 

@@ -129,6 +129,37 @@ export interface WorkspaceInfo {
   repos: RepoInfo[];
 }
 
+/** A folder of repos braidd found where code usually lives. */
+export interface FolderSuggestion {
+  path: string;
+  /** `~/code`. */
+  display: string;
+  repos: number;
+  /** A few of its repos' names. */
+  sample: string[];
+}
+
+export interface FoundRepo {
+  /** Relative to the folder; `.` for the folder itself. */
+  path: string;
+  name: string;
+  group: string;
+}
+
+/** What mapping a folder would find. Looking writes nothing. */
+export interface FolderPreview {
+  path: string;
+  display: string;
+  name: string;
+  /** It has a braid.toml already, whose names and groups Braid keeps. */
+  has_manifest: boolean;
+  /** The workspace already mapped from this folder. */
+  mapped: string | null;
+  /** The name of a workspace this folder overlaps. */
+  overlaps: string | null;
+  repos: FoundRepo[];
+}
+
 export interface Hit {
   id: string;
   kind: Kind;

@@ -56,13 +56,16 @@
     <span class="wordmark">Braid</span>
   </div>
 
-  {#if app.workspaces.length > 1}
-    <button class="ws bd-btn bd-btn--ghost bd-btn--sm" onclick={() => openPalette('workspaces')}>
-      <span class="ws-name">{app.workspace?.name ?? 'Workspace'}</span>
+  {#if app.workspace}
+    <!-- Switch workspaces, or add one. -->
+    <button
+      class="ws bd-btn bd-btn--ghost bd-btn--sm"
+      aria-label="Workspace {app.workspace.name}: switch or add"
+      onclick={() => openPalette('workspaces')}
+    >
+      <span class="ws-name">{app.workspace.name}</span>
       <ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
     </button>
-  {:else if app.workspace}
-    <span class="ws ws-name solo">{app.workspace.name}</span>
   {/if}
 
   <nav class="crumbs" aria-label="Location">
@@ -181,11 +184,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .solo {
-    display: block;
-    height: 24px;
-    line-height: 24px;
   }
   .crumbs {
     flex: 1 1 0;

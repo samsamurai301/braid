@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { app } from './lib/app.svelte.ts';
+  import AddWorkspace from './lib/components/AddWorkspace.svelte';
   import CommandPalette from './lib/components/CommandPalette.svelte';
   import DetailsPanel from './lib/components/DetailsPanel.svelte';
   import Legend from './lib/components/Legend.svelte';
@@ -102,7 +103,7 @@
       app.palette = !app.palette;
       return;
     }
-    if (app.palette || typing(e.target) || app.phase !== 'ready') return;
+    if (app.palette || app.adding || typing(e.target) || app.phase !== 'ready') return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target as HTMLElement | null;
     // Buttons on the map (agent markers) keep their own Enter and Space.
@@ -205,6 +206,9 @@
   </main>
 </div>
 <CommandPalette />
+{#if app.adding}
+  <AddWorkspace dialog />
+{/if}
 
 <style>
   .shell {

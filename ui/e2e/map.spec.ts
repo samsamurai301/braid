@@ -1,4 +1,7 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
 const token = process.env.BRAID_TOKEN ?? '';
@@ -365,4 +368,87 @@ test.describe('worktrees', () => {
       expect(errors.filter((e) => e.includes('409 (Conflict)'))).toHaveLength(1);
     });
   }
+});
+
+// Adding a workspace from the app, then forgetting it: by keyboard, with
+// what Braid found shown before it writes anything.
+
+test.describe('workspaces', () => {
+  test.describe.configure({ mode: 'serial' });
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), `braid-e2e-${run}-`)));
+  const name = basename(folder);
+
+  test.beforeAll(() => {
+    const repo = join(folder, 'shop');
+    const env = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'E2E',
+      GIT_AUTHOR_EMAIL: 'e2e@example.com',
+      GIT_COMMITTER_NAME: 'E2E',
+      GIT_COMMITTER_EMAIL: 'e2e@example.com',
+    };
+    execFileSync('git', ['init', '-q', '-b', 'main', repo], { env });
+    writeFileSync(join(repo, 'cart.ts'), 'export const total = 1;\n');
+    execFileSync('git', ['-C', repo, 'add', '-A'], { env });
+    execFileSync('git', ['-C', repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'first'], { env });
+  });
+
+  test.afterAll(async ({ request }) => {
+    // Leave the daemon serving what it served before, even after a failure.
+    const res = await request.get('/v1/workspaces', { headers: auth });
+    for (const w of (await res.json()) as { id: string; root: string }[]) {
+      if (w.root === folder) await request.post('/v1/workspaces/forget', { headers: auth, data: { ws: w.id } });
+    }
+  });
+
+  test('a folder of repos is added from the app, and forgotten again', async ({ page }) => {
+    const errors = await open(page, 'dark', 1440);
+    const switcher = page.getByRole('button', { name: /^Workspace .+: switch or add$/ });
+    const before = await switcher.getAttribute('aria-label');
+    await switcher.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('combobox')).toBeFocused();
+    // The switcher lists the other workspaces, then "Add a workspace".
+    const add = page.getByRole('option', { name: /Add a workspace/ });
+    await expect(add).toBeVisible();
+    const options = await page.getByRole('option').count();
+    for (let i = 1; i < options; i++) await page.keyboard.press('ArrowDown');
+    await expect(add).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Enter');
+
+    const dialog = page.getByRole('dialog', { name: 'Map a folder of repos' });
+    await expect(dialog).toBeVisible();
+    const field = dialog.getByRole('textbox', { name: /folder/i });
+    await expect(field).toBeFocused();
+    await page.keyboard.type(folder);
+    await page.keyboard.press('Enter');
+    // What it found, and what it will write, before anything is written.
+    await expect(dialog).toContainText('1 repo');
+    await expect(dialog).toContainText('shop');
+    await expect(dialog).toContainText('Braid writes braid.toml in this folder');
+    expect(existsSync(join(folder, 'braid.toml'))).toBe(false);
+    const map = dialog.getByRole('button', { name: 'Map 1 repo' });
+    await expect(map).toBeFocused();
+    await page.screenshot({ path: 'test-results/add-workspace-dark.png' });
+    await page.keyboard.press('Enter');
+
+    await expect(dialog).toBeHidden({ timeout: 15_000 });
+    await expect(page.getByRole('button', { name: `Workspace ${name}: switch or add` })).toBeVisible();
+    expect(existsSync(join(folder, 'braid.toml'))).toBe(true);
+    await expect(page.getByRole('application')).toBeFocused();
+
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+    await page.getByRole('combobox').fill(`stop mapping ${name}`);
+    await expect(page.getByRole('option', { name: new RegExp(`Stop mapping ${name}`) })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: `Braid stopped mapping ${name}` })).toBeVisible();
+    await expect(page.getByRole('button', { name: before ?? '' })).toBeVisible();
+    // The folder is as it was, braid.toml included.
+    expect(existsSync(join(folder, 'braid.toml'))).toBe(true);
+    expect(existsSync(join(folder, 'shop', 'cart.ts'))).toBe(true);
+    expect(errors).toEqual([]);
+  });
 });

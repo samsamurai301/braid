@@ -16,7 +16,7 @@ cargo build --release
 ./target/release/braid open
 ```
 
-- `braid init <folder>` finds the git repos in a folder and writes `braid.toml` there.
+- `braid init <folder>` finds the git repos in a folder and writes `braid.toml` there. You can also skip it: `braid open` with no workspace opens the app on "Map a folder of repos", which suggests folders where code usually lives (never Documents, Desktop or Downloads unless you name them), shows what it found, then does the same. "Add a workspace" in the top bar's workspace menu maps another folder; "Stop mapping" in the palette forgets one and leaves its folder and `braid.toml` alone.
 - `braid install` adds Braid's hooks to Claude Code, Codex and your repos' git hooks. It shows every change first and keeps the originals; `braid uninstall` puts them back. Codex asks you to trust new hooks: run `/hooks` in Codex once.
 - `braid open` starts the daemon (`braidd`, on 127.0.0.1:7471) and opens the map.
 - `braid blame <file>` says who or what wrote each line, with the evidence grade (A captured from the agent's hook, C imported from another tool, U unknown, never counted as human).
