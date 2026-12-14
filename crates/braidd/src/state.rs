@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,8 @@ pub struct WsHandle {
     pub wt_paths: Mutex<HashSet<PathBuf>>,
     /// The ones outside every repo, which need watches of their own.
     pub wt_watched: Mutex<HashSet<PathBuf>>,
+    /// No longer served: its loops stop at their next turn.
+    closed: AtomicBool,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +130,7 @@ impl AppState {
                         worktrees_dirty: Notify::new(),
                         wt_paths: Mutex::new(HashSet::new()),
                         wt_watched: Mutex::new(HashSet::new()),
+                        closed: AtomicBool::new(false),
                     });
                     match crate::watch::start(handle.clone()) {
                         Ok(w) => *lock(&handle.watcher) = Some(w),
@@ -183,6 +187,18 @@ impl AppState {
 impl WsHandle {
     pub fn lock(&self) -> MutexGuard<'_, WsInner> {
         lock(&self.inner)
+    }
+
+    /// Stops serving it: the watcher goes (and with it the loop that reads
+    /// its events), and the worktree loop ends when it next wakes.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        lock(&self.watcher).take();
+        self.worktrees_dirty.notify_one();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// Runs a change on the workspace, then lays out and broadcasts what

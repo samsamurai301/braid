@@ -22,7 +22,10 @@ const DEV_ORIGINS: [&str; 2] = ["http://localhost:5173", "http://127.0.0.1:5173"
 
 pub fn router(app: Arc<AppState>) -> Router {
     let api = Router::new()
-        .route("/v1/workspaces", get(workspaces))
+        .route("/v1/workspaces", get(workspaces).post(crate::folders::add))
+        .route("/v1/workspaces/forget", post(crate::folders::forget))
+        .route("/v1/folders/suggest", get(crate::folders::suggestions))
+        .route("/v1/folders/preview", post(crate::folders::preview))
         .route("/v1/search", get(search))
         .route("/v1/node/{ws}/{id}", get(node))
         .route("/v1/tidy/{ws}", post(tidy))

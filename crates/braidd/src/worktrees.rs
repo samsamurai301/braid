@@ -57,6 +57,11 @@ impl Worktrees {
         lock(&self.lists).get(ws).cloned().unwrap_or_default()
     }
 
+    /// Drops what's known of a workspace no longer served.
+    pub fn forget(&self, ws: &str) {
+        lock(&self.lists).remove(ws);
+    }
+
     fn log_path(&self, repo: &str, name: &str) -> PathBuf {
         let repo = worktree::slug(repo).unwrap_or_else(|| "repo".into());
         let name = worktree::slug(name).unwrap_or_else(|| "worktree".into());
@@ -69,6 +74,10 @@ impl Worktrees {
 pub fn start(app: Arc<AppState>, handle: Arc<WsHandle>) {
     tokio::spawn(async move {
         loop {
+            if handle.is_closed() {
+                app.worktrees.forget(&handle.id);
+                return;
+            }
             let (a, h) = (app.clone(), handle.clone());
             let _ = tokio::task::spawn_blocking(move || refresh(&a, &h)).await;
             loop {

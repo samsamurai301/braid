@@ -3,6 +3,7 @@
 
 pub mod agents;
 mod assets;
+mod folders;
 mod hooks;
 mod http;
 mod layout;
