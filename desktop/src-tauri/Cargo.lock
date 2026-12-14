@@ -158,9 +158,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "braid-git"
+version = "0.2.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "braid-ws"
 version = "0.2.0"
 dependencies = [
+ "braid-git",
  "serde",
  "thiserror 2.0.21",
  "toml 0.9.12+spec-1.1.0",
