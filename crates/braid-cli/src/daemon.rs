@@ -9,27 +9,28 @@ use braid_ws::{Manifest, Registry, find_manifest};
 
 use crate::client::Daemon;
 
-/// The workspace for the current folder, or the only registered one.
-fn current_workspace(home: &Path) -> anyhow::Result<(String, String)> {
+/// The workspace for the current folder, or the only registered one. With
+/// none, or several and no way to choose, the app opens on its own: it
+/// adds and switches workspaces itself.
+fn current_workspace(home: &Path) -> anyhow::Result<Option<(String, String)>> {
     let cwd = std::env::current_dir().context("can't read the current folder")?;
     if let Ok(path) = find_manifest(&cwd) {
         let m = Manifest::load(&path)?;
-        return Ok((m.workspace.id, m.workspace.name));
+        return Ok(Some((m.workspace.id, m.workspace.name)));
     }
     let registry = Registry::load(home)?;
     match registry.workspaces.as_slice() {
-        [] => bail!("No workspace yet. Run `braid init` in a folder of repos."),
         [only] => {
             let m = Manifest::load(&only.root.join(braid_ws::MANIFEST_FILE))?;
-            Ok((m.workspace.id, m.workspace.name))
+            Ok(Some((m.workspace.id, m.workspace.name)))
         }
-        _ => bail!("Several workspaces are registered. Run `braid open` inside one of them."),
+        _ => Ok(None),
     }
 }
 
 pub fn open(no_browser: bool) -> anyhow::Result<()> {
     let home = braid_ws::braid_home()?;
-    let (ws_id, ws_name) = current_workspace(&home)?;
+    let current = current_workspace(&home)?;
     let mut daemon = Daemon::new(&home);
     if !daemon.is_up() {
         start_daemon(&home, daemon.port)?;
@@ -43,7 +44,10 @@ pub fn open(no_browser: bool) -> anyhow::Result<()> {
                 );
             }
             if !told && started.elapsed() > Duration::from_secs(1) {
-                eprintln!("Indexing {ws_name}…");
+                match &current {
+                    Some((_, name)) => eprintln!("Indexing {name}…"),
+                    None => eprintln!("Starting braidd…"),
+                }
                 told = true;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -54,14 +58,21 @@ pub fn open(no_browser: bool) -> anyhow::Result<()> {
     let code = daemon.post("/v1/code")?;
     let code = code["code"].as_str().context("braidd sent no code")?;
     let base = format!("http://127.0.0.1:{}/app/", daemon.port);
-    let url = format!("{base}#code={code}&ws={ws_id}");
+    let url = match &current {
+        Some((id, _)) => format!("{base}#code={code}&ws={id}"),
+        // The app opens the first workspace, or offers to add one.
+        None => format!("{base}#code={code}"),
+    };
     if no_browser {
         // The code works once, within a minute.
         println!("{url}");
         return Ok(());
     }
     open_url(&url)?;
-    println!("Opened {ws_name} at {base}");
+    match &current {
+        Some((_, name)) => println!("Opened {name} at {base}"),
+        None => println!("Opened Braid at {base}. Add or pick a workspace there."),
+    }
     Ok(())
 }
 
