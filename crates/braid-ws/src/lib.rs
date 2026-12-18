@@ -13,7 +13,9 @@ use std::path::PathBuf;
 pub use discover::{FoundRepo, discover_repos};
 pub use home::braid_home;
 pub use init::{InitReport, init_workspace};
-pub use manifest::{Group, MANIFEST_FILE, Manifest, RepoEntry, WorkspaceMeta, find_manifest};
+pub use manifest::{
+    Group, MANIFEST_FILE, Manifest, RepoEntry, WorkspaceMeta, add_repo, find_manifest,
+};
 pub use registry::{Registry, RegistryEntry};
 pub use worktree::{Loss, Worktree};
 

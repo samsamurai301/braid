@@ -109,6 +109,53 @@ impl Manifest {
     }
 }
 
+/// Adds a repo folder (inside the workspace folder) to `braid.toml`, in
+/// the first group, under its folder name. False when it isn't inside the
+/// workspace folder or is already listed.
+pub fn add_repo(manifest_path: &Path, repo: &Path) -> Result<bool> {
+    let mut manifest = Manifest::load(manifest_path)?;
+    let Some(dir) = manifest_path.parent() else {
+        return Ok(false);
+    };
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let repo = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let Ok(rel) = repo.strip_prefix(&dir) else {
+        return Ok(false);
+    };
+    let rel: Vec<&str> = rel
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    if rel.is_empty() {
+        return Ok(false);
+    }
+    let path = rel.join("/");
+    if manifest.repos().any(|(_, r)| r.path == path) {
+        return Ok(false);
+    }
+    if manifest.groups.is_empty() {
+        manifest.groups.push(Group {
+            name: "Repos".into(),
+            repos: Vec::new(),
+        });
+    }
+    let base = rel.last().copied().unwrap_or("repo").to_string();
+    let group = &mut manifest.groups[0];
+    let mut name = base.clone();
+    let mut n = 2;
+    while group.repos.iter().any(|r| r.name == name) {
+        name = format!("{base}-{n}");
+        n += 1;
+    }
+    group.repos.push(RepoEntry {
+        name,
+        path,
+        setup: None,
+    });
+    manifest.save(manifest_path)?;
+    Ok(true)
+}
+
 /// Finds `braid.toml` in `start` or the nearest folder above it.
 pub fn find_manifest(start: &Path) -> Result<PathBuf> {
     let mut dir = Some(start);
@@ -187,6 +234,25 @@ mod tests {
         assert_eq!(
             find_manifest(&deep).unwrap(),
             tmp.path().join(MANIFEST_FILE)
+        );
+    }
+
+    #[test]
+    fn a_clone_inside_the_workspace_joins_the_first_group_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(MANIFEST_FILE);
+        sample().save(&path).unwrap();
+        let inside = tmp.path().join("libs").join("new-lib");
+        std::fs::create_dir_all(&inside).unwrap();
+        assert!(add_repo(&path, &inside).unwrap());
+        assert!(!add_repo(&path, &inside).unwrap(), "already listed");
+        let outside = tempfile::tempdir().unwrap();
+        assert!(!add_repo(&path, outside.path()).unwrap());
+        let m = Manifest::load(&path).unwrap();
+        let added = m.groups[0].repos.last().unwrap();
+        assert_eq!(
+            (added.name.as_str(), added.path.as_str()),
+            ("new-lib", "libs/new-lib")
         );
     }
 }
