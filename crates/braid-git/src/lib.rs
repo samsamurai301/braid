@@ -11,6 +11,7 @@ pub mod diff;
 pub mod extra;
 pub mod flow;
 mod history;
+pub mod ignore;
 pub mod lanes;
 pub mod lfs;
 pub mod log;

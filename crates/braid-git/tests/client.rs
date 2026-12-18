@@ -1493,3 +1493,23 @@ fn lfs_reads_patterns_and_works_when_installed() {
     assert_eq!(files[0].path, "big.bin");
     assert!(files[0].downloaded);
 }
+
+#[test]
+fn ignore_templates_add_only_new_lines_once() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, ".gitignore", "node_modules/");
+    let added = repo.ignore_template("node", false).unwrap();
+    let text = read(d, ".gitignore");
+    assert!(text.starts_with("node_modules/\n\n# Node.js\n"), "{text}");
+    assert_eq!(text.matches("node_modules/").count(), 1);
+    assert!(added > 3);
+    assert_eq!(
+        repo.ignore_template("node", false).unwrap(),
+        0,
+        "a second time adds nothing"
+    );
+    assert!(repo.ignore_template("nope", false).is_err());
+    repo.ignore_template("macos", true).unwrap();
+    assert!(read(d, ".git/info/exclude").contains(".DS_Store"));
+}
