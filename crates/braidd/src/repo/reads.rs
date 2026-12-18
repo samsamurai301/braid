@@ -734,10 +734,24 @@ pub async fn patch(
         Err(r) => return r,
     };
     let (sha, base, staged) = (some(p.sha.clone()), some(p.base.clone()), flag(&p.staged));
-    read(&t, move |r| {
-        Ok(json!({ "patch": r.patch(sha.as_deref(), base.as_deref(), staged)? }))
+    let at = t.at.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        Repo::open(&at).and_then(|r| r.patch(sha.as_deref(), base.as_deref(), staged))
     })
-    .await
+    .await;
+    // Plain text, ready to save as a .patch file or copy.
+    match made {
+        Ok(Ok(text)) => {
+            let mut res = text.into_response();
+            res.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            res
+        }
+        Ok(Err(e)) => git_err(e, None),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+    }
 }
 
 pub async fn undo_list(

@@ -467,3 +467,68 @@ async fn a_clone_inside_the_workspace_joins_it() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+/// Bodies as the Repository view sends them: nulls and empty strings for
+/// fields left blank, plain-text patches, and line staging that names the
+/// diff settings it was shown with.
+#[tokio::test(flavor = "multi_thread")]
+async fn bodies_as_the_ui_sends_them() {
+    let d = Daemon::start().await;
+    std::fs::write(d.web.join("src/cart.ts"), "a\nB\nc\nd\n").unwrap();
+    let stashed = d
+        .ok(
+            "stash/push",
+            json!({ "message": null, "paths": null, "untracked": false, "keep_index": false }),
+        )
+        .await;
+    assert_eq!(stashed["ok"], true);
+    d.ok(
+        "stash/apply",
+        json!({ "index": 0, "pop": true, "reinstate_index": false }),
+    )
+    .await;
+
+    let diff = d.get("diff?from=work&path=src/cart.ts&context=1").await;
+    let key = diff["files"][0]["key"].as_str().unwrap().to_string();
+    let (status, _) = d
+        .post(
+            "lines",
+            json!({ "path": "src/cart.ts", "from": "work", "action": "stage", "key": key, "lines": [[0, 1]], "context": 1, "ws": "all" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let plus = diff["files"][0]["hunks"][0]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|l| l["k"] == "+")
+        .unwrap();
+    d.ok(
+        "lines",
+        json!({ "path": "src/cart.ts", "from": "work", "action": "stage", "key": key, "lines": [[0, plus]], "context": 1, "ws": "none" }),
+    )
+    .await;
+
+    let made = d
+        .ok(
+            "branch/create",
+            json!({ "name": "from-blank", "at": "", "checkout": false }),
+        )
+        .await;
+    assert_eq!(made["ok"], true);
+    let sha = git(&d.web, &["rev-parse", "HEAD"]);
+    let (status, text) = d
+        .call("GET", &d.url(&format!("patch?kind=commit&sha={sha}")), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(text.as_str().unwrap().starts_with("From "), "{text}");
+    let (status, v) = d
+        .post(
+            "pull",
+            json!({ "remote": "", "branch": null, "rebase": false, "autostash": false }),
+        )
+        .await;
+    // No upstream here, so git refuses; what matters is that a blank
+    // remote reached git as "the upstream", not as a remote named "".
+    assert_ne!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+}

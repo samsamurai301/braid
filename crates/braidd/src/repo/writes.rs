@@ -176,8 +176,12 @@ pub struct LinesIn {
     action: String,
     key: String,
     lines: Vec<(usize, usize)>,
+    /// The context lines the diff was shown with.
     #[serde(default)]
     context: Option<u32>,
+    /// The whitespace setting it was shown with; only `none` can be staged.
+    #[serde(default)]
+    ws: Option<String>,
 }
 
 pub async fn lines(
@@ -208,6 +212,12 @@ pub async fn lines(
             );
         }
     };
+    if b.ws.as_deref().is_some_and(|w| w != "none") {
+        return err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Show whitespace changes to stage, unstage or discard single lines.",
+        );
+    }
     let n = b.lines.len();
     let verb = match action {
         LinesAction::Stage => "Stage",
@@ -353,7 +363,12 @@ pub async fn branch_create(
     };
     let title = format!("Create branch {name}");
     run_write(app, t, w(title, "git branch", plan), move |r, live| {
-        r.branch_create(&name, &b.at, b.checkout, live)
+        let at = if b.at.trim().is_empty() {
+            "HEAD"
+        } else {
+            b.at.trim()
+        };
+        r.branch_create(&name, at, b.checkout, live)
     })
     .await
 }
@@ -518,7 +533,12 @@ pub async fn tag_create(
     let title = format!("Create tag {name}");
     let plan = Plan::Refs(vec![format!("refs/tags/{name}")]);
     run_write(app, t, w(title, "git tag", plan), move |r, live| {
-        let mut out = r.tag_create(&name, &b.at, b.message.as_deref(), b.sign, live)?;
+        let at = if b.at.trim().is_empty() {
+            "HEAD"
+        } else {
+            b.at.trim()
+        };
+        let mut out = r.tag_create(&name, at, b.message.as_deref(), b.sign, live)?;
         if let Some(remote) = b.push.filter(|p| !p.is_empty()) {
             let pushed = r.push_tags(&remote, std::slice::from_ref(&name), live)?;
             out.output.push_str(&pushed.output);
@@ -804,7 +824,7 @@ pub async fn reset_file(
 #[serde(default)]
 pub struct StashIn {
     message: Option<String>,
-    paths: Vec<String>,
+    paths: Option<Vec<String>>,
     untracked: bool,
     keep_index: bool,
 }
@@ -816,14 +836,15 @@ pub async fn stash_push(
     Json(b): Json<StashIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
-    let title = if b.paths.is_empty() {
+    let paths = b.paths.unwrap_or_default();
+    let title = if paths.is_empty() {
         "Stash changes".to_string()
     } else {
-        format!("Stash {}", plural(b.paths.len(), "file", "files"))
+        format!("Stash {}", plural(paths.len(), "file", "files"))
     };
     let opts = StashOpts {
         message: b.message,
-        paths: b.paths,
+        paths,
         untracked: b.untracked,
         keep_index: b.keep_index,
     };
@@ -1127,8 +1148,8 @@ pub async fn pull(
         w(title, "git pull", moves_head()),
         move |r, live| {
             r.pull(
-                b.remote.as_deref(),
-                b.branch.as_deref(),
+                b.remote.as_deref().filter(|r| !r.trim().is_empty()),
+                b.branch.as_deref().filter(|r| !r.trim().is_empty()),
                 b.rebase,
                 b.autostash,
                 live,
