@@ -256,6 +256,10 @@
     dismiss();
   }}
   onclose={() => {
+    // The browser fires close a moment after the dialog shuts, and input
+    // runs ahead of it: after Escape then ⌘K the palette is open again by
+    // the time this arrives. It's stale then, and mustn't close it.
+    if (dialog.open) return;
     app.palette = false;
     // After an action ran, it decides where focus goes; only rescue focus
     // left behind on the palette.
