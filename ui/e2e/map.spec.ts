@@ -323,10 +323,10 @@ test.describe('worktrees', () => {
       await page.screenshot({ path: `test-results/worktrees-${scheme}.png` });
 
       // Park: it leaves the list for "Parked", and comes back.
-      await card.getByRole('button', { name: 'Park' }).focus();
+      await card.getByRole('button', { name: 'Park', exact: true }).focus();
       await page.keyboard.press('Enter');
       await expect(panel).toContainText(`Parked`);
-      await expect(panel.getByRole('list', { name: 'Worktrees' }).getByRole('heading', { name })).toHaveCount(0);
+      await expect(panel.getByRole('list', { name: 'Worktrees', exact: true }).getByRole('heading', { name })).toHaveCount(0);
       const parked = panel.getByRole('button', { name: /^Parked/ });
       await parked.focus();
       await page.keyboard.press('Enter');
@@ -334,9 +334,12 @@ test.describe('worktrees', () => {
       const inParked = panel.getByRole('list', { name: 'Parked worktrees' }).getByRole('listitem').filter({ hasText: name });
       await inParked.getByRole('button', { name: 'Unpark' }).focus();
       await page.keyboard.press('Enter');
-      await expect(panel.getByRole('list', { name: 'Worktrees' }).getByRole('heading', { name })).toHaveCount(1);
+      // Names match as substrings unless exact: without it, "Worktrees" also
+      // finds "Parked worktrees" and "Park" finds "Unpark", and these pass
+      // before the unpark has landed.
+      await expect(panel.getByRole('list', { name: 'Worktrees', exact: true }).getByRole('heading', { name })).toHaveCount(1);
       // Focus followed it back.
-      await expect(card.getByRole('button', { name: 'Park' })).toBeFocused();
+      await expect(card.getByRole('button', { name: 'Park', exact: true })).toBeFocused();
 
       // An uncommitted file: removal refuses, names it, and asks.
       const { list } = await worktrees(request);
