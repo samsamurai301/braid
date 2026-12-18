@@ -93,7 +93,7 @@
         <div class="field">
           <span class="lab" id="code-{f.id}">{f.label}</span>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <pre class="code" tabindex="0" aria-labelledby="code-{f.id}">{f.text}</pre>
+          <pre class="code" tabindex="0" aria-labelledby="code-{f.id}">{typeof f.text === 'function' ? f.text(values) : f.text}</pre>
         </div>
       {:else if f.kind === 'link'}
         <p class="note"><a href={f.url} target="_blank" rel="noopener noreferrer">{f.label}</a></p>

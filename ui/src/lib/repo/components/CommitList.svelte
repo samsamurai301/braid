@@ -2,17 +2,21 @@
   // The commit list: search and filters on top, then virtual rows with the
   // graph lanes braidd laid out, ref labels, the AI mark, author, date and
   // SHA. Click picks, ⌘ or Ctrl click adds, Shift click picks a range; two
-  // picked commits compare, more cherry-pick or revert together.
+  // picked commits compare, more cherry-pick or revert together. A merge's
+  // chevron (or z) collapses the commits its side brought in.
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Filter from '@lucide/svelte/icons/list-checks';
   import Search from '@lucide/svelte/icons/search';
   import X from '@lucide/svelte/icons/x';
   import { tick } from 'svelte';
   import { ago } from '../../format.ts';
   import { graphLabel, graphWidth, laneColour, laneX, nodeShape, NODE_R, pushPull, rowPaths } from '../graph.ts';
+  import { sideCount } from '../collapse.ts';
   import { listMove } from '../keys.ts';
   import { commitMenu } from '../menus.ts';
   import { repo } from '../store.svelte.ts';
-  import { dateTime, monogram, refWords, short } from '../text.ts';
+  import { dateTime, monogram, plural, refWords, short } from '../text.ts';
   import type { LogCommit } from '../types.ts';
 
   /** Row height: --space-6. */
@@ -39,6 +43,30 @@
   const index = $derived(new Map(commits.map((c, i) => [c.sha, i])));
   const cursor = $derived(repo.selected ? (index.get(repo.selected) ?? -1) : -1);
   const picked = $derived(new Set(repo.picked));
+  const byId = $derived(new Map(commits.map((c) => [c.sha, c])));
+  /** Commits a merge's side brought in, worked out once per log. */
+  const sides = $derived.by(() => {
+    void commits;
+    return new Map<string, number>();
+  });
+
+  /** What a merge's chevron hides or shows: braidd's count while it's
+   * collapsed, else what collapsing it would hide in this list. */
+  function merged(c: LogCommit): number {
+    if (c.parents.length < 2) return 0;
+    if ((c.collapsed ?? 0) > 0) return c.collapsed ?? 0;
+    let n = sides.get(c.sha);
+    if (n === undefined) {
+      n = sideCount(commits, c.sha, byId);
+      sides.set(c.sha, n);
+    }
+    return n;
+  }
+
+  function foldLabel(c: LogCommit): string {
+    const n = merged(c);
+    return (c.collapsed ?? 0) > 0 ? `Show the ${plural(n, 'commit')} merged here` : `Collapse the ${plural(n, 'commit')} merged here`;
+  }
 
   /** The upstream's tip, for marking commits to push and to pull. */
   const upstreamSha = $derived.by(() => {
@@ -122,6 +150,12 @@
     }
     const c = commits[cursor];
     if (!c) return;
+    if (e.key === 'z' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      if (merged(c) > 0) repo.toggleMerge(c.sha);
+      else repo.say(c.parents.length > 1 ? 'This merge brings in no commits of its own here.' : 'Only merges collapse.');
+      return;
+    }
     if (e.key === ' ') {
       e.preventDefault();
       repo.quickLook = repo.quickLook === c.sha ? null : c.sha;
@@ -153,6 +187,7 @@
     const parts = [c.subject, `${c.author}, ${ago(c.time)}`, short(c.sha)];
     if (c.refs.length) parts.push(c.refs.map(refWords).join(', '));
     if (c.ai) parts.push('has lines an agent wrote');
+    if ((c.collapsed ?? 0) > 0) parts.push(`${plural(c.collapsed ?? 0, 'commit')} merged here collapsed`);
     if (marks.push.has(c.sha)) parts.push('not pushed yet');
     if (marks.pull.has(c.sha)) parts.push('to pull');
     const g = graphLabel(c);
@@ -312,6 +347,27 @@
             {/if}
           </svg>
           <span class="subject">
+            {#if merged(c) > 0}
+              {@const folded = (c.collapsed ?? 0) > 0}
+              <button
+                class="fold"
+                tabindex="-1"
+                aria-label={foldLabel(c)}
+                aria-expanded={!folded}
+                aria-keyshortcuts="z"
+                title="{foldLabel(c)} (z)"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  repo.toggleMerge(c.sha);
+                }}
+              >
+                {#if folded}<ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />{:else}<ChevronDown
+                    size={14}
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />{/if}
+              </button>
+            {/if}
             {#each c.refs as l (l.kind + l.name)}
               <span
                 class="ref {l.kind}"
@@ -324,6 +380,9 @@
             {#if marks.pull.has(c.sha)}<span class="flow" title="To pull">↓</span>{/if}
             {#if c.ai}<span class="bd-auth bd-auth--ai ai" title="Has lines an agent wrote"></span>{/if}
             <span class="text">{c.subject}</span>
+            {#if (c.collapsed ?? 0) > 0}
+              <span class="folded" title="{plural(c.collapsed ?? 0, 'commit')} merged here, collapsed">+{c.collapsed}</span>
+            {/if}
           </span>
           {#if !narrow}
             <span class="author" title={c.email}>
@@ -542,6 +601,28 @@
   }
   .ref.stash {
     border-style: dotted;
+    color: var(--ink-muted);
+  }
+  .fold {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink-muted);
+    cursor: pointer;
+  }
+  .fold:hover {
+    background: var(--surface-raised);
+    color: var(--ink);
+  }
+  .folded {
+    flex: none;
+    font: var(--code-sm);
     color: var(--ink-muted);
   }
   .flow {

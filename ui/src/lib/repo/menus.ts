@@ -2,9 +2,10 @@
 // do. Opened by a row's menu button, a right click, or Shift F10.
 
 import * as act from './actions.ts';
+import { sideCount } from './collapse.ts';
 import * as ex from './extras.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
-import { short } from './text.ts';
+import { plural, short } from './text.ts';
 import type { Branch, CommandOn, FlowKind, LogCommit, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
 import { app } from '../app.svelte.ts';
 
@@ -46,6 +47,13 @@ export function branchMenu(b: Branch): MenuItem[] {
       { label: `Merge ${b.name} into ${current()}`, run: () => act.merge(b.name) },
       { label: `Rebase ${current()} onto ${b.name}`, run: () => act.rebaseOnto(b.name) },
     );
+    // What dropping another branch on this one offers, by key.
+    if (!b.worktree) {
+      items.push({
+        label: `Check out ${b.name}, then merge into it…`,
+        run: () => void ex.checkoutThen(b.name, 'merge'),
+      });
+    }
   }
   items.push(
     sep,
@@ -212,6 +220,20 @@ export function commitMenu(c: LogCommit): MenuItem[] {
       sep,
     );
   }
+  if (!many && c.parents.length > 1) {
+    const folded = (c.collapsed ?? 0) > 0;
+    const n = folded ? (c.collapsed ?? 0) : sideCount(repo.log?.commits ?? [], c.sha);
+    if (n > 0) {
+      items.push(
+        {
+          label: folded ? `Show the ${plural(n, 'commit')} merged here` : `Collapse the ${plural(n, 'commit')} merged here`,
+          hint: 'Z',
+          run: () => repo.toggleMerge(c.sha),
+        },
+        sep,
+      );
+    }
+  }
   if (!many) {
     items.push(
       { label: `Check out ${short(c.sha)}`, run: () => act.checkoutCommit(c.sha) },
@@ -285,7 +307,9 @@ export function changeMenu(path: string, side: 'work' | 'index', untracked: bool
           { label: 'Stash this file…', run: () => act.stashPush([path]) },
         ]
       : [{ label: 'Unstage', hint: 'U', run: () => void repo.write('Unstage', 'unstage', { paths: [path] }) }];
-  if (untracked) items.push({ label: 'Ignore…', run: () => act.ignore(path) });
+  if (untracked) {
+    items.push({ label: 'Ignore…', run: () => act.ignore(path) }, { label: 'Add an ignore template…', run: () => void ex.addIgnoreTemplate() });
+  }
   if (!untracked) items.push(sep, { label: 'Blame', run: () => showBlame(path, null) }, { label: 'History of this file', run: () => showHistory(path) });
   items.push(sep, ...openItems(path));
   if (!untracked) items.push({ label: 'Open in diff tool', run: () => ex.externalTool('diff', path, side) });
@@ -330,6 +354,11 @@ export function toolbarMore(): MenuItem[] {
   items.push({ label: problems ? `Your own commands (${problems} to fix)…` : 'Your own commands…', run: () => ex.commandsHelp() });
   items.push(sep, ...flowMenu().map((i) => ('label' in i ? { ...i, label: i.label.startsWith('Set up') ? i.label : `Git Flow: ${i.label}` } : i)));
   if (repo.lfs && (repo.lfs.installed || repo.lfs.patterns.length)) items.push(...lfsMenu().map((i) => ('label' in i ? { ...i, label: `Git LFS: ${i.label}` } : i)));
-  items.push(sep, { label: 'Clean up branches…', run: () => void ex.cleanUpBranches() }, { label: 'Create a repository…', run: () => ex.createRepo() });
+  items.push(
+    sep,
+    { label: 'Clean up branches…', run: () => void ex.cleanUpBranches() },
+    { label: 'Add an ignore template…', run: () => void ex.addIgnoreTemplate() },
+    { label: 'Create a repository…', run: () => ex.createRepo() },
+  );
   return items;
 }

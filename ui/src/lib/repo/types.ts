@@ -135,6 +135,16 @@ export interface LogCommit {
   refs: RefLabel[];
   /** Has a note in refs/notes/ai. */
   ai: boolean;
+  /** Commits hidden behind this merge while it's collapsed; 0 (or absent,
+   * from an older braidd) when none. */
+  collapsed?: number;
+}
+
+/** An ignore-file template braidd offers. */
+export interface IgnoreTemplate {
+  id: string;
+  name: string;
+  lines: string[];
 }
 
 /** [kind, from_lane, to_lane, colour]: kind 0 through (top to bottom),

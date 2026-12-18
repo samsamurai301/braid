@@ -5,29 +5,30 @@
 import { api, ApiError, currentToken } from '../api.ts';
 import type {
   Activity,
-  AiAgent,
   AgentId,
+  AiAgent,
   Blame,
   Commands,
-  Flow,
-  Forge,
-  Lfs,
-  LfsLock,
-  Prediction,
-  PullRequest,
-  Stale,
-  Stats,
   CommitDetail,
   Conflict,
   Diff,
   DiffQuery,
+  Flow,
+  Forge,
   History,
+  IgnoreTemplate,
+  Lfs,
+  LfsLock,
   Log,
   LogQuery,
+  Prediction,
+  PullRequest,
   RebasePlan,
   Reflog,
   Refs,
   RepoState,
+  Stale,
+  Stats,
   Status,
   UndoEntry,
   WriteResult,
@@ -109,8 +110,22 @@ export class RepoApi {
   refs(): Promise<Refs> {
     return this.get('refs');
   }
-  log(q: LogQuery): Promise<Log> {
-    return this.get('log', logParams(q));
+  /** The log; `collapse` is `all` or merge SHAs whose side is hidden. */
+  log(q: LogQuery, collapse: string | null = null): Promise<Log> {
+    return this.get('log', { ...logParams(q), collapse });
+  }
+  ignoreTemplates(): Promise<{ templates: IgnoreTemplate[] }> {
+    return this.get('ignore/templates');
+  }
+  /** A file on disk (WORK), in the index (INDEX) or at a revision, as
+   * text; empty when it doesn't exist there. */
+  async text(rev: string, path: string): Promise<string> {
+    const res = await fetch(this.url('blob', { rev, path }), {
+      headers: { authorization: `Bearer ${currentToken() ?? ''}` },
+    });
+    if (res.status === 404) return '';
+    if (!res.ok) throw new ApiError(res.status, `Braid couldn’t read ${path}.`);
+    return res.text();
   }
   commit(sha: string): Promise<CommitDetail> {
     return this.get(`commit/${encodeURIComponent(sha)}`);

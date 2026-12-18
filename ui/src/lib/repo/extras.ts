@@ -8,8 +8,11 @@
 import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
 import { cancelActivity, failure, initRepo } from './api.ts';
+import * as act from './actions.ts';
 import { staleChoices } from './cleanup.ts';
 import type { Field, Values } from './dialogs.ts';
+import { dropChoices, type DropAction, type Dragged, type DropTarget } from './drop.ts';
+import { filterTemplates, findTemplate, newLines } from './ignore.ts';
 import { repo } from './store.svelte.ts';
 import { badRefName, plural, refName, short } from './text.ts';
 import type { WorkspaceInfo } from '../types.ts';
@@ -641,4 +644,135 @@ export function reviewItems(branch: string | null = null): { label: string; run:
     label: `Review ${branch ?? 'this branch'} with ${ag.name}`,
     run: () => void aiReview(ag.id, branch),
   }));
+}
+
+// Drag a branch onto another ----------------------------------------------------
+
+/** The menu for dropping `x` on `y`, or a word on why nothing can happen. */
+export function dropMenu(x: Dragged, y: DropTarget, at: { x: number; y: number }): void {
+  const { choices, reason } = dropChoices(x, y);
+  if (!choices.length) {
+    if (reason) repo.say(reason);
+    return;
+  }
+  repo.openMenu(
+    `Drop ${x.name} on ${y.name}`,
+    choices.map((c) => ({ label: c.label, run: () => void dropRun(c.action, x.name, y.name) })),
+    at,
+  );
+}
+
+/** Carries out a drop: the merge and rebase dialogs show what will happen
+ * (conflict prediction included) before anything does. */
+export async function dropRun(action: DropAction, x: string, y: string): Promise<void> {
+  switch (action) {
+    case 'merge':
+      act.merge(x);
+      return;
+    case 'rebase':
+      act.rebaseOnto(x);
+      return;
+    case 'checkout-merge':
+    case 'checkout-rebase': {
+      const r = await repo.write('Check out', 'checkout', { rev: y }, `On ${y} now.`);
+      if (!r || repo.state?.head.branch !== y) return;
+      if (action === 'checkout-merge') act.merge(x);
+      else act.rebaseOnto(x);
+      return;
+    }
+    case 'ff':
+      await repo.write('Fast-forward', 'branch/ff', { branch: y, to: x }, `Fast-forwarded ${y} to ${x}.`);
+      return;
+  }
+}
+
+/** Checks out `y`, then opens the merge (or rebase) dialog on it. */
+export async function checkoutThen(y: string, then: 'merge' | 'rebase'): Promise<void> {
+  const r = await repo.write('Check out', 'checkout', { rev: y }, `On ${y} now.`);
+  if (!r || repo.state?.head.branch !== y) return;
+  if (then === 'merge') act.merge();
+  else act.rebaseOnto();
+}
+
+// Ignore-file templates ---------------------------------------------------------
+
+/** Picks an ignore-file template and adds the lines the file doesn’t have. */
+export async function addIgnoreTemplate(): Promise<void> {
+  const a = repo.api;
+  if (!a) return;
+  let templates;
+  let gitignore = '';
+  try {
+    [templates, gitignore] = await Promise.all([
+      a.ignoreTemplates().then((r) => r.templates),
+      a.text('WORK', '.gitignore').catch(() => ''),
+    ]);
+  } catch (e) {
+    repo.problem = failure(e);
+    return;
+  }
+  if (!templates.length) {
+    repo.say('This braidd offers no ignore templates.');
+    return;
+  }
+  const list = templates;
+  const pick = (v: Values) => findTemplate(list, s(v, 'template')) ?? filterTemplates(list, s(v, 'template'))[0] ?? null;
+  const adding = (v: Values): string[] => {
+    const t = pick(v);
+    if (!t) return [];
+    return s(v, 'where') === 'exclude' ? newLines(t.lines, '') : newLines(t.lines, gitignore);
+  };
+  repo.ask({
+    title: 'Add an ignore template',
+    fields: [
+      {
+        kind: 'text',
+        id: 'template',
+        label: 'Template',
+        value: '',
+        placeholder: list.slice(0, 3).map((t) => t.name).join(', ') + '…',
+        list: list.map((t) => t.name),
+        help: `Type to filter ${plural(list.length, 'template')}.`,
+        validate: (v) => (pick({ template: v }) ? null : 'Choose one of the templates.'),
+      },
+      {
+        kind: 'select',
+        id: 'where',
+        label: 'Add to',
+        value: 'gitignore',
+        options: [
+          { value: 'gitignore', label: '.gitignore (shared with everyone)' },
+          { value: 'exclude', label: 'This checkout only (.git/info/exclude)' },
+        ],
+      },
+      {
+        kind: 'note',
+        id: 'what',
+        text: (v) => {
+          const t = pick(v);
+          if (!t) return 'Choose a template to see what it adds.';
+          const n = adding(v).length;
+          if (s(v, 'where') === 'exclude') return `${t.name}: ${plural(n, 'pattern')}. Any already in the file are skipped.`;
+          return n ? `${t.name} adds ${plural(n, 'pattern')} .gitignore doesn’t have yet.` : `.gitignore already has every pattern in ${t.name}.`;
+        },
+      },
+      { kind: 'code', id: 'preview', label: 'Patterns it adds', text: (v) => adding(v).join('\n') || '—' },
+    ],
+    submit: (v) => {
+      const t = pick(v);
+      const n = adding(v).length;
+      return t ? `Add ${plural(n, 'pattern')} from ${t.name}` : 'Add the template';
+    },
+    run: async (v) => {
+      const t = pick(v);
+      if (!t) return false;
+      const n = adding(v).length;
+      await repo.write(
+        'Add an ignore template',
+        'ignore/template',
+        { id: t.id, where: s(v, 'where') || 'gitignore' },
+        n ? `Added ${plural(n, 'pattern')} from ${t.name}.` : `${t.name} was already there.`,
+      );
+    },
+  });
 }

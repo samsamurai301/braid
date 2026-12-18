@@ -77,6 +77,11 @@ for (const scheme of ['light', 'dark'] as const) {
     const palette = page.getByRole('dialog', { name: 'Git actions', exact: true });
     await expect(palette).toBeVisible();
     await expect(palette.getByRole('option', { name: /^Fetch/ })).toBeVisible();
+    // Merges can be collapsed from here (nothing is collapsed on a fresh run).
+    const field = palette.getByRole('combobox');
+    await expect(field).toBeFocused();
+    await field.fill('merges');
+    await expect(palette.getByRole('option', { name: 'Collapse all merges', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
     // Focus came back to the view, not left on the palette's hidden field,

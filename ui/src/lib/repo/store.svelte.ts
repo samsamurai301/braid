@@ -3,6 +3,7 @@
 
 import { app } from '../app.svelte.ts';
 import { aiAgents, failure, RepoApi } from './api.ts';
+import { collapseKey, collapseParam, NO_COLLAPSE, parseCollapse, toggleCollapse, type Collapse } from './collapse.ts';
 import type { Values } from './dialogs.ts';
 import type { DialogSpec } from './dialogs.ts';
 import { plural, short } from './text.ts';
@@ -122,6 +123,8 @@ class RepoStore {
   /** Agent CLIs on this machine, for AI steps. */
   agents = $state.raw<AiAgent[]>([]);
   panel = $state<Panel | null>(null);
+  /** Merges whose side is collapsed in the graph, remembered per repo. */
+  collapse = $state.raw<Collapse>(NO_COLLAPSE);
   private agentsAsked = false;
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -163,6 +166,7 @@ class RepoStore {
     this.flow = null;
     this.commands = null;
     this.panel = null;
+    this.collapse = parseCollapse(loadPref(collapseKey(this.collapseId)));
     void this.refresh();
     if (!this.agentsAsked) {
       this.agentsAsked = true;
@@ -246,11 +250,30 @@ class RepoStore {
     const key = this.key;
     this.logLoading = true;
     try {
-      const log = await api.log(this.query);
+      const log = await api.log(this.query, collapseParam(this.collapse));
       if (mine === this.seq && key === this.key) this.log = log;
     } finally {
       if (mine === this.seq) this.logLoading = false;
     }
+  }
+
+  /** Which repo (and worktree) a collapse choice belongs to. */
+  private get collapseId(): string {
+    return this.key.split('/').slice(1).join('/');
+  }
+
+  /** Collapses or expands the merges, keeps the choice, and fetches the
+   * log again. */
+  setCollapse(c: Collapse): void {
+    this.collapse = c;
+    savePref(collapseKey(this.collapseId), JSON.stringify(c));
+    void this.loadLog().catch((e: unknown) => (this.loadError = failure(e).message));
+  }
+
+  /** One merge in or out of the collapsed set. */
+  toggleMerge(sha: string): void {
+    const merges = (this.log?.commits ?? []).filter((c) => c.parents.length > 1).map((c) => c.sha);
+    this.setCollapse(toggleCollapse(this.collapse, sha, merges));
   }
 
   setQuery(q: Partial<LogQuery>): void {

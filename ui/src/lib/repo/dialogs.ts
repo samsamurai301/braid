@@ -35,8 +35,9 @@ export type Field =
       /** A status, always shown with a word and an icon too. */
       tone?: Tone | ((all: Values) => Tone | undefined);
     }
-  /** Read-only text in a fixed font: a command, a file to trust. */
-  | { kind: 'code'; id: string; label: string; text: string }
+  /** Read-only text in a fixed font: a command, a file to trust, a preview
+   * that follows the other fields. */
+  | { kind: 'code'; id: string; label: string; text: string | ((all: Values) => string) }
   /** A link that opens in a new tab. */
   | { kind: 'link'; id: string; label: string; url: string };
 

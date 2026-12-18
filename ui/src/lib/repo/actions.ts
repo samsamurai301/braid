@@ -6,6 +6,7 @@
 import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
 import { clone as cloneRepo, failure } from './api.ts';
+import { NO_COLLAPSE } from './collapse.ts';
 import type { Field, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
 import { predictor } from './predict.svelte.ts';
@@ -790,6 +791,12 @@ export function actionList(): RepoAction[] {
       label: repo.query.first_parent ? 'Show every parent' : 'Show first parents only',
       run: () => repo.setQuery({ first_parent: !repo.query.first_parent }),
     },
+    ...(repo.collapse.all
+      ? []
+      : [{ id: 'g:collapse-all', label: 'Collapse all merges', run: () => repo.setCollapse({ all: true, shas: [] }) }]),
+    ...(repo.collapse.all || repo.collapse.shas.length
+      ? [{ id: 'g:expand-all', label: 'Expand all merges', run: () => repo.setCollapse(NO_COLLAPSE) }]
+      : []),
     {
       id: 'g:lost',
       label: repo.query.reflog ? 'Hide lost commits' : 'Show lost commits (reflog)',
@@ -834,6 +841,7 @@ function moreActions(): RepoAction[] {
     { id: 'g:open-files', label: `Show the repo in ${ex.filesName()}`, run: () => void ex.openIn('files') },
     { id: 'g:cleanup', label: 'Clean up branches', detail: 'Merged branches, and ones whose upstream is gone', run: () => void ex.cleanUpBranches() },
     { id: 'g:init', label: 'Create a repository', run: () => ex.createRepo() },
+    { id: 'g:ignore-template', label: 'Add an ignore template', detail: 'Node, Rust, macOS and more', run: () => void ex.addIgnoreTemplate() },
     { id: 'g:commands-help', label: 'Add your own commands', run: () => ex.commandsHelp() },
   ];
   for (const a of ex.installedAgents()) {

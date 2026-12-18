@@ -2,13 +2,15 @@
   // The sidebar: Local changes, All commits, then branches (in folders by
   // `/`), remotes, tags, stashes, worktrees and submodules. A tree: arrows
   // move and open, Enter acts (checks out a branch, shows a tag), the menu
-  // key or a right click shows everything else.
+  // key or a right click shows everything else. A branch dragged onto
+  // another offers to merge or rebase; the branch menus do the same by key.
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import { app } from '../../app.svelte.ts';
   import { checkoutBranch, checkoutRemote } from '../actions.ts';
-  import { lfsPull } from '../extras.ts';
+  import { DRAG_TYPE, readDragged, type Dragged, type DropTarget } from '../drop.ts';
+  import { dropMenu, lfsPull } from '../extras.ts';
   import {
     branchMenu,
     branchesMenu,
@@ -42,6 +44,61 @@
   let filter = $state('');
   let active = $state<string>('history');
   let tree = $state<HTMLElement>();
+  /** A branch being dragged, the row it's over, and what a screen reader
+   * hears about it. */
+  let dragging = $state<Dragged | null>(null);
+  let dropOn = $state<string | null>(null);
+  let dragNote = $state('');
+
+  function draggedFrom(n: TreeNode): Dragged | null {
+    const d = n.data;
+    if (d.kind === 'branch') return { name: d.branch.name, remote: false };
+    if (d.kind === 'remote-branch') return { name: d.branch.full, remote: true };
+    return null;
+  }
+
+  function dropTarget(n: TreeNode): DropTarget | null {
+    const d = n.data;
+    if (d.kind !== 'branch') return null;
+    return { name: d.branch.name, current: d.branch.current, worktree: d.branch.worktree };
+  }
+
+  function dragStart(n: TreeNode, e: DragEvent): void {
+    const x = draggedFrom(n);
+    if (!x || !e.dataTransfer) return;
+    e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(x));
+    e.dataTransfer.setData('text/plain', x.name);
+    e.dataTransfer.effectAllowed = 'move';
+    dragging = x;
+    dragNote = `Dragging ${x.name}. Drop it on a branch to merge or rebase.`;
+  }
+
+  function dragOver(n: TreeNode, e: DragEvent): void {
+    const y = dropTarget(n);
+    if (!dragging || !y || (!dragging.remote && dragging.name === y.name)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    if (dropOn !== n.id) {
+      dropOn = n.id;
+      dragNote = `Drop on ${y.name} to merge or rebase.`;
+    }
+  }
+
+  function dragEnd(): void {
+    dragging = null;
+    dropOn = null;
+    dragNote = '';
+  }
+
+  function drop(n: TreeNode, e: DragEvent): void {
+    e.preventDefault();
+    const y = dropTarget(n);
+    const x = readDragged(e.dataTransfer?.getData(DRAG_TYPE) ?? '') ?? dragging;
+    dragEnd();
+    if (!x || !y) return;
+    active = n.id;
+    dropMenu(x, y, { x: e.clientX, y: e.clientY });
+  }
 
   const changes = $derived(repo.files.length);
   const nodes = $derived(repo.refs ? sidebar({ refs: repo.refs, changes, filter, lfs: repo.lfs, flow: repo.flow }) : []);
@@ -269,6 +326,15 @@
         class="row {n.kind}"
         class:active={n.id === active}
         class:current={d.kind === 'branch' && d.branch.current}
+        class:drop={dropOn === n.id}
+        draggable={draggedFrom(n) ? 'true' : undefined}
+        ondragstart={(e) => dragStart(n, e)}
+        ondragend={dragEnd}
+        ondragover={(e) => dragOver(n, e)}
+        ondragleave={() => {
+          if (dropOn === n.id) dropOn = null;
+        }}
+        ondrop={(e) => drop(n, e)}
         style:padding-left="calc({n.level - 1} * var(--space-3) + var(--space-2))"
         onclick={() => activate(n, false)}
         ondblclick={() => activate(n, true)}
@@ -311,6 +377,7 @@
       </li>
     {/each}
   </ul>
+  <p class="sr-only" aria-live="polite">{dragNote}</p>
 </nav>
 
 <style>
@@ -356,6 +423,15 @@
   }
   .row.active {
     background: var(--accent-soft);
+  }
+  /* A branch something is dropped on: outlined like a selection. */
+  .row.drop {
+    background: var(--accent-soft);
+    outline: var(--stroke-strong) solid var(--accent);
+    outline-offset: calc(-1 * var(--stroke-strong));
+  }
+  .row[draggable='true'] {
+    cursor: grab;
   }
   .tree:focus-visible .row.active {
     box-shadow: inset 0 0 0 var(--stroke-strong) var(--accent);
