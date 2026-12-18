@@ -75,88 +75,7 @@ impl Repo {
     /// Runs git with live output and cancel. A non-zero exit is returned as
     /// data, not an error; use [`Output::check`] where it is one.
     pub fn exec(&self, args: &[&str], opts: Exec<'_>) -> Result<Output> {
-        let mut cmd = self.command(args);
-        for (k, v) in opts.env {
-            cmd.env(k, v);
-        }
-        if opts.input.is_some() {
-            cmd.stdin(Stdio::piped());
-        }
-        // Its own process group, so cancel stops hooks, ssh and anything
-        // else git started, which would otherwise hold the pipes open.
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        let mut child = cmd.spawn().map_err(Error::Spawn)?;
-        let pid = child.id();
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let mut cancelled = false;
-        let (out, err_text, out_text) = std::thread::scope(|s| {
-            let writer = stdin.map(|mut w| {
-                let input = opts.input.unwrap_or_default();
-                s.spawn(move || {
-                    let _ = w.write_all(input);
-                })
-            });
-            let line = opts.live.line;
-            let out_reader = s.spawn(move || {
-                let mut all = Vec::new();
-                let mut text = String::new();
-                if let Some(mut r) = stdout {
-                    pump(
-                        &mut r,
-                        &mut |chunk| all.extend_from_slice(chunk),
-                        line,
-                        &mut text,
-                    );
-                }
-                (all, text)
-            });
-            let err_reader = s.spawn(move || {
-                let mut text = String::new();
-                if let Some(mut r) = stderr {
-                    pump(&mut r, &mut |_| {}, line, &mut text);
-                }
-                text
-            });
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) | Err(_) => break,
-                    Ok(None) => {}
-                }
-                if opts.live.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                    cancelled = true;
-                    kill_group(pid);
-                    let _ = child.kill();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            if let Some(w) = writer {
-                let _ = w.join();
-            }
-            let (out, out_text) = out_reader.join().unwrap_or_default();
-            let err_text = err_reader.join().unwrap_or_default();
-            (out, err_text, out_text)
-        });
-        let status = child.wait().map_err(Error::Spawn)?;
-        let mut text = err_text;
-        if !out_text.is_empty() {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&out_text);
-        }
-        Ok(Output {
-            code: status.code().unwrap_or(-1),
-            stdout: out,
-            text,
-            cancelled,
-        })
+        exec_command(self.command(args), opts)
     }
 
     /// [`Repo::exec`] with no extras, where a non-zero exit is an error.
@@ -170,6 +89,110 @@ impl Repo {
         )?
         .check(self, args)
     }
+}
+
+/// Runs any program in `dir` the way [`Repo::exec`] runs git: output line
+/// by line as it arrives, cancel that kills its whole process group, and the
+/// exit code as data. For the tools around git: `gh`, `glab`, agent CLIs,
+/// the person's own commands.
+pub fn run_program(
+    program: &str,
+    args: &[&str],
+    dir: &std::path::Path,
+    opts: Exec<'_>,
+) -> Result<Output> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    exec_command(cmd, opts)
+}
+
+fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output> {
+    for (k, v) in opts.env {
+        cmd.env(k, v);
+    }
+    if opts.input.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    // Its own process group, so cancel stops hooks, ssh and anything
+    // else git started, which would otherwise hold the pipes open.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().map_err(Error::Spawn)?;
+    let pid = child.id();
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let mut cancelled = false;
+    let (out, err_text, out_text) = std::thread::scope(|s| {
+        let writer = stdin.map(|mut w| {
+            let input = opts.input.unwrap_or_default();
+            s.spawn(move || {
+                let _ = w.write_all(input);
+            })
+        });
+        let line = opts.live.line;
+        let out_reader = s.spawn(move || {
+            let mut all = Vec::new();
+            let mut text = String::new();
+            if let Some(mut r) = stdout {
+                pump(
+                    &mut r,
+                    &mut |chunk| all.extend_from_slice(chunk),
+                    line,
+                    &mut text,
+                );
+            }
+            (all, text)
+        });
+        let err_reader = s.spawn(move || {
+            let mut text = String::new();
+            if let Some(mut r) = stderr {
+                pump(&mut r, &mut |_| {}, line, &mut text);
+            }
+            text
+        });
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => {}
+            }
+            if opts.live.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                cancelled = true;
+                kill_group(pid);
+                let _ = child.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if let Some(w) = writer {
+            let _ = w.join();
+        }
+        let (out, out_text) = out_reader.join().unwrap_or_default();
+        let err_text = err_reader.join().unwrap_or_default();
+        (out, err_text, out_text)
+    });
+    let status = child.wait().map_err(Error::Spawn)?;
+    let mut text = err_text;
+    if !out_text.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&out_text);
+    }
+    Ok(Output {
+        code: status.code().unwrap_or(-1),
+        stdout: out,
+        text,
+        cancelled,
+    })
 }
 
 /// Stops every process in the group led by `pid`.
@@ -242,6 +265,24 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn any_program_runs_with_input_env_and_exit_code() {
+        let dir = std::env::temp_dir();
+        let out = run_program(
+            "sh",
+            &["-c", "read x; echo \"$x $GREETING\"; exit 3"],
+            &dir,
+            Exec {
+                input: Some(b"hello\n"),
+                env: &[("GREETING", "world")],
+                ..Exec::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(out.code, 3);
+        assert_eq!(out.out(), "hello world");
+    }
 
     #[test]
     fn progress_updates_collapse_to_their_last_state() {

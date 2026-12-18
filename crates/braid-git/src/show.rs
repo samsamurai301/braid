@@ -351,6 +351,15 @@ impl Repo {
         Ok(())
     }
 
+    /// The best common ancestor of two commits, if they have one.
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>> {
+        let (a, b) = (self.commit_sha(a)?, self.commit_sha(b)?);
+        Ok(self
+            .run_ok(&["merge-base", &a, &b])?
+            .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+            .filter(|s| !s.is_empty()))
+    }
+
     /// A blob's bytes by SHA; None if there is no such blob.
     pub fn blob_bytes(&self, sha: &str) -> Result<Option<Vec<u8>>> {
         if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
