@@ -3,7 +3,9 @@
 
 #![allow(clippy::unwrap_used)]
 
-use braid_stream::{ServerMsg, WireNode, WireSession, WireWorktree, decode_server, encode};
+use braid_stream::{
+    ServerMsg, WireActivity, WireNode, WireSession, WireWorktree, decode_server, encode,
+};
 
 fn node(id: &str, kind: &str, parent: Option<&str>, name: &str, rect: [f32; 4]) -> WireNode {
     WireNode {
@@ -153,4 +155,33 @@ fn worktrees_fixture_matches() {
         ],
     };
     check("worktrees.msgpack", &msg);
+}
+
+#[test]
+fn repo_fixture_matches() {
+    let msg = ServerMsg::Repo {
+        ws: "01J0WS".into(),
+        repo: "01JREPO".into(),
+    };
+    check("repo.msgpack", &msg);
+}
+
+#[test]
+fn activity_fixture_matches() {
+    let msg = ServerMsg::Activity {
+        ws: "01J0WS".into(),
+        activity: WireActivity {
+            id: "01JACT".into(),
+            ws: "01J0WS".into(),
+            repo: "01JREPO".into(),
+            title: "Push main to origin".into(),
+            command: "git push --progress origin refs/heads/main:refs/heads/main".into(),
+            state: "running".into(),
+            started: 1_793_900_000_000,
+            ended: None,
+            progress: Some(0.5),
+            output: "Writing objects:  50% (1/2)\n".into(),
+        },
+    };
+    check("activity.msgpack", &msg);
 }

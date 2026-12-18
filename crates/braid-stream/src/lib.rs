@@ -154,6 +154,30 @@ pub struct WireWorktree {
     pub created: i64,
 }
 
+/// A git command Braid runs for the git client (ADR-013), as the activity
+/// panel shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireActivity {
+    /// A ULID.
+    pub id: String,
+    pub ws: String,
+    /// The repo node it runs in.
+    pub repo: String,
+    /// What it does, in words: "Push main to origin".
+    pub title: String,
+    /// The git command line.
+    pub command: String,
+    /// `running`, `ok`, `failed` or `cancelled`.
+    pub state: String,
+    /// Unix milliseconds.
+    pub started: i64,
+    pub ended: Option<i64>,
+    /// 0 to 1, from git's progress lines.
+    pub progress: Option<f32>,
+    /// The last 16 KB of output.
+    pub output: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
@@ -191,6 +215,11 @@ pub enum ServerMsg {
         ws: String,
         worktrees: Vec<WireWorktree>,
     },
+    /// Something in a repo changed (a write through Braid, or the index,
+    /// HEAD or a ref moved): refetch what you show of it.
+    Repo { ws: String, repo: String },
+    /// A git command started, printed, or ended.
+    Activity { ws: String, activity: WireActivity },
     Error {
         message: String,
     },
