@@ -4,7 +4,9 @@
 export function typing(t: EventTarget | null): boolean {
   return (
     t instanceof HTMLElement &&
-    (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')
+    (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') &&
+    // A field left focused inside a dialog that has closed isn't being typed in.
+    !t.closest('dialog:not([open])')
   );
 }
 

@@ -32,6 +32,8 @@
   };
 
   let dialog: HTMLDialogElement;
+  /** What had focus when the palette opened, to give it back on close. */
+  let opener: HTMLElement | null = null;
   let input = $state<HTMLInputElement | null>(null);
   let query = $state('');
   let hits = $state<Hit[]>([]);
@@ -152,12 +154,34 @@
       query = '';
       hits = [];
       active = 0;
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       dialog.showModal();
       queueMicrotask(() => input?.focus());
     } else if (!app.palette && dialog.open) {
       dialog.close();
     }
   });
+
+  /** Gives focus back where it came from or, when that is gone (the view
+   * changed underneath), to the current view's main list or the map: never
+   * leaves it on the palette's hidden field, where every key would count
+   * as typing. */
+  function restoreFocus(): void {
+    const from = opener;
+    opener = null;
+    if (from?.isConnected && from !== document.body && !from.closest('dialog')) {
+      from.focus();
+      return;
+    }
+    const target =
+      app.view === 'repo'
+        ? document.querySelector<HTMLElement>('.main [role="listbox"], .main [role="tree"], [role="tree"]')
+        : document.querySelector<HTMLElement>('.map');
+    if (target) target.focus();
+    else if (document.activeElement instanceof HTMLElement && dialog.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+  }
 
   $effect(() => {
     const q = query.trim();
@@ -212,7 +236,10 @@
 <dialog
   bind:this={dialog}
   aria-label={app.paletteMode === 'repo' ? 'Git actions' : 'Fly to'}
-  onclose={() => (app.palette = false)}
+  onclose={() => {
+    app.palette = false;
+    restoreFocus();
+  }}
   onclick={(e) => {
     if (e.target === dialog) app.palette = false;
   }}

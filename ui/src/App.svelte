@@ -11,6 +11,7 @@
   import TopBar from './lib/components/TopBar.svelte';
   import ZoomControls from './lib/components/ZoomControls.svelte';
   import { neighbor, type Dir } from './lib/map/nav.ts';
+  import { typing } from './lib/repo/keys.ts';
   import type { MapNode } from './lib/types.ts';
 
   onMount(() => {
@@ -94,12 +95,6 @@
     app.controls?.flyTo(parent.id);
   }
 
-  function typing(t: EventTarget | null): boolean {
-    return (
-      t instanceof HTMLElement &&
-      (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')
-    );
-  }
 
   function onKey(e: KeyboardEvent): void {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {

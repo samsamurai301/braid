@@ -74,6 +74,15 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(palette.getByRole('option', { name: /^Fetch/ })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
+    // Focus came back to the view, not left on the palette's hidden field,
+    // where every key would count as typing.
+    const focus = await page.evaluate(() => {
+      const a = document.activeElement;
+      if (!a) return 'nothing';
+      const role = a.getAttribute('role');
+      return `${a.tagName.toLowerCase()}${role ? `[role=${role}]` : ''}${a.closest('dialog') ? ' in a dialog' : ''}`;
+    });
+    expect(focus, 'where focus went when the palette closed').not.toContain('in a dialog');
 
     // g m: back to the map.
     await page.keyboard.press('g');
