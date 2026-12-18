@@ -269,10 +269,13 @@
   <div class="box">
     <label class="field">
       <Search size={16} strokeWidth={1.5} aria-hidden="true" />
+      <!-- The dialog's one field: focused as it opens, so no keystroke is lost. -->
+      <!-- svelte-ignore a11y_autofocus -->
       <input
         bind:this={input}
         bind:value={query}
         onkeydown={onKeydown}
+        autofocus
         placeholder={app.paletteMode === 'workspaces'
           ? 'Open a workspace'
           : app.paletteMode === 'repo'

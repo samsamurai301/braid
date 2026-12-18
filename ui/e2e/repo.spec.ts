@@ -97,7 +97,9 @@ for (const scheme of ['light', 'dark'] as const) {
     // Statistics, from the palette: a commit count shows.
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
     await expect(palette).toBeVisible();
-    await page.keyboard.type('Repository statistics');
+    const search = palette.getByRole('combobox');
+    await expect(search).toBeFocused();
+    await search.fill('Repository statistics');
     await expect(palette.getByRole('option', { name: 'Repository statistics', exact: true })).toBeVisible();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('region', { name: /^Statistics for / })).toBeVisible();
