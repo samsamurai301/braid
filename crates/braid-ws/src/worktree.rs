@@ -485,10 +485,15 @@ fn update_meta(
         name: wt.name.clone(),
         repo: repo.root().to_path_buf(),
     })?;
-    let mut meta = wt.meta.clone().unwrap_or_else(|| WorktreeMeta {
-        id: ulid::Ulid::new().to_string(),
-        ..WorktreeMeta::default()
-    });
+    // Read it again now: `wt` can be minutes old (a setup run holds it
+    // while its command runs), and writing that copy back would undo a
+    // park made in the meantime.
+    let mut meta = load_meta(&admin)
+        .or_else(|| wt.meta.clone())
+        .unwrap_or_else(|| WorktreeMeta {
+            id: ulid::Ulid::new().to_string(),
+            ..WorktreeMeta::default()
+        });
     change(&mut meta);
     save_meta(&admin, &meta)?;
     Ok(meta)

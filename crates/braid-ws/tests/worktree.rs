@@ -141,6 +141,33 @@ fn create_set_up_park_and_remove_leaves_nothing_behind() {
     assert!(!admin.exists() || std::fs::read_dir(admin).unwrap().next().is_none());
 }
 
+/// A park made while setup runs survives setup recording how it went.
+#[test]
+fn parking_during_setup_is_kept() {
+    let (_tmp, web) = workspace();
+    let wt = worktree::create(&web, "slow setup", None).unwrap();
+    let (started, go) = (wt.path.join(".started"), wt.path.join(".go"));
+    let setup = std::thread::spawn({
+        let web = web.clone();
+        move || {
+            let (out, err) = quiet();
+            let script = r#"touch .started; while [ ! -f .go ]; do sleep 0.02; done"#;
+            worktree::run_setup(&web, "slow-setup", script, out, err).unwrap()
+        }
+    });
+    while !started.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    worktree::set_parked(&web, "slow-setup", true).unwrap();
+    std::fs::write(&go, "").unwrap();
+    assert!(setup.join().unwrap().ok());
+
+    let listed = worktree::list(&web).unwrap();
+    let wt = listed.iter().find(|w| w.name == "slow-setup").unwrap();
+    assert!(wt.parked(), "setup put the park back");
+    assert!(wt.meta.as_ref().unwrap().setup.is_some());
+}
+
 #[test]
 fn removal_is_refused_while_work_would_be_lost() {
     let (_tmp, web) = workspace();
