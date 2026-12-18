@@ -1165,3 +1165,91 @@ fn a_cancelled_command_stops() {
     assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
+
+#[test]
+fn commit_details_files_children_and_patches() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "old.txt", "a\nb\n");
+    write(d, "bin.dat", "x");
+    let one = commit_all(d, "one");
+    git(d, &["mv", "old.txt", "new.txt"]);
+    write(d, "new.txt", "a\nb\nc\n");
+    std::fs::write(d.join("bin.dat"), [0u8, 1, 2]).unwrap();
+    git(d, &["add", "-A"]);
+    git(
+        d,
+        &["commit", "-q", "-m", "Two\n\nWith a body.\nOn two lines."],
+    );
+    let two = git(d, &["rev-parse", "HEAD"]);
+    git(d, &["tag", "v1"]);
+
+    let info = repo.commit_info(&two, true).unwrap();
+    assert_eq!(info.subject, "Two");
+    assert_eq!(info.body, "With a body.\nOn two lines.");
+    assert_eq!(info.parents, vec![one.clone()]);
+    assert_eq!(info.signature.status, "none");
+    assert!(info.refs.iter().any(|r| r.kind == "tag" && r.name == "v1"));
+    let files = repo.changed_files(&two, None).unwrap();
+    let renamed = files.iter().find(|f| f.path == "new.txt").unwrap();
+    assert_eq!(renamed.status, 'R');
+    assert_eq!(renamed.orig.as_deref(), Some("old.txt"));
+    assert_eq!((renamed.added, renamed.removed), (Some(1), Some(0)));
+    assert!(files.iter().find(|f| f.path == "bin.dat").unwrap().binary);
+    let root_files = repo.changed_files(&one, None).unwrap();
+    assert_eq!(root_files.len(), 2);
+    assert_eq!(repo.children_of(&one, 1000).unwrap(), vec![two.clone()]);
+    let sums = repo.summaries(&[one.clone(), two.clone()]).unwrap();
+    assert_eq!(sums[&two].2, "Two");
+
+    let patch = repo.patch(Some(&two), None, false).unwrap();
+    assert!(patch.contains("Subject: [PATCH] Two"));
+    // Apply one commit's patch on a branch from its parent.
+    git(d, &["checkout", "-q", "-b", "replay", &one]);
+    let text_patch = git(d, &["diff", &one, &two, "--", "new.txt", "old.txt"]) + "\n";
+    repo.apply_patch(&text_patch, true, false, quiet()).unwrap();
+    repo.apply_patch(&text_patch, false, true, quiet()).unwrap();
+    assert_eq!(read(d, "new.txt"), "a\nb\nc\n");
+    assert!(
+        repo.apply_patch("not a patch", true, false, quiet())
+            .is_err()
+    );
+}
+
+#[test]
+fn undo_primitives_move_refs_and_keep_changes() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    let one = commit_all(d, "one");
+    write(d, "a.txt", "2\n");
+    let two = commit_all(d, "two");
+    repo.update_ref("refs/heads/saved", Some(&one), None, "test")
+        .unwrap();
+    assert_eq!(git(d, &["rev-parse", "saved"]), one);
+    assert!(
+        repo.update_ref("refs/heads/saved", Some(&two), Some(&two), "stale")
+            .is_err()
+    );
+    repo.update_ref("refs/heads/saved", None, Some(&one), "test")
+        .unwrap();
+    assert!(!repo.local_branch_exists("saved").unwrap());
+    assert!(repo.update_ref("HEAD", Some(&one), None, "no").is_err());
+
+    write(d, "b.txt", "dirty\n");
+    git(d, &["add", "b.txt"]);
+    let snap = repo.stash_create().unwrap().unwrap();
+    assert!(
+        d.join("b.txt").exists(),
+        "stash create leaves the tree alone"
+    );
+    repo.reset_keep(&one, quiet()).unwrap();
+    assert_eq!(read(d, "a.txt"), "1\n");
+    assert!(d.join("b.txt").exists(), "--keep keeps local changes");
+    // `--keep` leaves the new file untracked; clear it all away.
+    git(d, &["reset", "-q", "--hard", &two]);
+    std::fs::remove_file(d.join("b.txt")).unwrap();
+    repo.stash_apply_sha(&snap, quiet()).unwrap();
+    assert_eq!(read(d, "b.txt"), "dirty\n");
+    assert!(repo.stash_create().unwrap().is_some());
+}

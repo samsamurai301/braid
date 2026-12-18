@@ -1,0 +1,364 @@
+//! One commit in full (details, changed files, children, signature),
+//! patches, and the ref primitives Braid's undo uses.
+
+use std::collections::HashMap;
+
+use serde::Serialize;
+
+use crate::history::EMPTY_TREE;
+use crate::log::{RefLabel, parse_decorations};
+use crate::run::Live;
+use crate::{Error, Repo, Result, split_z};
+
+const US: char = '\u{1f}';
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChangedFile {
+    pub path: String,
+    pub orig: Option<String>,
+    pub status: char,
+    /// None for binary files.
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Signature {
+    /// `good`, `bad`, `unknown`, `expired`, `revoked`, `error` or `none`.
+    pub status: String,
+    pub signer: Option<String>,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitInfo {
+    pub sha: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub committer: String,
+    pub committer_email: String,
+    pub commit_time: i64,
+    pub subject: String,
+    pub body: String,
+    pub refs: Vec<RefLabel>,
+    pub signature: Signature,
+}
+
+impl Repo {
+    /// A commit's details. `verify` checks its signature, which runs gpg
+    /// or ssh-keygen and can be slow.
+    pub fn commit_info(&self, rev: &str, verify: bool) -> Result<CommitInfo> {
+        let sha = self.commit_sha(rev)?;
+        let sig = if verify {
+            "%G?%x1f%GS%x1f%GK"
+        } else {
+            "N%x1f%x1f"
+        };
+        let fmt = format!(
+            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%D%x1f{sig}%x1f%B"
+        );
+        let out = self.run(&[
+            "-c",
+            "log.showSignature=false",
+            "show",
+            "-s",
+            "--decorate=full",
+            "--no-notes",
+            &fmt,
+            &sha,
+            "--",
+        ])?;
+        let text = String::from_utf8_lossy(&out).into_owned();
+        let f: Vec<&str> = text.splitn(13, US).collect();
+        let [
+            sha,
+            parents,
+            author,
+            email,
+            time,
+            cn,
+            ce,
+            ct,
+            deco,
+            g,
+            gs,
+            gk,
+            body,
+        ] = f[..]
+        else {
+            return Err(Error::Unexpected(format!("show: {text}")));
+        };
+        let body = body.trim_end();
+        let (subject, rest) = body.split_once('\n').unwrap_or((body, ""));
+        let status = match g {
+            "G" => "good",
+            "B" => "bad",
+            "U" => "unknown",
+            "X" | "Y" => "expired",
+            "R" => "revoked",
+            "E" => "error",
+            _ => "none",
+        };
+        Ok(CommitInfo {
+            sha: sha.trim().into(),
+            parents: parents.split_whitespace().map(str::to_string).collect(),
+            author: author.into(),
+            email: email.into(),
+            time: time.parse().unwrap_or(0),
+            committer: cn.into(),
+            committer_email: ce.into(),
+            commit_time: ct.parse().unwrap_or(0),
+            subject: subject.trim().into(),
+            body: rest.trim_start_matches('\n').into(),
+            refs: parse_decorations(deco),
+            signature: Signature {
+                status: status.into(),
+                signer: Some(gs.to_string()).filter(|s| !s.is_empty()),
+                key: Some(gk.to_string()).filter(|s| !s.is_empty()),
+            },
+        })
+    }
+
+    /// Files changed between `base` (None: the commit's first parent, or
+    /// nothing for a root commit) and `sha`, with line counts.
+    pub fn changed_files(&self, sha: &str, base: Option<&str>) -> Result<Vec<ChangedFile>> {
+        let sha = self.commit_sha(sha)?;
+        let base = match base {
+            Some(b) => self.commit_sha(b)?,
+            None => self
+                .resolve(&format!("{sha}^1"))?
+                .unwrap_or_else(|| EMPTY_TREE.to_string()),
+        };
+        let raw = self.run(&[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--raw",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            &base,
+            &sha,
+            "--",
+        ])?;
+        let numstat = self.run(&["diff", "--numstat", "-z", "-M", &base, &sha, "--"])?;
+        let counts: HashMap<String, (Option<u64>, Option<u64>)> =
+            crate::parse::parse_numstat(&numstat)?
+                .into_iter()
+                .map(|e| {
+                    let c = e.change;
+                    let v = if c.binary {
+                        (None, None)
+                    } else {
+                        (Some(c.added), Some(c.removed))
+                    };
+                    (e.path, v)
+                })
+                .collect();
+        let fields = split_z(&raw);
+        let mut out = Vec::new();
+        let mut it = fields.into_iter();
+        while let Some(head) = it.next() {
+            let Some(status) = head.split(' ').nth(4) else {
+                continue;
+            };
+            let code = status.chars().next().unwrap_or('M');
+            let first = it.next().unwrap_or_default();
+            let (path, orig) = if code == 'R' || code == 'C' {
+                (it.next().unwrap_or_default(), Some(first))
+            } else {
+                (first, None)
+            };
+            let (added, removed) = counts.get(&path).copied().unwrap_or((None, None));
+            out.push(ChangedFile {
+                binary: added.is_none(),
+                path,
+                orig,
+                status: code,
+                added,
+                removed,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Commits whose parent `sha` is, among those reachable from any ref
+    /// (at most `scan` commits back from the tips).
+    pub fn children_of(&self, sha: &str, scan: usize) -> Result<Vec<String>> {
+        let sha = self.commit_sha(sha)?;
+        let max = format!("--max-count={scan}");
+        let out = self.run(&["rev-list", "--all", "--parents", &max, "--"])?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| {
+                let mut p = l.split(' ');
+                let child = p.next()?;
+                p.any(|x| x == sha).then(|| child.to_string())
+            })
+            .collect())
+    }
+
+    /// Author, time and subject of many commits in one call.
+    pub fn summaries(&self, shas: &[String]) -> Result<HashMap<String, (String, i64, String)>> {
+        if shas.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut input = String::new();
+        for s in shas {
+            input.push_str(s);
+            input.push('\n');
+        }
+        let out = self.run_with_input(
+            &[
+                "log",
+                "--no-walk=unsorted",
+                "--ignore-missing",
+                "--stdin",
+                "-z",
+                "--format=%H%x1f%an%x1f%at%x1f%s",
+            ],
+            input.as_bytes(),
+            &[0],
+        )?;
+        Ok(split_z(&out)
+            .into_iter()
+            .filter_map(|r| {
+                let f: Vec<&str> = r.trim_start_matches('\n').split(US).collect();
+                let [sha, author, time, subject] = f[..] else {
+                    return None;
+                };
+                Some((
+                    sha.to_string(),
+                    (author.to_string(), time.parse().ok()?, subject.to_string()),
+                ))
+            })
+            .collect())
+    }
+
+    /// A patch: one commit or `base..sha` as `format-patch` writes it, or
+    /// the working tree (`staged`: the index) as `git diff` does.
+    pub fn patch(&self, sha: Option<&str>, base: Option<&str>, staged: bool) -> Result<String> {
+        let out = match (sha, base) {
+            (Some(sha), Some(base)) => {
+                let range = format!("{}..{}", self.commit_sha(base)?, self.commit_sha(sha)?);
+                self.run(&["format-patch", "--stdout", "--no-signature", &range, "--"])?
+            }
+            (Some(sha), None) => {
+                let sha = self.commit_sha(sha)?;
+                self.run(&[
+                    "format-patch",
+                    "--stdout",
+                    "--no-signature",
+                    "-1",
+                    &sha,
+                    "--",
+                ])?
+            }
+            (None, _) => {
+                let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--binary"];
+                if staged {
+                    args.push("--cached");
+                }
+                args.push("--");
+                self.run(&args)?
+            }
+        };
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// Applies a patch to the working tree (and index when `index`), or
+    /// only checks it applies.
+    pub fn apply_patch(
+        &self,
+        patch: &str,
+        check: bool,
+        index: bool,
+        live: Live<'_>,
+    ) -> Result<String> {
+        let mut args = vec!["apply", "--whitespace=nowarn"];
+        if check {
+            args.push("--check");
+        }
+        if index {
+            args.push("--index");
+        }
+        args.push("-");
+        let out = self.write(&args, Some(patch.as_bytes()), live)?;
+        Ok(out.check(self, &args)?.text)
+    }
+
+    // Undo primitives ---------------------------------------------------
+
+    /// Where HEAD points: `Ok(Some(branch))` on a branch, `Ok(None)` when
+    /// detached.
+    pub fn head_branch(&self) -> Result<Option<String>> {
+        Ok(self.head()?.branch)
+    }
+
+    /// Moves `refname` to `new` if it still is `old` (None: must not
+    /// exist), or deletes it when `new` is None.
+    pub fn update_ref(
+        &self,
+        refname: &str,
+        new: Option<&str>,
+        old: Option<&str>,
+        msg: &str,
+    ) -> Result<()> {
+        if !refname.starts_with("refs/") {
+            return Err(Error::Invalid(format!("{refname} is not a full ref name.")));
+        }
+        const ZERO: &str = "0000000000000000000000000000000000000000";
+        match new {
+            Some(n) => {
+                let old = old.unwrap_or(ZERO);
+                self.run(&["update-ref", "-m", msg, refname, n, old])?;
+            }
+            None => {
+                let mut args = vec!["update-ref", "-m", msg, "-d", refname];
+                if let Some(o) = old {
+                    args.push(o);
+                }
+                self.run(&args)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Records uncommitted changes as a stash commit without touching the
+    /// working tree; None when there are none.
+    pub fn stash_create(&self) -> Result<Option<String>> {
+        let out = self.run(&["stash", "create"])?;
+        Ok(Some(String::from_utf8_lossy(&out).trim().to_string()).filter(|s| !s.is_empty()))
+    }
+
+    /// Moves the current branch to `sha`, keeping local changes, as `git
+    /// reset --keep` does (it refuses when they'd be lost).
+    pub fn reset_keep(&self, sha: &str, live: Live<'_>) -> Result<()> {
+        let sha = self.commit_sha(sha)?;
+        self.write(&["reset", "-q", "--keep", &sha, "--"], None, live)?
+            .check(self, &["reset", "--keep"])?;
+        Ok(())
+    }
+
+    /// Applies a stash commit by SHA, restoring the index too.
+    pub fn stash_apply_sha(&self, sha: &str, live: Live<'_>) -> Result<()> {
+        let sha = self.commit_sha(sha)?;
+        self.write(&["stash", "apply", "--index", &sha], None, live)?
+            .check(self, &["stash", "apply"])?;
+        Ok(())
+    }
+
+    /// The object a full ref points at, without peeling tags.
+    pub fn ref_object(&self, refname: &str) -> Result<Option<String>> {
+        if !refname.starts_with("refs/") {
+            return Ok(None);
+        }
+        Ok(self
+            .run_ok(&["rev-parse", "-q", "--verify", refname])?
+            .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+            .filter(|s| !s.is_empty()))
+    }
+}

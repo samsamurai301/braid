@@ -17,6 +17,7 @@ pub mod rebase;
 pub mod refs;
 pub mod remote;
 pub mod run;
+pub mod show;
 pub mod status;
 mod worktree;
 
