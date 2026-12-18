@@ -721,3 +721,62 @@ async fn forge_ai_open_and_init_routes_refuse_plainly() {
         "already a repository"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merges_collapse_and_templates_add_through_the_routes() {
+    let d = Daemon::start().await;
+    git(&d.web, &["checkout", "-q", "-b", "side"]);
+    for i in 0..3 {
+        std::fs::write(d.web.join(format!("src/s{i}.ts")), "x\n").unwrap();
+        git(&d.web, &["add", "-A"]);
+        git(&d.web, &["commit", "-qm", &format!("side {i}")]);
+    }
+    git(&d.web, &["checkout", "-q", "main"]);
+    git(
+        &d.web,
+        &["merge", "-q", "--no-ff", "-m", "Merge side", "side"],
+    );
+    git(&d.web, &["branch", "-D", "side"]);
+    let open = d.get("log?scope=head").await;
+    assert_eq!(open["commits"].as_array().unwrap().len(), 6);
+    assert_eq!(open["width"], 2);
+    let merge = open["commits"][0]["sha"].as_str().unwrap().to_string();
+    for q in [
+        format!("log?scope=head&collapse={merge}"),
+        "log?scope=head&collapse=all".to_string(),
+    ] {
+        let shut = d.get(&q).await;
+        let commits = shut["commits"].as_array().unwrap();
+        assert_eq!(commits.len(), 3, "{q}");
+        assert_eq!(commits[0]["collapsed"], 3);
+        assert_eq!(
+            commits[0]["parents"].as_array().unwrap().len(),
+            2,
+            "parents stay whole"
+        );
+        assert_eq!(shut["width"], 1, "the hidden side isn't drawn");
+        assert_eq!(shut["graph"].as_array().unwrap().len(), 3);
+    }
+    let (_, t) = d.call("GET", &d.url("ignore/templates"), None).await;
+    assert!(
+        t["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == "rust")
+    );
+    let added = d.ok("ignore/template", json!({ "id": "rust" })).await;
+    assert!(added["output"].as_str().unwrap().starts_with("Added"));
+    assert!(
+        std::fs::read_to_string(d.web.join(".gitignore"))
+            .unwrap()
+            .contains("target/")
+    );
+    d.ok("undo", json!({ "id": added["undo"] })).await;
+    assert!(
+        !d.web.join(".gitignore").exists()
+            || !std::fs::read_to_string(d.web.join(".gitignore"))
+                .unwrap()
+                .contains("target/")
+    );
+}

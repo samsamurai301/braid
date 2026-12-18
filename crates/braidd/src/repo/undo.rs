@@ -56,6 +56,8 @@ pub struct Before {
     refs: Vec<(String, Option<String>)>,
     snapshot: Option<String>,
     blobs: Vec<(String, String)>,
+    /// Paths the write may create, which didn't exist before it.
+    absent: Vec<String>,
     stashes: Vec<(String, String)>,
 }
 
@@ -84,9 +86,9 @@ pub enum Action {
         made: Option<String>,
     },
     Files {
-        /// (path, blob saved before, hash of the content after; None when
-        /// the discard deleted it)
-        files: Vec<(String, String, Option<String>)>,
+        /// (path, blob saved before or None when the write created it,
+        /// hash of the content after or None when the write deleted it)
+        files: Vec<(String, Option<String>, Option<String>)>,
     },
     Stashes {
         /// (stash commit, message)
@@ -134,7 +136,14 @@ pub fn before(repo: &Repo, plan: &Plan) -> Before {
                 .map(|r| (r.clone(), repo.ref_object(r).ok().flatten()))
                 .collect();
         }
-        Plan::Files(paths) => b.blobs = repo.save_blobs(paths).unwrap_or_default(),
+        Plan::Files(paths) => {
+            b.blobs = repo.save_blobs(paths).unwrap_or_default();
+            b.absent = paths
+                .iter()
+                .filter(|p| !repo.root().join(p).exists())
+                .cloned()
+                .collect();
+        }
         Plan::Stashes(indexes) => {
             let list = repo.stash_list().unwrap_or_default();
             b.stashes = indexes
@@ -193,7 +202,13 @@ pub fn after(repo: &Repo, plan: &Plan, b: Before) -> Option<Action> {
             let mut files = Vec::new();
             for (path, blob) in b.blobs {
                 let now = content_hash(repo, &path);
-                files.push((path, blob, now));
+                files.push((path, Some(blob), now));
+            }
+            // Files the write created: undo removes them again.
+            for path in b.absent {
+                if let Some(now) = content_hash(repo, &path) {
+                    files.push((path, None, Some(now)));
+                }
             }
             let _ = paths;
             (!files.is_empty()).then_some(Action::Files { files })
@@ -292,12 +307,17 @@ pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> 
         }
         Action::Files { files } => {
             for (path, blob, _) in files {
+                let full = repo.root().join(path);
+                let Some(blob) = blob else {
+                    std::fs::remove_file(&full)
+                        .map_err(|e| format!("Braid can't remove {path}: {e}"))?;
+                    continue;
+                };
                 let bytes = repo
                     .blob_bytes(blob)
                     .ok()
                     .flatten()
                     .ok_or_else(|| format!("Braid can't find the saved copy of {path}."))?;
-                let full = repo.root().join(path);
                 if let Some(dir) = full.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }

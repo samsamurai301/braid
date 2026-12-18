@@ -181,6 +181,8 @@ pub struct LogParams {
     author: Option<String>,
     path: Option<String>,
     content: Option<String>,
+    /// Merges to collapse: SHAs separated by commas, or `all`.
+    collapse: Option<String>,
 }
 
 fn flag(v: &Option<String>) -> bool {
@@ -215,6 +217,7 @@ pub async fn log(
         _ => None,
     };
     let q = some(p.q.clone());
+    let collapse = some(p.collapse.clone());
     let query = LogQuery {
         limit: p.limit.unwrap_or(500).clamp(1, LOG_MAX),
         date_order: p.order.as_deref() == Some("date"),
@@ -253,14 +256,38 @@ pub async fn log(
         for c in &mut commits {
             c.ai = marks.contains(&c.sha);
         }
+        // Collapsed merges hide what their side brought in, and are drawn
+        // with their first parent only; `parents` stays whole.
+        let mut drawn: std::collections::HashMap<String, Vec<String>> = Default::default();
+        if !filtered && let Some(which) = collapse.as_deref() {
+            let pairs: Vec<(String, Vec<String>)> = commits
+                .iter()
+                .map(|c| (c.sha.clone(), c.parents.clone()))
+                .collect();
+            let named: Option<std::collections::HashSet<String>> = (which != "all").then(|| {
+                which
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            });
+            let (hidden, counts) = braid_git::lanes::collapse(&pairs, named.as_ref());
+            commits.retain(|c| !hidden.contains(&c.sha));
+            for c in &mut commits {
+                if let Some(n) = counts.get(&c.sha) {
+                    c.collapsed = *n;
+                    drawn.insert(c.sha.clone(), c.parents.iter().take(1).cloned().collect());
+                }
+            }
+        }
         let (graph, width) = if filtered {
             (None, 0)
         } else {
-            let (rows, width) = braid_git::lanes::layout(
-                commits
-                    .iter()
-                    .map(|c| (c.sha.as_str(), c.parents.as_slice())),
-            );
+            let (rows, width) = braid_git::lanes::layout(commits.iter().map(|c| {
+                let parents = drawn.get(&c.sha).unwrap_or(&c.parents);
+                (c.sha.as_str(), parents.as_slice())
+            }));
             (Some(rows), width)
         };
         Ok(json!({ "commits": commits, "graph": graph, "width": width, "more": more }))

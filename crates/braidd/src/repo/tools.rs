@@ -499,6 +499,60 @@ pub async fn open(
     }
 }
 
+// Ignore-file templates -------------------------------------------------------
+
+pub async fn ignore_templates() -> Response {
+    let list: Vec<_> = braid_git::ignore::templates()
+        .iter()
+        .map(|t| json!({ "id": t.id, "name": t.name, "lines": t.lines }))
+        .collect();
+    Json(json!({ "templates": list })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct TemplateIn {
+    id: String,
+    #[serde(default, rename = "where")]
+    place: Option<String>,
+}
+
+pub async fn ignore_template(
+    State(app): State<Arc<AppState>>,
+    ids: Ids,
+    Query(at): Query<At>,
+    Json(b): Json<TemplateIn>,
+) -> Response {
+    let t = resolve!(app, ids, at.wt);
+    let local = b.place.as_deref() == Some("exclude");
+    let name = braid_git::ignore::templates()
+        .iter()
+        .find(|x| x.id == b.id)
+        .map_or(b.id.as_str(), |x| x.name)
+        .to_string();
+    let title = format!("Ignore what {name} leaves behind");
+    // A .gitignore edit can be undone like a discard.
+    let plan = if local {
+        Plan::None
+    } else {
+        Plan::Files(vec![".gitignore".into()])
+    };
+    run_write(
+        app,
+        t,
+        w(title, "edit .gitignore", plan),
+        move |r, _live| {
+            let n = r.ignore_template(&b.id, local)?;
+            let words = match n {
+                0 => "Nothing to add: every line is there already.".to_string(),
+                1 => "Added 1 line.".to_string(),
+                n => format!("Added {n} lines."),
+            };
+            done(r, words)
+        },
+    )
+    .await
+}
+
 // Init ------------------------------------------------------------------------
 
 #[derive(Deserialize)]
