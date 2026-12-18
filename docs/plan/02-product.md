@@ -81,6 +81,7 @@ Twelve jobs, written as "when …, I want to …, so I can …". The MVP serves 
 | J10 | When I join or inherit a codebase, I want a guided picture of how it fits together, so I'm productive in days, not weeks | Aisha, newcomers | See | v2 |
 | J11 | When agents work on critical code, I want rules about what may depend on what, enforced automatically, so the architecture holds | Marco | Think, Govern | v2 |
 | J12 | When I show my work to others, I want a picture of the change that explains itself, so reviewers and readers get it at a glance | Jonas, everyone | Share | v1 |
+| J13 | When I act on code in git (stage, commit, branch, merge, rebase, resolve, push), I want to do it where I already see the map and my agents, so I don't keep a second app open | everyone | Direct, Review | G1–G7 (ADR-013) |
 
 ## Core journey
 
@@ -253,6 +254,20 @@ For MVP rows, priority says what happens if time runs short: **Must** items defi
 | Whiteboard import | Think | Later | — | M | pinned notes |
 | Playbooks | Direct | Later | — | M | send to agent |
 | Cost meter | Watch | Later | — | S | session capture |
+
+### Git client (added 18 Dec 2026, ADR-013)
+
+Braid also becomes a complete git client on a par with Fork, so the loop never leaves Braid to commit, merge, rebase, resolve or push (job J13). The full parity matrix, architecture and acceptance criteria are in `docs/plan/06-git-client.md`; the rows here are the contract for scope.
+
+| Feature | Moment | Milestone | Effort | Depends on |
+| --- | --- | --- | --- | --- |
+| Repository view: repo tabs, sidebar of refs, commit graph, details, diffs, blame with authorship, file history, reflog, search, compare | See, Remember | G1 | L | daemon, provenance |
+| Working copy: stage, unstage and discard by file, hunk and line; commit with amend, sign-off and signing; ignore; undo for discards | Direct | G2 | M | G1 |
+| Branches, tags and stashes; checkout, merge, cherry-pick, revert, reset, fast-forward | Direct | G3 | M | G2 |
+| Remotes: fetch, pull, push with progress and cancel; clone; activity panel | Direct | G4 | M | G3 |
+| Rewriting: interactive rebase, conflict resolver, operation banner, bisect, undo for ref moves | Direct, Review | G5 | L | G3 |
+| Breadth: submodules, LFS, Git Flow, patches, custom commands, image diff, statistics, open in editor and terminal | Direct | G6 | L | G4 |
+| Forges and AI: PRs through `gh` and `glab`; commit messages and reviews through the person's agent CLI | Direct, Share | G7 | M | G4 |
 
 ## MVP definition
 

@@ -40,6 +40,22 @@ Each milestone ends with something you use on your own repos for at least a week
 | v1 build | 15 Mar – 11 Jun 2027 | Intent canvas, pinned notes, criteria, send with visual context, semantic diff and blast radius in the UI, Braid timeline, why-links, Cursor, VS Code extension, Braid cards, public atlas | The core journey from Phase 2 runs end to end, all thirteen steps |
 | Public beta | from 14 Jun 2027 | Show HN, VS Code Marketplace and Open VSX, Homebrew | Beta gate: 500 workspaces completing the loop each week, before v2 starts |
 
+### The git client track (added 18 Dec 2026)
+
+ADR-013 adds a complete git client on a par with Fork. It runs alongside M2 and M3, because every later milestone (fleet, review) ends at a git action. Plan, parity matrix and acceptance criteria: `docs/plan/06-git-client.md`.
+
+| Milestone | Scope | Exit check |
+| --- | --- | --- |
+| G1 History | Repository view, refs, graph, details, diffs, blame with authorship, file history, reflog, search, compare | Braid's own history reads as in Fork, by keyboard, in both themes |
+| G2 Working copy | Stage, unstage, discard by file, hunk and line; commit options; undo for discards | A day of commits on Braid's own repo made only through Braid |
+| G3 Branches | Branches, tags, stashes, checkout, merge, cherry-pick, revert, reset | Every branch and stash action works from the sidebar and the palette |
+| G4 Remotes | Fetch, pull, push with progress and cancel, clone, activity panel | Braid's own branches pushed and pulled without a terminal |
+| G5 Rewriting | Interactive rebase, conflict resolver, operation banner, bisect, undo | A conflicted rebase resolved and continued in Braid, then undone |
+| G6 Breadth | Submodules, LFS, Git Flow, patches, custom commands, image diff, statistics | Every G6 row of the parity matrix works |
+| G7 Forges and AI | PRs through `gh` and `glab`; AI steps through the person's agent | A PR and an agent-written commit message, both shown before they happen |
+
+Track exit check: Sam uses Braid instead of Fork for a full week.
+
 ## The next two weeks
 
 Fourteen tasks, in this order. The first three take an evening; the spike and the interviews run side by side after that.

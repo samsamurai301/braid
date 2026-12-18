@@ -343,6 +343,7 @@ Six screens on the Braid Screens canvas, each with a light/dark Theme tweak. All
 | Intent canvas and send to agent | v1 | Notes, frames and arrows drawn on the map, pinned to code, with acceptance criteria and a send-to-agent dialog with an overlap warning. Answers J6 and J7. |
 | Line view and why-links | MVP blame, links in v1 | Code panel with the provenance gutter, evidence grades and why-links from lines to intents and sessions. Answers J9. |
 | First run | MVP | The install-to-map path: workspace detection, the hook changes `braid install` will make, and the map filling in. The five-minute activation journey. |
+| Repository view | G1–G5 (ADR-013) | The git client beside the map: repo tabs, a sidebar of refs, the commit graph, details with authorship, diffs, local changes with line staging, the conflict resolver and interactive rebase. Layout, keys and copy are in `docs/plan/06-git-client.md`. Answers J13. |
 | Braid card on a pull request | v1 | A 1200×630 image `braid card` renders in CI: what changed, where it lands across repos, AI share and the top risks. Answers J12. |
 
 Open the canvas for the screens themselves: https://claude.ai/artifact/GipvFcyUhbhdMLKXUjP6fe
