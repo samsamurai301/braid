@@ -1,0 +1,796 @@
+//! Reads for the Repository view, in the shapes `docs/plan/06-git-client.md`
+//! lists in its appendix.
+
+use std::collections::HashSet;
+use std::path::{Component, Path};
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use braid_git::Repo;
+use braid_git::diff::{DiffOpts, DiffSpec, Whitespace};
+use braid_git::log::{LogCommit, LogQuery};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{At, err, git_err, read, target};
+use crate::state::AppState;
+
+/// Log windows are at most this long.
+const LOG_MAX: usize = 5_000;
+/// Blobs larger than this aren't sent.
+const BLOB_MAX: u64 = 20 << 20;
+
+#[derive(Serialize)]
+struct Head {
+    branch: Option<String>,
+    sha: Option<String>,
+    detached: bool,
+    unborn: bool,
+}
+
+#[derive(Serialize)]
+struct Upstream {
+    name: String,
+    ahead: u64,
+    behind: u64,
+    gone: bool,
+}
+
+#[derive(Serialize, Default)]
+struct Counts {
+    staged: u32,
+    unstaged: u32,
+    untracked: u32,
+    conflicted: u32,
+}
+
+#[derive(Serialize)]
+struct StateOut {
+    root: String,
+    head: Head,
+    upstream: Option<Upstream>,
+    op: Option<braid_git::status::OpState>,
+    counts: Counts,
+    stashes: usize,
+}
+
+pub async fn state(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(at): Query<At>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, at.wt).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    read(&t, |r| {
+        let s = r.status()?;
+        let mut counts = Counts::default();
+        for f in &s.files {
+            if f.conflict.is_some() {
+                counts.conflicted += 1;
+            } else if f.untracked() {
+                counts.untracked += 1;
+            } else {
+                counts.staged += u32::from(f.staged());
+                counts.unstaged += u32::from(f.unstaged());
+            }
+        }
+        let mut op = r.op_state()?;
+        if let Some(o) = op.as_mut()
+            && o.label.is_none()
+        {
+            o.label = o.head_name.clone();
+        }
+        Ok(StateOut {
+            root: r.root().display().to_string(),
+            head: Head {
+                detached: s.branch.is_none(),
+                unborn: s.sha.is_none(),
+                branch: s.branch,
+                sha: s.sha,
+            },
+            upstream: s.upstream.map(|name| Upstream {
+                name,
+                ahead: s.ahead,
+                behind: s.behind,
+                gone: s.gone,
+            }),
+            op,
+            counts,
+            stashes: r.stash_list()?.len(),
+        })
+    })
+    .await
+}
+
+pub async fn status(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(at): Query<At>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, at.wt).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    read(&t, |r| Ok(json!({ "files": r.status()?.files }))).await
+}
+
+#[derive(Serialize)]
+struct WorktreeRef {
+    path: String,
+    branch: Option<String>,
+    sha: Option<String>,
+    main: bool,
+    current: bool,
+    locked: bool,
+    prunable: bool,
+}
+
+pub async fn refs(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(at): Query<At>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, at.wt).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let here = t.at.clone();
+    read(&t, move |r| {
+        let worktrees: Vec<WorktreeRef> = r
+            .worktrees()?
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| WorktreeRef {
+                current: std::fs::canonicalize(&w.path).unwrap_or(w.path.clone()) == here,
+                path: w.path.display().to_string(),
+                branch: w.branch,
+                sha: w.head,
+                main: i == 0,
+                locked: w.locked,
+                prunable: w.prunable,
+            })
+            .collect();
+        Ok(json!({
+            "head": r.head()?.branch,
+            "branches": r.branches()?,
+            "remotes": r.remotes()?,
+            "tags": r.tags()?,
+            "stashes": r.stash_list()?,
+            "worktrees": worktrees,
+            "submodules": r.submodules()?,
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+pub struct LogParams {
+    wt: Option<String>,
+    limit: Option<usize>,
+    order: Option<String>,
+    scope: Option<String>,
+    refs: Option<String>,
+    first_parent: Option<String>,
+    reflog: Option<String>,
+    q: Option<String>,
+    author: Option<String>,
+    path: Option<String>,
+    content: Option<String>,
+}
+
+fn flag(v: &Option<String>) -> bool {
+    matches!(v.as_deref(), Some("1" | "true" | "yes"))
+}
+
+fn some(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+pub async fn log(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<LogParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let refs = match p.scope.as_deref() {
+        Some("head") => Some(Vec::new()),
+        Some("refs") => Some(
+            p.refs
+                .as_deref()
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+        ),
+        _ => None,
+    };
+    let q = some(p.q.clone());
+    let query = LogQuery {
+        limit: p.limit.unwrap_or(500).clamp(1, LOG_MAX),
+        date_order: p.order.as_deref() == Some("date"),
+        refs,
+        first_parent: flag(&p.first_parent),
+        reflog: flag(&p.reflog),
+        grep: q.clone(),
+        author: some(p.author),
+        path: some(p.path),
+        content: some(p.content),
+    };
+    let filtered = query.grep.is_some()
+        || query.author.is_some()
+        || query.path.is_some()
+        || query.content.is_some();
+    let app2 = app.clone();
+    read(&t, move |r| {
+        let (mut commits, more) = r.log(&query)?;
+        // A SHA prefix finds its commit even when no message matches.
+        if let Some(q) = q.as_deref()
+            && q.len() >= 4
+            && q.bytes().all(|b| b.is_ascii_hexdigit())
+            && let Ok(sha) = r.commit_sha(q)
+            && !commits.iter().any(|c| c.sha == sha)
+        {
+            let one = LogQuery {
+                limit: 1,
+                refs: Some(vec![sha]),
+                ..LogQuery::default()
+            };
+            if let Ok((found, _)) = r.log(&one) {
+                commits.splice(0..0, found);
+            }
+        }
+        let marks = app2.repos.ai_marks(r);
+        for c in &mut commits {
+            c.ai = marks.contains(&c.sha);
+        }
+        let (graph, width) = if filtered {
+            (None, 0)
+        } else {
+            let (rows, width) = braid_git::lanes::layout(
+                commits
+                    .iter()
+                    .map(|c| (c.sha.as_str(), c.parents.as_slice())),
+            );
+            (Some(rows), width)
+        };
+        Ok(json!({ "commits": commits, "graph": graph, "width": width, "more": more }))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct AiSummary {
+    ai_lines: u64,
+    agents: Vec<String>,
+    sessions: usize,
+}
+
+fn ai_summary(repo: &Repo, sha: &str) -> Option<AiSummary> {
+    let text = repo.note(braid_prov::AI_REF, sha).ok().flatten()?;
+    let log = braid_prov::AuthorshipLog::parse(&text).ok()?;
+    let mut ai_lines = 0u64;
+    let mut agents: Vec<String> = Vec::new();
+    let mut sessions: HashSet<String> = HashSet::new();
+    for (_, _, key) in log.lines() {
+        if let Some(braid_prov::gitai::Author::Agent(a)) = log.author(key) {
+            ai_lines += 1;
+            let name = a.tool_name();
+            if !agents.contains(&name) {
+                agents.push(name);
+            }
+            sessions.insert(braid_prov::gitai::session_of(key).to_string());
+        }
+    }
+    (ai_lines > 0).then_some(AiSummary {
+        ai_lines,
+        agents,
+        sessions: sessions.len(),
+    })
+}
+
+pub async fn commit(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo, sha)): UrlPath<(String, String, String)>,
+    Query(at): Query<At>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, at.wt).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    read(&t, move |r| {
+        let info = r.commit_info(&sha, true)?;
+        let files = r.changed_files(&info.sha, None)?;
+        let children = r.children_of(&info.sha, 20_000)?;
+        let ai = ai_summary(r, &info.sha);
+        Ok(json!({
+            "sha": info.sha,
+            "parents": info.parents,
+            "children": children,
+            "author": info.author,
+            "email": info.email,
+            "time": info.time,
+            "committer": info.committer,
+            "committer_email": info.committer_email,
+            "commit_time": info.commit_time,
+            "subject": info.subject,
+            "body": info.body,
+            "refs": info.refs,
+            "files": files,
+            "signature": info.signature,
+            "ai": ai,
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+pub struct DiffParams {
+    wt: Option<String>,
+    from: Option<String>,
+    path: Option<String>,
+    sha: Option<String>,
+    base: Option<String>,
+    index: Option<u32>,
+    parent: Option<usize>,
+    ws: Option<String>,
+    context: Option<u32>,
+    full: Option<String>,
+}
+
+pub async fn diff(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<DiffParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let sha = some(p.sha.clone());
+    let spec = match p.from.as_deref().unwrap_or("work") {
+        "work" => DiffSpec::Work,
+        "index" => DiffSpec::Index,
+        "commit" => match sha {
+            Some(sha) => DiffSpec::Commit {
+                sha,
+                parent: p.parent.unwrap_or(1),
+            },
+            None => return err(StatusCode::UNPROCESSABLE_ENTITY, "Name the commit."),
+        },
+        "range" => match (some(p.base.clone()), sha) {
+            (Some(base), Some(sha)) => DiffSpec::Range { base, sha },
+            _ => {
+                return err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Name both ends of the range.",
+                );
+            }
+        },
+        "stash" => DiffSpec::Stash {
+            index: p.index.unwrap_or(0),
+        },
+        other => {
+            return err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &format!("Braid can't diff from {other}."),
+            );
+        }
+    };
+    let opts = DiffOpts {
+        paths: some(p.path.clone()).into_iter().collect(),
+        whitespace: match p.ws.as_deref() {
+            Some("all") => Whitespace::All,
+            Some("change") => Whitespace::Change,
+            Some("eol") => Whitespace::Eol,
+            _ => Whitespace::None,
+        },
+        context: p.context.unwrap_or(3).min(1000),
+        full: flag(&p.full),
+    };
+    read(&t, move |r| Ok(json!({ "files": r.diff(&spec, &opts)? }))).await
+}
+
+#[derive(Deserialize, Default)]
+pub struct BlobParams {
+    wt: Option<String>,
+    rev: Option<String>,
+    path: String,
+}
+
+/// A repo-relative path that can't climb out of the repo.
+pub fn safe_rel(path: &str) -> bool {
+    let p = Path::new(path);
+    !path.is_empty()
+        && !p.is_absolute()
+        && p.components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
+fn mime(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or_default();
+    match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        // SVG is served as data, never as a document that could run script.
+        _ => "application/octet-stream",
+    }
+}
+
+pub async fn blob(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<BlobParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    if !safe_rel(&p.path) {
+        return err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "That path isn't inside the repo.",
+        );
+    }
+    let at = t.at.clone();
+    let rev = p.rev.unwrap_or_else(|| "WORK".into());
+    let path = p.path.clone();
+    let got = tokio::task::spawn_blocking(move || -> braid_git::Result<Option<Vec<u8>>> {
+        let r = Repo::open(&at)?;
+        match rev.as_str() {
+            "WORK" => {
+                let full = at.join(&path);
+                let real = std::fs::canonicalize(&full).ok();
+                if !real.is_some_and(|f| f.starts_with(&at)) {
+                    return Ok(None);
+                }
+                if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > BLOB_MAX {
+                    return Err(braid_git::Error::Invalid(
+                        "That file is too large to show.".into(),
+                    ));
+                }
+                Ok(std::fs::read(&full).ok())
+            }
+            "INDEX" => r.show_file("", &path),
+            sha => {
+                let sha = r.commit_sha(sha)?;
+                r.show_file(&sha, &path)
+            }
+        }
+    })
+    .await;
+    match got {
+        Ok(Ok(Some(bytes))) => {
+            if bytes.len() as u64 > BLOB_MAX {
+                return err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "That file is too large to show.",
+                );
+            }
+            let mut res = bytes.into_response();
+            res.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(mime(&p.path)),
+            );
+            res
+        }
+        Ok(Ok(None)) => err(StatusCode::NOT_FOUND, "No such file there."),
+        Ok(Err(e)) => git_err(e, None),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct PathParams {
+    wt: Option<String>,
+    path: Option<String>,
+    rev: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct BlameOut {
+    line: u32,
+    text: String,
+    sha: Option<String>,
+    author: Option<String>,
+    time: Option<i64>,
+    summary: Option<String>,
+    kind: &'static str,
+    grade: char,
+    agent: Option<String>,
+}
+
+pub async fn blame(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<PathParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let Some(path) = some(p.path.clone()).filter(|p| safe_rel(p)) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "Name a file in the repo.");
+    };
+    let home = app.home.clone();
+    let rev = some(p.rev.clone());
+    read(&t, move |r| {
+        let rev = rev.map(|v| r.commit_sha(&v)).transpose()?;
+        let ledger = braid_prov::Ledger::open_in(&home).ok();
+        let lines = braid_prov::blame(ledger.as_ref(), r, &path, rev.as_deref())
+            .map_err(|e| braid_git::Error::Invalid(e.to_string()))?;
+        let shas: Vec<String> = lines
+            .iter()
+            .filter_map(|l| l.commit.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let sums = r.summaries(&shas)?;
+        let out: Vec<BlameOut> = lines
+            .into_iter()
+            .map(|l| {
+                let s = l.commit.as_ref().and_then(|c| sums.get(c));
+                BlameOut {
+                    line: l.line,
+                    text: l.text,
+                    author: s.map(|s| s.0.clone()),
+                    time: s.map(|s| s.1),
+                    summary: s.map(|s| s.2.clone()),
+                    sha: l.commit,
+                    kind: l.kind.as_str(),
+                    grade: l.grade.letter(),
+                    agent: l.agent.map(|a| a.tool_name()),
+                }
+            })
+            .collect();
+        Ok(json!({ "path": path, "lines": out }))
+    })
+    .await
+}
+
+pub async fn history(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<PathParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let Some(path) = some(p.path.clone()) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "Name a file.");
+    };
+    let limit = p.limit.unwrap_or(200).clamp(1, LOG_MAX);
+    let app2 = app.clone();
+    read(&t, move |r| {
+        let mut commits = r.file_history(&path, limit)?;
+        let marks = app2.repos.ai_marks(r);
+        for c in &mut commits {
+            c.commit.ai = marks.contains(&c.commit.sha);
+        }
+        Ok(json!({ "commits": commits }))
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+pub struct ReflogParams {
+    wt: Option<String>,
+    r#ref: Option<String>,
+    limit: Option<usize>,
+}
+
+pub async fn reflog(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<ReflogParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let name = some(p.r#ref.clone()).unwrap_or_else(|| "HEAD".into());
+    let limit = p.limit.unwrap_or(200).clamp(1, LOG_MAX);
+    read(&t, move |r| {
+        Ok(json!({ "entries": r.reflog_entries(&name, limit)? }))
+    })
+    .await
+}
+
+fn short(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
+/// Names for the two sides of a conflict, from the operation in progress.
+fn conflict_labels(r: &Repo) -> (String, String) {
+    let head = r
+        .head()
+        .ok()
+        .and_then(|h| h.branch)
+        .unwrap_or_else(|| "HEAD".into());
+    let op = r.op_state().ok().flatten();
+    let branch_at = |sha: &str| -> Option<String> {
+        r.branches()
+            .ok()?
+            .into_iter()
+            .find(|b| b.sha == sha)
+            .map(|b| b.name)
+    };
+    match op {
+        Some(o) if o.kind == "rebase" => {
+            let onto = o
+                .onto
+                .as_deref()
+                .map(|s| branch_at(s).unwrap_or_else(|| short(s)))
+                .unwrap_or_else(|| "upstream".into());
+            (onto, o.head_name.unwrap_or_else(|| "your commit".into()))
+        }
+        Some(o) if o.kind == "merge" => (
+            head,
+            o.label
+                .or_else(|| o.onto.as_deref().map(short))
+                .unwrap_or_else(|| "incoming".into()),
+        ),
+        Some(o) => (
+            head,
+            o.onto
+                .as_deref()
+                .map(short)
+                .unwrap_or_else(|| "incoming".into()),
+        ),
+        None => (head, "incoming".into()),
+    }
+}
+
+pub async fn conflict(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<PathParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let Some(path) = some(p.path.clone()).filter(|p| safe_rel(p)) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "Name a file in the repo.");
+    };
+    read(&t, move |r| {
+        let sides = r.conflict(&path)?;
+        let (ours, theirs) = conflict_labels(r);
+        Ok(json!({
+            "path": sides.path,
+            "kind": sides.kind,
+            "base": sides.base,
+            "ours": sides.ours,
+            "theirs": sides.theirs,
+            "merged": sides.merged,
+            "ours_label": ours,
+            "theirs_label": theirs,
+            "binary": sides.binary,
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+pub struct PlanParams {
+    wt: Option<String>,
+    onto: Option<String>,
+}
+
+pub async fn rebase_plan(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<PlanParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let onto = some(p.onto.clone());
+    let app2 = app.clone();
+    read(&t, move |r| {
+        let (onto, mut commits): (String, Vec<LogCommit>) = r.rebase_plan(onto.as_deref())?;
+        let marks = app2.repos.ai_marks(r);
+        for c in &mut commits {
+            c.ai = marks.contains(&c.sha);
+        }
+        Ok(json!({ "onto": onto, "commits": commits }))
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+pub struct PatchParams {
+    wt: Option<String>,
+    sha: Option<String>,
+    base: Option<String>,
+    staged: Option<String>,
+}
+
+pub async fn patch(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<PatchParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let (sha, base, staged) = (some(p.sha.clone()), some(p.base.clone()), flag(&p.staged));
+    read(&t, move |r| {
+        Ok(json!({ "patch": r.patch(sha.as_deref(), base.as_deref(), staged)? }))
+    })
+    .await
+}
+
+pub async fn undo_list(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(at): Query<At>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, at.wt).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let entries = app.repos.undo.list(&t.at);
+    read(&t, move |r| {
+        Ok(entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| super::undo::WireEntry {
+                // Only the newest can be undone, and only if nothing moved.
+                available: i == 0 && super::undo::available(r, &e.action),
+                id: e.id,
+                title: e.title,
+                time: e.time,
+            })
+            .collect::<Vec<_>>())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct WsParam {
+    ws: String,
+}
+
+pub async fn activity_list(State(app): State<Arc<AppState>>, Query(p): Query<WsParam>) -> Response {
+    Json(app.repos.activities.list(&p.ws)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_stay_inside_the_repo() {
+        assert!(safe_rel("src/a b.ts"));
+        assert!(!safe_rel("../secret"));
+        assert!(!safe_rel("src/../../x"));
+        assert!(!safe_rel("/etc/passwd"));
+        assert!(!safe_rel(""));
+    }
+
+    #[test]
+    fn svg_is_never_served_as_a_document() {
+        assert_eq!(mime("logo.svg"), "application/octet-stream");
+        assert_eq!(mime("a.PNG"), "image/png");
+    }
+}

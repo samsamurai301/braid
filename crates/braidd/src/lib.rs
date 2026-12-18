@@ -8,6 +8,7 @@ mod hooks;
 mod http;
 mod layout;
 pub mod prov;
+pub mod repo;
 mod state;
 mod stream;
 pub mod token;

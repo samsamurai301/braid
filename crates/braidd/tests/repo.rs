@@ -1,0 +1,469 @@
+//! The git client's routes (ADR-013), driven through the router in-process:
+//! reads in the wire shapes of `docs/plan/06-git-client.md`, writes with
+//! activities and undo, conflicts, remotes, and the checks that keep a
+//! request inside the workspace. No socket, so it runs anywhere.
+
+#![allow(clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use braidd::repo::RepoEvent;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const PORT: u16 = 7471;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Local config wins over whatever the machine's global config says.
+fn pin(dir: &Path) {
+    for (k, v) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.com"),
+        ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
+        ("merge.conflictStyle", "merge"),
+        ("core.hooksPath", ".git/hooks"),
+        ("pull.rebase", "false"),
+    ] {
+        git(dir, &["config", k, v]);
+    }
+}
+
+struct Daemon {
+    app: Arc<braidd::AppState>,
+    token: String,
+    ws: String,
+    repo: String,
+    web: PathBuf,
+    _tmp: tempfile::TempDir,
+}
+
+impl Daemon {
+    /// `acme/web` with two commits.
+    async fn start() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let root = base.join("acme");
+        let web = root.join("web");
+        std::fs::create_dir_all(web.join("src")).unwrap();
+        git(&web, &["init", "-q", "-b", "main"]);
+        pin(&web);
+        std::fs::write(web.join("src/cart.ts"), "a\nb\nc\n").unwrap();
+        git(&web, &["add", "-A"]);
+        git(&web, &["commit", "-qm", "first"]);
+        std::fs::write(web.join("src/cart.ts"), "a\nB\nc\n").unwrap();
+        git(&web, &["commit", "-qam", "second"]);
+        braid_ws::init_workspace(&root, 4, &home).unwrap();
+        let token = braidd::token::load_or_create(&home).unwrap();
+        let app = Arc::new(braidd::AppState::new(home, token.clone(), PORT, false));
+        app.load_registry().await;
+        let mut d = Daemon {
+            app,
+            token,
+            ws: String::new(),
+            repo: String::new(),
+            web,
+            _tmp: tmp,
+        };
+        let (_, list) = d.call("GET", "/v1/workspaces", None).await;
+        d.ws = list[0]["id"].as_str().unwrap().to_string();
+        d.repo = list[0]["repos"][0]["id"].as_str().unwrap().to_string();
+        d
+    }
+
+    fn url(&self, rest: &str) -> String {
+        format!("/v1/repos/{}/{}/{rest}", self.ws, self.repo)
+    }
+
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", format!("127.0.0.1:{PORT}"))
+            .header("authorization", format!("Bearer {}", self.token))
+            .header("content-type", "application/json")
+            .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+            .unwrap();
+        let res = braidd::router(self.app.clone()).oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 64 << 20)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned())),
+        )
+    }
+
+    async fn get(&self, rest: &str) -> Value {
+        let (status, v) = self.call("GET", &self.url(rest), None).await;
+        assert_eq!(status, StatusCode::OK, "GET {rest}: {v}");
+        v
+    }
+
+    async fn post(&self, rest: &str, body: Value) -> (StatusCode, Value) {
+        self.call("POST", &self.url(rest), Some(body)).await
+    }
+
+    async fn ok(&self, rest: &str, body: Value) -> Value {
+        let (status, v) = self.post(rest, body).await;
+        assert_eq!(status, StatusCode::OK, "POST {rest}: {v}");
+        v
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_come_in_the_planned_shapes() {
+    let d = Daemon::start().await;
+    let state = d.get("state").await;
+    assert_eq!(state["head"]["branch"], "main");
+    assert_eq!(state["head"]["detached"], false);
+    assert_eq!(state["op"], Value::Null);
+    assert_eq!(state["counts"]["staged"], 0);
+
+    let log = d.get("log?limit=10").await;
+    let commits = log["commits"].as_array().unwrap();
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0]["subject"], "second");
+    assert_eq!(commits[0]["refs"][0]["name"], "main");
+    assert_eq!(commits[0]["ai"], false);
+    assert_eq!(log["graph"].as_array().unwrap().len(), 2);
+    assert_eq!(log["width"], 1);
+    assert_eq!(log["more"], false);
+    let sha = commits[0]["sha"].as_str().unwrap().to_string();
+    // Searching drops the graph; a SHA prefix finds its commit.
+    let found = d.get(&format!("log?q={}", &sha[..8])).await;
+    assert_eq!(found["graph"], Value::Null);
+    assert_eq!(found["commits"][0]["sha"], sha.as_str());
+
+    let detail = d.get(&format!("commit/{sha}")).await;
+    assert_eq!(detail["subject"], "second");
+    assert_eq!(detail["files"][0]["path"], "src/cart.ts");
+    assert_eq!(detail["files"][0]["added"], 1);
+    assert_eq!(detail["signature"]["status"], "none");
+    assert_eq!(detail["ai"], Value::Null);
+    let parent = detail["parents"][0].as_str().unwrap().to_string();
+    let first = d.get(&format!("commit/{parent}")).await;
+    assert_eq!(first["children"][0], sha.as_str());
+
+    let diff = d.get(&format!("diff?from=commit&sha={sha}")).await;
+    let hunk = &diff["files"][0]["hunks"][0];
+    assert_eq!(hunk["lines"][1]["k"], "-");
+    assert_eq!(hunk["lines"][1]["t"], "b");
+    assert!(diff["files"][0]["key"].as_str().unwrap().len() == 16);
+
+    let refs = d.get("refs").await;
+    assert_eq!(refs["head"], "main");
+    assert_eq!(refs["branches"][0]["current"], true);
+    assert_eq!(refs["worktrees"][0]["main"], true);
+    assert_eq!(refs["worktrees"][0]["current"], true);
+
+    let blame = d.get("blame?path=src/cart.ts").await;
+    let lines = blame["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1]["summary"], "second");
+    assert_eq!(
+        lines[1]["kind"], "unknown",
+        "no record is never counted as human"
+    );
+    let history = d.get("history?path=src/cart.ts").await;
+    assert_eq!(history["commits"].as_array().unwrap().len(), 2);
+    assert_eq!(history["commits"][0]["path"], "src/cart.ts");
+    let reflog = d.get("reflog").await;
+    assert_eq!(reflog["entries"][0]["action"], "commit");
+
+    let (status, body) = d
+        .call(
+            "GET",
+            &d.url(&format!("blob?rev={sha}&path=src/cart.ts")),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, Value::String("a\nB\nc\n".into()));
+    let (status, _) = d
+        .call("GET", &d.url("blob?path=../../home/token"), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = d
+        .call("GET", &format!("/v1/repos/{}/nope/state", d.ws), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = d.call("GET", &d.url("state?wt=/tmp"), None).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "only the repo's own worktrees"
+    );
+    let (status, _) = d
+        .call("GET", &d.url("diff?from=commit&sha=--output=/tmp/x"), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lines_stage_commit_and_undo() {
+    let d = Daemon::start().await;
+    let mut events = d.app.repos.events.subscribe();
+    std::fs::write(d.web.join("src/cart.ts"), "a\nB\nc\nd\ne\n").unwrap();
+    let diff = d.get("diff?from=work&path=src/cart.ts").await;
+    let file = &diff["files"][0];
+    let key = file["key"].as_str().unwrap().to_string();
+    let lines = file["hunks"][0]["lines"].as_array().unwrap();
+    let d_line = lines.iter().position(|l| l["t"] == "d").unwrap();
+    let staged = d
+        .ok(
+            "lines",
+            json!({ "path": "src/cart.ts", "from": "work", "action": "stage", "key": key, "lines": [[0, d_line]] }),
+        )
+        .await;
+    assert_eq!(staged["ok"], true);
+    assert_eq!(git(&d.web, &["show", ":src/cart.ts"]), "a\nB\nc\nd");
+    // The same selection again is stale now.
+    let (status, v) = d
+        .post(
+            "lines",
+            json!({ "path": "src/cart.ts", "from": "work", "action": "stage", "key": key, "lines": [[0, d_line]] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+
+    let state = d.get("state").await;
+    assert_eq!(state["counts"]["staged"], 1);
+    assert_eq!(state["counts"]["unstaged"], 1);
+
+    let before = git(&d.web, &["rev-parse", "HEAD"]);
+    let c = d.ok("commit", json!({ "message": "Add d" })).await;
+    assert_eq!(c["ok"], true);
+    let undo_id = c["undo"].as_str().unwrap().to_string();
+    assert_eq!(git(&d.web, &["log", "-1", "--format=%s"]), "Add d");
+    // Clients heard: an activity and a repo change.
+    let mut saw_activity = false;
+    let mut saw_change = false;
+    while let Ok(e) = events.try_recv() {
+        match e {
+            RepoEvent::Activity(a) => saw_activity |= a.title == "Commit: Add d" && a.state == "ok",
+            RepoEvent::Changed { repo, .. } => saw_change |= repo == d.repo,
+        }
+    }
+    assert!(saw_activity && saw_change);
+
+    let list = d.get("undo").await;
+    assert_eq!(list[0]["id"], undo_id.as_str());
+    assert_eq!(list[0]["available"], true);
+    d.ok("undo", json!({ "id": undo_id })).await;
+    assert_eq!(git(&d.web, &["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        git(&d.web, &["show", ":src/cart.ts"]),
+        "a\nB\nc\nd",
+        "an undone commit's changes are staged again"
+    );
+    assert!(d.get("undo").await.as_array().unwrap().is_empty());
+
+    let acts = d
+        .call("GET", &format!("/v1/activity?ws={}", d.ws), None)
+        .await
+        .1;
+    let titles: Vec<&str> = acts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["title"].as_str().unwrap())
+        .collect();
+    assert!(titles.contains(&"Undo: Commit: Add d"));
+    let (status, _) = d.call("POST", "/v1/activity/nope/cancel", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn branches_merge_conflicts_and_resolution() {
+    let d = Daemon::start().await;
+    let (status, v) = d
+        .post("branch/create", json!({ "name": "--force", "at": "HEAD" }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    let made = d
+        .ok(
+            "branch/create",
+            json!({ "name": "feat/x", "at": "HEAD", "checkout": true }),
+        )
+        .await;
+    assert!(made["undo"].is_string());
+    std::fs::write(d.web.join("src/cart.ts"), "a\ntheirs\nc\n").unwrap();
+    d.ok("stage", json!({ "all": true })).await;
+    d.ok("commit", json!({ "message": "Theirs" })).await;
+    d.ok("checkout", json!({ "rev": "main" })).await;
+    std::fs::write(d.web.join("src/cart.ts"), "a\nours\nc\n").unwrap();
+    d.ok("stage", json!({ "paths": ["src/cart.ts"] })).await;
+    d.ok("commit", json!({ "message": "Ours" })).await;
+
+    let merged = d.ok("merge", json!({ "rev": "feat/x" })).await;
+    assert_eq!(merged["ok"], false);
+    assert_eq!(merged["conflicts"], json!(["src/cart.ts"]));
+    let state = d.get("state").await;
+    assert_eq!(state["op"]["kind"], "merge");
+    assert_eq!(state["op"]["label"], "feat/x");
+    assert_eq!(state["counts"]["conflicted"], 1);
+    let c = d.get("conflict?path=src/cart.ts").await;
+    assert_eq!(c["ours"], "a\nours\nc\n");
+    assert_eq!(c["theirs"], "a\ntheirs\nc\n");
+    assert_eq!(c["ours_label"], "main");
+    assert_eq!(c["theirs_label"], "feat/x");
+    d.ok(
+        "resolve",
+        json!({ "path": "src/cart.ts", "content": "a\nboth\nc\n" }),
+    )
+    .await;
+    let done = d.ok("op", json!({ "action": "continue" })).await;
+    assert_eq!(done["ok"], true);
+    assert_eq!(d.get("state").await["op"], Value::Null);
+
+    // Rename and delete, each undoable.
+    let renamed = d
+        .ok("branch/rename", json!({ "from": "feat/x", "to": "feat/y" }))
+        .await;
+    d.ok("undo", json!({ "id": renamed["undo"] })).await;
+    assert!(git(&d.web, &["branch", "--list", "feat/x"]).contains("feat/x"));
+    let deleted = d.ok("branch/delete", json!({ "names": ["feat/x"] })).await;
+    d.ok("undo", json!({ "id": deleted["undo"] })).await;
+    assert!(git(&d.web, &["branch", "--list", "feat/x"]).contains("feat/x"));
+    // Only the newest entry can be undone.
+    let (status, _) = d.post("undo", json!({ "id": made["undo"] })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hard_reset_and_a_discard_come_back_with_undo() {
+    let d = Daemon::start().await;
+    let head = git(&d.web, &["rev-parse", "HEAD"]);
+    std::fs::write(d.web.join("src/cart.ts"), "dirty\n").unwrap();
+    let reset = d
+        .ok("reset", json!({ "to": "HEAD~1", "mode": "hard" }))
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(d.web.join("src/cart.ts")).unwrap(),
+        "a\nb\nc\n"
+    );
+    d.ok("undo", json!({ "id": reset["undo"] })).await;
+    assert_eq!(git(&d.web, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(d.web.join("src/cart.ts")).unwrap(),
+        "dirty\n",
+        "the uncommitted change a hard reset threw away is back"
+    );
+
+    std::fs::write(d.web.join("src/new.ts"), "new\n").unwrap();
+    let gone = d
+        .ok("discard", json!({ "paths": ["src/cart.ts", "src/new.ts"] }))
+        .await;
+    assert!(!d.web.join("src/new.ts").exists());
+    d.ok("undo", json!({ "id": gone["undo"] })).await;
+    assert_eq!(
+        std::fs::read_to_string(d.web.join("src/new.ts")).unwrap(),
+        "new\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.web.join("src/cart.ts")).unwrap(),
+        "dirty\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remotes_push_with_progress_and_refuse_options() {
+    let d = Daemon::start().await;
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
+    let url = bare.path().display().to_string();
+    let (status, _) = d
+        .post("remote/add", json!({ "name": "-x", "url": url }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = d
+        .post(
+            "remote/add",
+            json!({ "name": "origin", "url": "--upload-pack=touch /tmp/x" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    d.ok("remote/add", json!({ "name": "origin", "url": url }))
+        .await;
+    let pushed = d
+        .ok(
+            "push",
+            json!({ "remote": "origin", "branch": "main", "set_upstream": true }),
+        )
+        .await;
+    assert_eq!(pushed["ok"], true);
+    assert_eq!(
+        git(bare.path(), &["rev-parse", "main"]),
+        git(&d.web, &["rev-parse", "HEAD"])
+    );
+    let state = d.get("state").await;
+    assert_eq!(state["upstream"]["name"], "origin/main");
+    assert_eq!(state["upstream"]["ahead"], 0);
+    let refs = d.get("refs").await;
+    assert_eq!(refs["remotes"][0]["branches"][0]["full"], "origin/main");
+    d.ok("fetch", json!({ "remote": "origin", "prune": true }))
+        .await;
+    let (status, v) = d
+        .post("push", json!({ "remote": "nowhere", "branch": "main" }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_inside_the_workspace_joins_it() {
+    let d = Daemon::start().await;
+    let root = d.web.parent().unwrap().to_path_buf();
+    let (status, v) = d
+        .call(
+            "POST",
+            "/v1/clone",
+            Some(json!({ "url": d.web.display().to_string(), "into": root.display().to_string(), "name": "copy", "ws": d.ws })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["added"], true);
+    let (_, list) = d.call("GET", "/v1/workspaces", None).await;
+    let names: Vec<&str> = list[0]["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"copy"), "{names:?}");
+    let (status, _) = d
+        .call(
+            "POST",
+            "/v1/clone",
+            Some(json!({ "url": "x", "into": "relative/path" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

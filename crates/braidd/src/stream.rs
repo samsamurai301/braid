@@ -67,8 +67,25 @@ async fn run(mut socket: WebSocket, app: Arc<AppState>) {
     let mut sub: Option<Sub> = None;
     let mut fleet = app.agents.changed.subscribe();
     let mut worktrees = app.worktrees.changed.subscribe();
+    let mut repos = app.repos.events.subscribe();
     loop {
         tokio::select! {
+            event = repos.recv() => {
+                let Some(s) = sub.as_ref() else { continue };
+                let msg = match event {
+                    Ok(crate::repo::RepoEvent::Changed { ws, repo }) if ws == s.handle.id => {
+                        ServerMsg::Repo { ws, repo }
+                    }
+                    Ok(crate::repo::RepoEvent::Activity(activity)) if activity.ws == s.handle.id => {
+                        ServerMsg::Activity { ws: activity.ws.clone(), activity }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                    _ => continue,
+                };
+                if send(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
             changed = worktrees.recv() => {
                 let Some(s) = sub.as_ref() else { continue };
                 let relevant = match changed {

@@ -27,6 +27,8 @@ pub struct AppState {
     pub agents: crate::agents::Agents,
     pub prov: crate::prov::Prov,
     pub worktrees: crate::worktrees::Worktrees,
+    /// The git client: activities, undo, and repo frames (ADR-013).
+    pub repos: crate::repo::Repos,
     codes: Mutex<HashMap<String, Instant>>,
 }
 
@@ -44,6 +46,8 @@ pub struct WsHandle {
     pub wt_paths: Mutex<HashSet<PathBuf>>,
     /// The ones outside every repo, which need watches of their own.
     pub wt_watched: Mutex<HashSet<PathBuf>>,
+    /// Where the watcher reports repos whose git state changed.
+    pub repo_events: broadcast::Sender<crate::repo::RepoEvent>,
     /// No longer served: its loops stop at their next turn.
     closed: AtomicBool,
 }
@@ -74,6 +78,7 @@ impl AppState {
             agents: crate::agents::Agents::open(&home),
             prov: crate::prov::Prov::default(),
             worktrees: crate::worktrees::Worktrees::new(&home),
+            repos: crate::repo::Repos::new(&home),
             token,
             home,
             port,
@@ -130,6 +135,7 @@ impl AppState {
                         worktrees_dirty: Notify::new(),
                         wt_paths: Mutex::new(HashSet::new()),
                         wt_watched: Mutex::new(HashSet::new()),
+                        repo_events: self.repos.events.clone(),
                         closed: AtomicBool::new(false),
                     });
                     match crate::watch::start(handle.clone()) {

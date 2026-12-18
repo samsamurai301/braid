@@ -73,6 +73,23 @@ fn apply(handle: &WsHandle, manifest: &std::path::Path, batch: Vec<PathBuf>) {
     if hints_worktrees(handle, &batch) {
         handle.worktrees_dirty.notify_one();
     }
+    // The git client: any change to a repo's files, index, HEAD, refs or
+    // operation state means its status may differ.
+    let git_touched: BTreeSet<braid_graph::NodeId> = {
+        let inner = handle.lock();
+        batch
+            .iter()
+            .filter(|p| git_state(p))
+            .filter_map(|p| inner.ws.repo_containing(p))
+            .map(|(id, _)| id)
+            .collect()
+    };
+    for repo in git_touched {
+        let _ = handle.repo_events.send(crate::repo::RepoEvent::Changed {
+            ws: handle.id.clone(),
+            repo: repo.to_string(),
+        });
+    }
     if batch
         .iter()
         .any(|p| p == manifest || p.ends_with(braid_ws::MANIFEST_FILE))
@@ -160,6 +177,45 @@ fn worktree_record(path: &std::path::Path) -> bool {
     }
 }
 
+/// Whether a change can alter what `git status`, the branch list or the
+/// operation banner show: working-tree files (not dependency folders), and
+/// in `.git` the index, HEAD, refs and the state of a merge, rebase,
+/// cherry-pick, revert or bisect. Objects, logs and locks don't.
+fn git_state(path: &std::path::Path) -> bool {
+    let parts: Vec<&str> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect();
+    if parts.contains(&"node_modules") || parts.last().is_some_and(|l| l.ends_with(".lock")) {
+        return false;
+    }
+    let Some(i) = parts.iter().position(|p| *p == ".git") else {
+        return true;
+    };
+    let mut rest = &parts[i + 1..];
+    if rest.first() == Some(&"worktrees") && rest.len() > 2 {
+        rest = &rest[2..];
+    }
+    matches!(
+        rest.first(),
+        Some(
+            &"index"
+                | &"HEAD"
+                | &"refs"
+                | &"packed-refs"
+                | &"MERGE_HEAD"
+                | &"CHERRY_PICK_HEAD"
+                | &"REVERT_HEAD"
+                | &"rebase-merge"
+                | &"rebase-apply"
+                | &"BISECT_LOG"
+        )
+    )
+}
+
 /// Skips dependency folders and git internals, except the refs that move
 /// when someone commits or switches branch.
 fn relevant(path: &std::path::Path) -> bool {
@@ -189,6 +245,19 @@ fn relevant(path: &std::path::Path) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn git_state_follows_the_index_and_operations_not_objects() {
+        assert!(git_state(Path::new("/w/web/src/a.ts")));
+        assert!(git_state(Path::new("/w/web/.git/index")));
+        assert!(git_state(Path::new("/w/web/.git/MERGE_HEAD")));
+        assert!(git_state(Path::new("/w/web/.git/rebase-merge/msgnum")));
+        assert!(git_state(Path::new("/w/web/.git/worktrees/cart/index")));
+        assert!(!git_state(Path::new("/w/web/.git/index.lock")));
+        assert!(!git_state(Path::new("/w/web/.git/objects/ab/cd")));
+        assert!(!git_state(Path::new("/w/web/.git/logs/HEAD")));
+        assert!(!git_state(Path::new("/w/web/node_modules/x/y.js")));
+    }
 
     #[test]
     fn keeps_source_files_and_ref_moves_only() {
