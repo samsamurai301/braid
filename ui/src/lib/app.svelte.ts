@@ -4,6 +4,7 @@ import { api, currentToken, signIn } from './api.ts';
 import { Graph } from './graph.ts';
 import type { LensId } from './map/lens.ts';
 import { Stream, type StreamStatus } from './stream.ts';
+import { Sequence } from './repo/keys.ts';
 import type { Activity } from './repo/types.ts';
 import type { FolderPreview, FolderSuggestion, ServerMsg, Session, WorkspaceInfo, Worktree } from './types.ts';
 
@@ -89,6 +90,10 @@ class App {
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
   controls: MapControls | null = null;
+  /** `g r`, `g m`, `g c`, `g h`: one tracker the shell and the Repository
+   * view share, so a sequence's second key never also fires the view's own
+   * single-key action (`g m` is not "merge"). */
+  readonly keys = new Sequence(['g']);
   private stream: Stream | null = null;
   private pendingFly: string | null = null;
 

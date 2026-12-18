@@ -89,6 +89,9 @@
 
   function onKey(e: KeyboardEvent): void {
     if (e.defaultPrevented) return;
+    // The second key of `g r`, `g m`, `g c` or `g h` belongs to the shell,
+    // whichever window listener runs first.
+    if (app.keys.waiting() || (e.key === 'g' && !typing(e.target))) return;
     if (app.palette || app.adding || repo.dialog || repo.rebase || repo.menu) return;
     if (e.key === 'Escape') {
       if (repo.quickLook) {

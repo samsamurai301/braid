@@ -11,15 +11,12 @@
   import TopBar from './lib/components/TopBar.svelte';
   import ZoomControls from './lib/components/ZoomControls.svelte';
   import { neighbor, type Dir } from './lib/map/nav.ts';
-  import { Sequence } from './lib/repo/keys.ts';
   import type { MapNode } from './lib/types.ts';
 
   onMount(() => {
     void app.start();
   });
 
-  /** `g r`, `g m`, `g c`, `g h`: the Repository view and the map. */
-  const seq = new Sequence(['g']);
   /** The git client loads the first time it's opened. */
   let repoView: Promise<typeof import('./lib/repo/RepoView.svelte')> | null = $state(null);
   $effect(() => {
@@ -116,7 +113,7 @@
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     // Open dialogs and menus keep their own keys.
     if (document.querySelector('dialog[open]') || document.querySelector('[role="menu"]')) return;
-    const s = seq.feed(e.key);
+    const s = app.keys.feed(e.key);
     if (s === 'pending') {
       e.preventDefault();
       return;

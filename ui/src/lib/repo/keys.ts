@@ -36,8 +36,10 @@ export class Sequence {
     return null;
   }
 
-  get waiting(): boolean {
-    return this.first !== null;
+  /** A leader was pressed and the next key, within the window, completes
+   * the sequence: other key handlers should leave that key alone. */
+  waiting(now = Date.now()): boolean {
+    return this.first !== null && now - this.at <= this.window;
   }
 
   reset(): void {

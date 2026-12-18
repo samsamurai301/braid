@@ -124,6 +124,16 @@ describe('keys', () => {
     expect(s.feed('x', 3100)).toBeNull();
   });
 
+  it('says when the next key belongs to a sequence', () => {
+    const s = new Sequence(['g'], 1000);
+    expect(s.waiting(0)).toBe(false);
+    s.feed('g', 0);
+    expect(s.waiting(500)).toBe(true);
+    expect(s.waiting(1500)).toBe(false);
+    s.feed('m', 600);
+    expect(s.waiting(650)).toBe(false);
+  });
+
   it('maps single keys and leaves modified ones alone', () => {
     const k = (key: string, mods: Partial<KeyboardEvent> = {}) =>
       repoKey({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
