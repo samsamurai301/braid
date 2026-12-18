@@ -316,7 +316,7 @@
               <span
                 class="ref {l.kind}"
                 class:current={l.current}
-                style:border-left-color={colour}
+                style:--lane={colour}
                 title={refWords(l)}>{l.kind === 'head' ? 'HEAD' : l.name}</span
               >
             {/each}
@@ -507,10 +507,20 @@
     font: var(--code-sm);
     padding: 0 var(--space-1);
     border: 1px solid var(--line-strong);
-    border-left-width: 3px;
     border-radius: var(--radius-sm);
     background: var(--surface-raised);
     color: var(--ink);
+  }
+  /* The lane's colour, so a label reads as part of its line in the graph. */
+  .ref::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: var(--space-1);
+    border-radius: var(--radius-pill);
+    background: var(--lane, var(--ink-muted));
+    vertical-align: middle;
   }
   .ref.current {
     font-weight: 600;

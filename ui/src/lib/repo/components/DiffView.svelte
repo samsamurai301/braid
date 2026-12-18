@@ -674,8 +674,8 @@
     color: inherit;
     border-radius: 2px;
   }
+  /* Selected lines: the ticked box says so; the row takes accent-soft. */
   .sel {
-    box-shadow: inset 3px 0 0 var(--accent);
     background: color-mix(in srgb, var(--accent-soft) 70%, transparent);
   }
   .cur {
