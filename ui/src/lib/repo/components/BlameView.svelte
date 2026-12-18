@@ -4,6 +4,8 @@
   // evidence grade. Unknown stays unknown, never human.
   import { ago } from '../../format.ts';
   import { failure } from '../api.ts';
+  import { openIn, showLineHistory } from '../extras.ts';
+  import { langFor, tokenizeLines } from '../syntax.ts';
   import { showHistory } from '../menus.ts';
   import { repo } from '../store.svelte.ts';
   import { dateTime, short } from '../text.ts';
@@ -35,6 +37,29 @@
     };
   });
 
+  /** Lines picked by their numbers (shift extends), for line history and
+   * the editor. */
+  let pick = $state<[number, number] | null>(null);
+  let anchor: number | null = null;
+
+  const toks = $derived(blame ? tokenizeLines(langFor(path), blame.lines.map((l) => l.text)) : []);
+
+  // Another file or revision: nothing picked.
+  $effect(() => {
+    void path;
+    void rev;
+    pick = null;
+    anchor = null;
+  });
+
+  function pickLine(n: number, extend: boolean): void {
+    if (extend && anchor !== null) pick = [Math.min(anchor, n), Math.max(anchor, n)];
+    else {
+      anchor = n;
+      pick = pick && pick[0] === n && pick[1] === n ? null : [n, n];
+    }
+  }
+
   const KIND = { human: 'Human', ai: 'Agent', mixed: 'Mixed', unknown: 'Unknown' } as const;
 
   const totals = $derived.by(() => {
@@ -59,6 +84,14 @@
 <section class="blame" aria-label="Blame of {path}">
   <header>
     <h2><span class="mono">{path}</span>{#if rev}<span class="at"> at {short(rev)}</span>{/if}</h2>
+    {#if pick}
+      {@const [a, b] = pick}
+      <span class="picked" aria-live="polite">{a === b ? `Line ${a}` : `Lines ${a}–${b}`}</span>
+      <button class="bd-btn bd-btn--sm" onclick={() => showLineHistory(path, a, b)}>History of {a === b ? 'this line' : 'these lines'}</button>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => void openIn('editor', path, a)}>Open in editor at line {a}</button>
+    {:else}
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => void openIn('editor', path)}>Open in editor</button>
+    {/if}
     <button class="bd-btn bd-btn--sm" onclick={() => showHistory(path)}>History of this file</button>
     <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (repo.mode = 'history')}>Back to commits</button>
   </header>
@@ -101,8 +134,18 @@
                 <span class="sr-only">{KIND[l.kind]}, {who(l)}</span>
               </td>
               <td class="grade"><span class="bd-grade bd-grade--{l.grade.toLowerCase()}" title="Evidence grade {l.grade}">{l.grade}</span></td>
-              <td class="no">{l.line}</td>
-              <td class="code">{l.text}</td>
+              <td class="no">
+                <button
+                  class="ln"
+                  class:on={!!pick && l.line >= pick[0] && l.line <= pick[1]}
+                  aria-pressed={!!pick && l.line >= pick[0] && l.line <= pick[1]}
+                  aria-label="Pick line {l.line}"
+                  title="Pick this line; shift-click to pick a range"
+                  onclick={(e) => pickLine(l.line, e.shiftKey)}>{l.line}</button
+                >
+              </td>
+              <!-- prettier-ignore -->
+              <td class="code" class:on={!!pick && l.line >= pick[0] && l.line <= pick[1]}>{#each toks[i] ?? [] as t, k (k)}{#if t.kind}<span class="tk-{t.kind}">{t.text}</span>{:else}{t.text}{/if}{/each}</td>
             </tr>
           {/each}
         </tbody>
@@ -215,6 +258,30 @@
     white-space: pre;
     tab-size: 4;
     width: 100%;
+  }
+  .code.on {
+    background: color-mix(in srgb, var(--accent-soft) 70%, transparent);
+  }
+  .ln {
+    all: unset;
+    display: block;
+    width: 100%;
+    text-align: right;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+  }
+  .ln:hover,
+  .ln.on {
+    color: var(--ink);
+  }
+  .ln:focus-visible {
+    outline: var(--stroke-strong) solid var(--accent);
+    outline-offset: 2px;
+  }
+  .picked {
+    font: var(--code-sm);
+    color: var(--ink-muted);
   }
   .msg {
     margin: var(--space-4);

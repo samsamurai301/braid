@@ -28,7 +28,19 @@ export type Field =
       help?: string;
     }
   | { kind: 'check'; id: string; label: string; value: boolean; help?: string; show?: (all: Values) => boolean }
-  | { kind: 'note'; id: string; text: string | ((all: Values) => string); tone?: 'warn' | 'crit' };
+  | {
+      kind: 'note';
+      id: string;
+      text: string | ((all: Values) => string);
+      /** A status, always shown with a word and an icon too. */
+      tone?: Tone | ((all: Values) => Tone | undefined);
+    }
+  /** Read-only text in a fixed font: a command, a file to trust. */
+  | { kind: 'code'; id: string; label: string; text: string }
+  /** A link that opens in a new tab. */
+  | { kind: 'link'; id: string; label: string; url: string };
+
+export type Tone = 'warn' | 'crit' | 'ok';
 
 export interface DialogSpec {
   title: string;
@@ -42,7 +54,7 @@ export interface DialogSpec {
 
 export function initialValues(fields: Field[]): Values {
   const v: Values = {};
-  for (const f of fields) if (f.kind !== 'note') v[f.id] = f.value;
+  for (const f of fields) if (f.kind !== 'note' && f.kind !== 'code' && f.kind !== 'link') v[f.id] = f.value;
   return v;
 }
 

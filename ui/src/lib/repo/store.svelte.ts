@@ -2,11 +2,16 @@
 // what the person is looking at, and the write helper every action uses.
 
 import { app } from '../app.svelte.ts';
-import { failure, RepoApi } from './api.ts';
+import { aiAgents, failure, RepoApi } from './api.ts';
 import type { Values } from './dialogs.ts';
 import type { DialogSpec } from './dialogs.ts';
 import { plural, short } from './text.ts';
 import type {
+  AiAgent,
+  Commands,
+  Flow,
+  Forge,
+  Lfs,
   Whitespace,
   FileStatus,
   Log,
@@ -21,7 +26,12 @@ export type MenuItem =
   | { label: string; run: () => void; danger?: boolean; disabled?: boolean; hint?: string }
   | { separator: true };
 
-export type Mode = 'changes' | 'history' | 'blame' | 'file' | 'reflog' | 'conflict' | 'stash';
+export type Mode = 'changes' | 'history' | 'blame' | 'file' | 'reflog' | 'conflict' | 'stash' | 'prs' | 'stats';
+
+/** A side panel over the view: LFS locks, or an agent's review. */
+export type Panel =
+  | { kind: 'locks' }
+  | { kind: 'review'; title: string; text: string | null; error: string | null; started: number };
 
 export const defaultQuery = (): LogQuery => ({
   limit: 500,
@@ -101,6 +111,18 @@ class RepoStore {
   diffLayout = $state<'inline' | 'split'>(loadPref('braid.diff-layout') === 'split' ? 'split' : 'inline');
   ws = $state<Whitespace>('none');
   context = $state(3);
+  /** Line history: the lines of `path` whose commits file history shows. */
+  lines = $state<[number, number] | null>(null);
+  /** The forge behind the repo, LFS, Git Flow and custom commands: null
+   * until braidd answers (or when it can't). */
+  forge = $state.raw<Forge | null>(null);
+  lfs = $state.raw<Lfs | null>(null);
+  flow = $state.raw<Flow | null>(null);
+  commands = $state.raw<Commands | null>(null);
+  /** Agent CLIs on this machine, for AI steps. */
+  agents = $state.raw<AiAgent[]>([]);
+  panel = $state<Panel | null>(null);
+  private agentsAsked = false;
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private pulseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -135,7 +157,19 @@ class RepoStore {
     this.quickLook = null;
     this.loadError = null;
     this.mode = 'history';
+    this.lines = null;
+    this.forge = null;
+    this.lfs = null;
+    this.flow = null;
+    this.commands = null;
+    this.panel = null;
     void this.refresh();
+    if (!this.agentsAsked) {
+      this.agentsAsked = true;
+      aiAgents()
+        .then((r) => (this.agents = r.agents))
+        .catch(() => (this.agents = []));
+    }
   }
 
   close(): void {
@@ -168,11 +202,31 @@ class RepoStore {
         }),
       );
     if (parts.includes('log')) jobs.push(this.loadLog());
+    if (parts.includes('refs')) this.loadExtras(api, key);
     const results = await Promise.allSettled(jobs);
     const bad = results.find((r) => r.status === 'rejected');
     if (this.key !== key) return;
     this.loadError = bad && bad.status === 'rejected' ? failure(bad.reason).message : null;
     this.version++;
+  }
+
+  /** The forge, LFS, Git Flow and commands. Each fails quietly: a daemon
+   * without them, or a repo without a forge, just shows less. */
+  private loadExtras(api: RepoApi, key: string): void {
+    const keep = <T>(p: Promise<T>, set: (v: T | null) => void): void => {
+      p.then(
+        (v) => {
+          if (this.key === key) set(v);
+        },
+        () => {
+          if (this.key === key) set(null);
+        },
+      );
+    };
+    keep(api.forge(), (v) => (this.forge = v));
+    keep(api.lfs(), (v) => (this.lfs = v));
+    keep(api.flow(), (v) => (this.flow = v));
+    keep(api.commands(), (v) => (this.commands = v));
   }
 
   /** A `repo` frame or a regained focus: fetch again, once per burst. */
@@ -306,6 +360,14 @@ class RepoStore {
     const c = this.log?.commits.find((x) => x.sha === sha);
     const label = c?.refs.find((l) => l.kind === 'branch') ?? c?.refs.find((l) => l.kind === 'tag');
     return label?.name ?? short(sha);
+  }
+
+  /** The branch the repo integrates into: main, master, trunk or develop
+   * when one exists, else the current branch. */
+  get defaultBranch(): string {
+    const names = new Set(this.refs?.branches.map((b) => b.name) ?? []);
+    for (const n of ['main', 'master', 'trunk', 'develop']) if (names.has(n)) return n;
+    return this.state?.head.branch ?? 'main';
   }
 
   /** Values helper for dialogs. */

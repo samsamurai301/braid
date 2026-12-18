@@ -24,12 +24,13 @@
   $effect(() => {
     const api = repo.api;
     const p = path;
+    const lines = repo.lines;
     void repo.version;
     if (!api) return;
     let gone = false;
     error = null;
     api
-      .history(p)
+      .history(p, 300, lines)
       .then((h) => {
         if (gone) return;
         history = h;
@@ -75,9 +76,14 @@
   }
 </script>
 
-<section class="fh" aria-label="History of {path}">
+<section class="fh" aria-label={repo.lines ? `History of lines ${repo.lines[0]} to ${repo.lines[1]} of ${path}` : `History of ${path}`}>
   <header>
-    <h2>History of <span class="mono">{path}</span></h2>
+    {#if repo.lines}
+      <h2>History of lines {repo.lines[0]}–{repo.lines[1]} of <span class="mono">{path}</span></h2>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (repo.lines = null)}>Whole file</button>
+    {:else}
+      <h2>History of <span class="mono">{path}</span></h2>
+    {/if}
     {#if history}<span class="n">{plural(history.commits.length, 'commit')}</span>{/if}
     <button class="bd-btn bd-btn--sm" onclick={() => showBlame(path, null)}>Blame</button>
     <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (repo.mode = 'history')}>Back to commits</button>

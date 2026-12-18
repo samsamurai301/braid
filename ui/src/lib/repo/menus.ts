@@ -2,9 +2,10 @@
 // do. Opened by a row's menu button, a right click, or Shift F10.
 
 import * as act from './actions.ts';
+import * as ex from './extras.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
 import { short } from './text.ts';
-import type { Branch, LogCommit, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
+import type { Branch, CommandOn, FlowKind, LogCommit, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
 import { app } from '../app.svelte.ts';
 
 const sep: MenuItem = { separator: true };
@@ -19,6 +20,22 @@ async function copy(text: string, what: string): Promise<void> {
 }
 
 const current = (): string => repo.state?.head.branch ?? 'HEAD';
+
+/** Custom commands for a kind of thing, as menu items. */
+function commandItems(on: CommandOn, ctx: ex.CommandContext): MenuItem[] {
+  const list = ex.commandsFor(on);
+  return list.length ? [sep, ...list.map((c) => ({ label: `${c.name}${c.confirm || c.inputs.length ? '…' : ''}`, run: () => ex.runCommand(c, ctx) }))] : [];
+}
+
+/** Open in the editor, a terminal, the file manager. */
+function openItems(path: string | null, line: number | null = null, folder = false): MenuItem[] {
+  const items: MenuItem[] = [
+    { label: line ? `Open in editor at line ${line}` : 'Open in editor', run: () => void ex.openIn('editor', path, line) },
+    { label: `Show in ${ex.filesName()}`, run: () => void ex.openIn('files', path) },
+  ];
+  if (!path || folder) items.push({ label: 'Open in terminal', run: () => void ex.openIn('terminal', path) });
+  return items;
+}
 
 export function branchMenu(b: Branch): MenuItem[] {
   const items: MenuItem[] = [];
@@ -44,10 +61,62 @@ export function branchMenu(b: Branch): MenuItem[] {
     { label: 'New tag here…', run: () => act.newTag(b.sha) },
     { label: `Rename ${b.name}…`, run: () => act.renameBranch(b.name) },
     { label: `Delete ${b.name}…`, run: () => act.deleteBranches([b.name]), danger: true, disabled: b.current },
+  );
+  if (b.name !== repo.defaultBranch) {
+    items.push(sep, { label: `Create ${ex.prWord()} from ${b.name}…`, run: () => ex.createPullRequest(b.name) });
+    items.push(...ex.reviewItems(b.name));
+  }
+  items.push(...commandItems('branch', { branch: b.name, sha: b.sha }));
+  items.push(sep, { label: 'Copy name', run: () => void copy(b.name, 'the branch name') });
+  return items;
+}
+
+/** The Branches section itself. */
+export function branchesMenu(): MenuItem[] {
+  return [
+    { label: 'New branch…', run: () => act.newBranch() },
+    { label: 'Clean up branches…', run: () => void ex.cleanUpBranches() },
+  ];
+}
+
+export function lfsMenu(): MenuItem[] {
+  const l = repo.lfs;
+  const items: MenuItem[] = [];
+  if (l && !l.installed) {
+    items.push({ label: 'Set up Git LFS', run: () => ex.lfsInstall() });
+    return items;
+  }
+  items.push(
+    { label: 'Track files with LFS…', run: () => ex.lfsTrack() },
+    { label: 'Download LFS files', run: () => ex.lfsPull() },
+    { label: 'Show locks', run: () => ex.lfsShowLocks() },
     sep,
-    { label: 'Copy name', run: () => void copy(b.name, 'the branch name') },
+    { label: 'Prune old LFS files…', run: () => ex.lfsPrune() },
   );
   return items;
+}
+
+export function lfsPatternMenu(pattern: string): MenuItem[] {
+  return [{ label: `Stop tracking ${pattern}…`, run: () => ex.lfsUntrack(pattern) }];
+}
+
+export function flowMenu(): MenuItem[] {
+  const f = repo.flow;
+  if (!f?.initialized) return [{ label: 'Set up Git Flow…', run: () => ex.flowInit() }];
+  return [
+    { label: 'Start a feature…', run: () => ex.flowStart('feature') },
+    { label: 'Start a release…', run: () => ex.flowStart('release') },
+    { label: 'Start a hotfix…', run: () => ex.flowStart('hotfix') },
+  ];
+}
+
+export function flowBranchMenu(kind: FlowKind, name: string, branch: string): MenuItem[] {
+  const b = repo.refs?.branches.find((x) => x.name === branch);
+  return [
+    { label: `Finish ${branch}…`, run: () => ex.flowFinish(kind, name) },
+    ...(b && !b.current ? [{ label: `Check out ${branch}`, run: () => act.checkoutBranch(branch) }] : []),
+    { label: 'Show its commits only', run: () => repo.setQuery({ scope: 'refs', refs: [branch] }) },
+  ];
 }
 
 export function remoteMenu(name: string): MenuItem[] {
@@ -98,6 +167,7 @@ export function stashMenu(s: Stash): MenuItem[] {
     { label: 'Show changes', run: () => showStash(s.index) },
     { label: 'Apply', run: () => act.stashApply(s.index, false) },
     { label: 'Pop (apply and drop)', run: () => act.stashApply(s.index, true) },
+    { label: 'Rename…', run: () => ex.renameStash(s.index, s.message) },
     sep,
     { label: 'Drop…', run: () => act.stashDrop([s.index]), danger: true },
   ];
@@ -115,6 +185,8 @@ export function worktreeMenu(w: WorktreeRef): MenuItem[] {
       disabled: w.current,
       run: () => app.openRepo(app.repo, w.main ? null : w.path),
     },
+    { label: `Show in ${ex.filesName()}`, run: () => void ex.openIn('files', w.path) },
+    { label: 'Open in terminal', run: () => void ex.openIn('terminal', w.path) },
     { label: 'Copy path', run: () => void copy(w.path, 'the path') },
   ];
 }
@@ -184,6 +256,7 @@ export function commitMenu(c: LogCommit): MenuItem[] {
       },
     );
     if (!bisecting) items.push({ label: 'Start bisecting', run: () => act.bisect('start') });
+    items.push(...commandItems('commit', { sha: c.sha, branch: repo.state?.head.branch ?? null }));
   }
   return items;
 }
@@ -195,6 +268,9 @@ export function fileMenu(path: string, rev: string | null): MenuItem[] {
     { label: 'History of this file', run: () => showHistory(path) },
   ];
   if (rev) items.push({ label: `Reset the file to ${short(rev)}…`, run: () => act.resetFile(path, rev), danger: true });
+  items.push(sep, ...openItems(path));
+  if (rev) items.push({ label: 'Open in diff tool', run: () => ex.externalTool('diff', path, 'commit', rev) });
+  items.push(...commandItems('file', { file: path, sha: rev }));
   items.push(sep, { label: 'Copy path', run: () => void copy(path, 'the path') });
   return items;
 }
@@ -211,6 +287,9 @@ export function changeMenu(path: string, side: 'work' | 'index', untracked: bool
       : [{ label: 'Unstage', hint: 'U', run: () => void repo.write('Unstage', 'unstage', { paths: [path] }) }];
   if (untracked) items.push({ label: 'Ignore…', run: () => act.ignore(path) });
   if (!untracked) items.push(sep, { label: 'Blame', run: () => showBlame(path, null) }, { label: 'History of this file', run: () => showHistory(path) });
+  items.push(sep, ...openItems(path));
+  if (!untracked) items.push({ label: 'Open in diff tool', run: () => ex.externalTool('diff', path, side) });
+  items.push(...commandItems('file', { file: path }));
   items.push(sep, { label: 'Copy path', run: () => void copy(path, 'the path') });
   return items;
 }
@@ -223,5 +302,34 @@ export function showBlame(path: string, rev: string | null): void {
 
 export function showHistory(path: string): void {
   repo.path = path;
+  repo.lines = null;
   repo.mode = 'file';
+}
+
+/** The repo itself: open it elsewhere, its commands. */
+export function repoMenu(): MenuItem[] {
+  return [...openItems(null, null, true), ...commandItems('repo', { branch: repo.state?.head.branch ?? null, sha: repo.state?.head.sha ?? null })];
+}
+
+/** The toolbar's More menu: views and tools that don't need a button each. */
+export function toolbarMore(): MenuItem[] {
+  const word = ex.prWord();
+  const items: MenuItem[] = [
+    { label: word === 'merge request' ? 'Merge requests' : 'Pull requests', run: () => ex.showPullRequests() },
+    { label: `Create ${word}…`, run: () => ex.createPullRequest() },
+    ...ex.reviewItems(),
+    { label: 'Repository statistics', run: () => (repo.mode = 'stats') },
+    sep,
+    ...openItems(null, null, true),
+  ];
+  const cmds = ex.commandsFor('repo');
+  if (cmds.length) items.push(sep, ...cmds.map((c) => ({ label: `${c.name}${c.confirm || c.inputs.length ? '…' : ''}`, run: () => ex.runCommand(c, { branch: repo.state?.head.branch ?? null, sha: repo.state?.head.sha ?? null }) })));
+  const c = repo.commands;
+  if (c && !c.repo_trusted && c.repo.length) items.push({ label: `Review this repo’s ${c.repo.length} commands…`, run: () => ex.trustCommands() });
+  const problems = c?.errors.length ?? 0;
+  items.push({ label: problems ? `Your own commands (${problems} to fix)…` : 'Your own commands…', run: () => ex.commandsHelp() });
+  items.push(sep, ...flowMenu().map((i) => ('label' in i ? { ...i, label: i.label.startsWith('Set up') ? i.label : `Git Flow: ${i.label}` } : i)));
+  if (repo.lfs && (repo.lfs.installed || repo.lfs.patterns.length)) items.push(...lfsMenu().map((i) => ('label' in i ? { ...i, label: `Git LFS: ${i.label}` } : i)));
+  items.push(sep, { label: 'Clean up branches…', run: () => void ex.cleanUpBranches() }, { label: 'Create a repository…', run: () => ex.createRepo() });
+  return items;
 }

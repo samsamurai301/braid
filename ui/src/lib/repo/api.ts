@@ -5,7 +5,18 @@
 import { api, ApiError, currentToken } from '../api.ts';
 import type {
   Activity,
+  AiAgent,
+  AgentId,
   Blame,
+  Commands,
+  Flow,
+  Forge,
+  Lfs,
+  LfsLock,
+  Prediction,
+  PullRequest,
+  Stale,
+  Stats,
   CommitDetail,
   Conflict,
   Diff,
@@ -110,8 +121,50 @@ export class RepoApi {
   blame(path: string, rev?: string | null): Promise<Blame> {
     return this.get('blame', { path, rev });
   }
-  history(path: string, limit = 300): Promise<History> {
-    return this.get('history', { path, limit });
+  /** A file's history, or with `lines` the commits that changed those
+   * lines (`git log -L`). */
+  history(path: string, limit = 300, lines: [number, number] | null = null): Promise<History> {
+    return this.get('history', { path, limit, lines: lines ? `${lines[0]},${lines[1]}` : null });
+  }
+  lfs(): Promise<Lfs> {
+    return this.get('lfs');
+  }
+  /** Asks the LFS server: a network call, so only on request. */
+  lfsLocks(): Promise<{ locks: LfsLock[] }> {
+    return this.get('lfs/locks');
+  }
+  flow(): Promise<Flow> {
+    return this.get('flow');
+  }
+  commands(): Promise<Commands> {
+    return this.get('commands');
+  }
+  stats(days: number | null): Promise<Stats> {
+    return this.get('stats', { days });
+  }
+  forge(): Promise<Forge> {
+    return this.get('forge');
+  }
+  stale(into: string): Promise<Stale> {
+    return this.get('branches/stale', { into });
+  }
+  predict(op: 'merge' | 'cherry-pick' | 'revert', rev: string): Promise<Prediction> {
+    return this.get('predict', { op, rev });
+  }
+  prs(state: 'open' | 'closed' | 'merged' | 'all'): Promise<{ prs: PullRequest[] }> {
+    return this.get('prs', { state });
+  }
+  /** Writes a commit message through the person's agent; never commits. */
+  aiMessage(agent: AgentId, amend: boolean): Promise<{ message: string; activity: string }> {
+    return this.post('ai/message', { agent, amend });
+  }
+  aiReview(agent: AgentId, base: string | null): Promise<{ review: string; activity: string }> {
+    return this.post('ai/review', { agent, base });
+  }
+  /** Opens the repo, a folder or a file in the editor, a terminal or the
+   * file manager on this machine. */
+  open(what: 'files' | 'terminal' | 'editor', path: string | null = null, line: number | null = null): Promise<{ ok: boolean; message: string }> {
+    return this.post('open', { what, path, line });
   }
   reflog(ref = 'HEAD', limit = 300): Promise<Reflog> {
     return this.get('reflog', { ref, limit });
@@ -151,6 +204,21 @@ export function activities(ws: string): Promise<Activity[]> {
 
 export function cancelActivity(id: string): Promise<unknown> {
   return api(`/v1/activity/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+}
+
+/** The agent CLIs braidd can run on this machine. */
+export function aiAgents(): Promise<{ agents: AiAgent[] }> {
+  return api<{ agents: AiAgent[] }>('/v1/ai/agents');
+}
+
+/** Makes a new repo in a folder; braidd adds it to the workspace when it
+ * sits inside it. */
+export function initRepo(body: { path: string; ws?: string }): Promise<{ ok: boolean; path: string; added: boolean }> {
+  return api('/v1/init', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
 }
 
 /** Clones into a folder; braidd adds the repo to the workspace. */

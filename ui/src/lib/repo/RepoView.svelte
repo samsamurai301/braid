@@ -6,6 +6,7 @@
   import Activity from '@lucide/svelte/icons/activity';
   import Archive from '@lucide/svelte/icons/archive';
   import Download from '@lucide/svelte/icons/download';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Undo2 from '@lucide/svelte/icons/undo-2';
@@ -14,6 +15,7 @@
   import { app } from '../app.svelte.ts';
   import * as act from './actions.ts';
   import { repoKey, typing } from './keys.ts';
+  import { toolbarMore } from './menus.ts';
   import { repo } from './store.svelte.ts';
   import { opSentence, plural, pullLabel, pushLabel, short } from './text.ts';
   import ActionDialog from './components/ActionDialog.svelte';
@@ -24,6 +26,10 @@
   import CommitList from './components/CommitList.svelte';
   import ConflictView from './components/ConflictView.svelte';
   import FileHistory from './components/FileHistory.svelte';
+  import LfsLocks from './components/LfsLocks.svelte';
+  import PullRequests from './components/PullRequests.svelte';
+  import ReviewPanel from './components/ReviewPanel.svelte';
+  import StatsView from './components/StatsView.svelte';
   import Menu from './components/Menu.svelte';
   import QuickLook from './components/QuickLook.svelte';
   import RangeView from './components/RangeView.svelte';
@@ -32,6 +38,13 @@
   import Sidebar from './components/Sidebar.svelte';
 
   let showOutput = $state(false);
+  const MODE_WORDS: Record<string, string> = {
+    changes: 'local changes',
+    history: 'history',
+    file: 'file history',
+    prs: 'pull requests',
+    stats: 'statistics',
+  };
   /** The commit list's share of the history column, 0.2 to 0.8. */
   let split = $state(0.45);
 
@@ -96,6 +109,9 @@
     if (e.key === 'Escape') {
       if (repo.quickLook) {
         repo.quickLook = null;
+        e.preventDefault();
+      } else if (repo.panel) {
+        repo.panel = null;
         e.preventDefault();
       } else if (repo.activityOpen) {
         repo.activityOpen = false;
@@ -277,6 +293,15 @@
         <Activity size={16} strokeWidth={1.5} aria-hidden="true" />
         Activity{#if running}<span class="count">{running}</span>{/if}
       </button>
+      <button
+        class="bd-btn bd-btn--sm bd-btn--ghost"
+        aria-haspopup="menu"
+        title="Pull requests, statistics, open in, commands, Git Flow, LFS"
+        onclick={(e) => repo.openMenu('More', toolbarMore(), e.currentTarget)}
+      >
+        <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
+        More
+      </button>
     </div>
   </div>
 
@@ -306,7 +331,7 @@
       <p class="empty">This workspace has no repos Braid can read. Add a folder with a git repo in it.</p>
     {:else}
       <Sidebar />
-      <main class="main" aria-label="{repo.repoName}: {repo.mode === 'changes' ? 'local changes' : repo.mode}">
+      <main class="main" aria-label="{repo.repoName}: {MODE_WORDS[repo.mode] ?? repo.mode}">
         {#if repo.mode === 'changes'}
           <ChangesView />
         {:else if repo.mode === 'conflict' && repo.path}
@@ -319,6 +344,10 @@
           <ReflogView />
         {:else if repo.mode === 'stash' && repo.stash !== null}
           {#key repo.stash}<RangeView stash={repo.stash} />{/key}
+        {:else if repo.mode === 'prs'}
+          <PullRequests />
+        {:else if repo.mode === 'stats'}
+          <StatsView />
         {:else}
           <div class="history" style:grid-template-rows="{split}fr auto {1 - split}fr">
             <CommitList />
@@ -360,6 +389,10 @@
     {/if}
     {#if repo.quickLook}<QuickLook sha={repo.quickLook} />{/if}
     {#if repo.activityOpen}<ActivityPanel />{/if}
+    {#if repo.panel?.kind === 'locks'}<LfsLocks />{/if}
+    {#if repo.panel?.kind === 'review'}
+      <ReviewPanel title={repo.panel.title} text={repo.panel.text} error={repo.panel.error} started={repo.panel.started} />
+    {/if}
   </div>
 
   <footer class="status">
@@ -386,6 +419,22 @@
 {#if repo.rebase}<RebaseDialog onto={repo.rebase.onto} label={repo.rebase.label} />{/if}
 
 <style>
+  /* Syntax, monochrome by design: weight, ink levels and italics only. */
+  :global(.tk-kw) {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  :global(.tk-str) {
+    color: var(--ink-muted);
+  }
+  :global(.tk-com) {
+    color: var(--ink-faint);
+    font-style: italic;
+  }
+  :global(.tk-num) {
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
   .repo-view {
     position: absolute;
     inset: 0;

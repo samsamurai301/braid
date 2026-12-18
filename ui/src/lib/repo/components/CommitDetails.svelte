@@ -7,6 +7,7 @@
   import { failure } from '../api.ts';
   import { fileMenu } from '../menus.ts';
   import { repo } from '../store.svelte.ts';
+  import Linked from './Linked.svelte';
   import { dateTime, plural, refWords, short } from '../text.ts';
   import type { CommitDetail, DiffFile } from '../types.ts';
   import DiffView from './DiffView.svelte';
@@ -103,13 +104,13 @@
   {:else}
     <header class="meta">
       <div class="title">
-        <h2>{detail.subject}</h2>
+        <h2><Linked text={detail.subject} /></h2>
         <button class="bd-btn bd-btn--sm bd-btn--ghost" aria-expanded={open} onclick={() => (open = !open)}>
           {open ? 'Less' : 'More'}
         </button>
       </div>
       {#if open}
-        {#if detail.body.trim()}<pre class="body">{detail.body.trim()}</pre>{/if}
+        {#if detail.body.trim()}<pre class="body"><Linked text={detail.body.trim()} /></pre>{/if}
         <dl>
           <dt>Author</dt>
           <dd>{detail.author} <span class="faint">&lt;{detail.email}&gt;</span> · <span title={dateTime(detail.time)}>{ago(detail.time)}</span></dd>

@@ -1,0 +1,644 @@
+// The git client's G6 and G7 actions (docs/plan/06-git-client.md): open in
+// the editor, a terminal or the file manager; external diff and merge
+// tools; line history; Git LFS; Git Flow; custom commands; cleaning up
+// branches; renaming stashes; new repos; pull requests through gh or glab;
+// and AI steps through the person's own agent CLI. The palette, menus and
+// toolbar call these; actions.ts keeps the everyday ones.
+
+import { api } from '../api.ts';
+import { app } from '../app.svelte.ts';
+import { cancelActivity, failure, initRepo } from './api.ts';
+import { staleChoices } from './cleanup.ts';
+import type { Field, Values } from './dialogs.ts';
+import { repo } from './store.svelte.ts';
+import { badRefName, plural, refName, short } from './text.ts';
+import type { WorkspaceInfo } from '../types.ts';
+import type { AgentId, CommandOn, CustomCommand, FlowKind } from './types.ts';
+
+const s = (v: Values, id: string): string => (typeof v[id] === 'string' ? (v[id] as string) : '');
+const b = (v: Values, id: string): boolean => v[id] === true;
+
+// Open in ----------------------------------------------------------------
+
+/** Opens the repo, a folder or a file (at a line) in the editor, a terminal
+ * or the file manager, through braidd on this machine. */
+export async function openIn(what: 'files' | 'terminal' | 'editor', path: string | null = null, line: number | null = null): Promise<void> {
+  const a = repo.api;
+  if (!a) return;
+  try {
+    const r = await a.open(what, path, line);
+    if (!r.ok) repo.problem = { message: r.message || 'Braid couldn’t open that.', output: null };
+    else if (r.message) repo.say(r.message);
+  } catch (e) {
+    repo.problem = failure(e);
+  }
+}
+
+/** The file manager's name here. */
+export const filesName = (): string => (/Mac/i.test(navigator.platform) ? 'Finder' : 'the file manager');
+
+/** git difftool or mergetool with the tool git config names. */
+export function externalTool(kind: 'diff' | 'merge', path: string, from: 'work' | 'index' | 'commit' | null = null, sha: string | null = null): void {
+  const title = kind === 'diff' ? `Open ${path} in the diff tool` : `Open ${path} in the merge tool`;
+  void repo.write(title, 'external', { kind, path, from, sha });
+}
+
+// Line history -----------------------------------------------------------
+
+/** The commits that changed lines `a` to `b` of a file. */
+export function showLineHistory(path: string, a: number, b: number): void {
+  const [lo, hi] = a <= b ? [a, b] : [b, a];
+  repo.path = path;
+  repo.lines = [lo, hi];
+  repo.mode = 'file';
+}
+
+// Git LFS ------------------------------------------------------------------
+
+export function lfsTrack(pattern = ''): void {
+  repo.ask({
+    title: 'Track files with Git LFS',
+    fields: [
+      {
+        kind: 'text',
+        id: 'pattern',
+        label: 'Files matching',
+        value: pattern,
+        mono: true,
+        placeholder: '*.psd',
+        help: 'A pattern for .gitattributes, like *.psd or assets/**/*.mp4.',
+        validate: (v) => (v.trim() ? null : 'Give a pattern.'),
+      },
+    ],
+    submit: (v) => `Track ${s(v, 'pattern').trim() || 'files'} with LFS`,
+    run: async (v) => {
+      const p = s(v, 'pattern').trim();
+      await repo.write('Track with LFS', 'lfs', { action: 'track', pattern: p }, `Git LFS tracks ${p} now. Commit .gitattributes to share it.`);
+    },
+  });
+}
+
+export function lfsUntrack(pattern: string): void {
+  repo.confirm(
+    `Stop tracking ${pattern}`,
+    `Stop tracking ${pattern} with Git LFS? Files already stored in LFS stay there; new changes to matching files are stored in git itself.`,
+    `Stop tracking ${pattern}`,
+    () => repo.write('Untrack from LFS', 'lfs', { action: 'untrack', pattern }, `Git LFS no longer tracks ${pattern}.`),
+    false,
+  );
+}
+
+export function lfsPull(): void {
+  void repo.write('Download LFS files', 'lfs', { action: 'pull' }, 'Downloaded the LFS files this checkout needs.');
+}
+
+export function lfsPrune(): void {
+  repo.confirm(
+    'Prune LFS files',
+    'Delete local copies of LFS files that no recent commit needs? They stay on the LFS server and download again when needed.',
+    'Prune LFS files',
+    () => repo.write('Prune LFS files', 'lfs', { action: 'prune' }, 'Pruned old LFS files.'),
+    false,
+  );
+}
+
+export function lfsInstall(): void {
+  void repo.write('Set up Git LFS', 'lfs', { action: 'install' }, 'Git LFS is set up in this repo.');
+}
+
+export function lfsLock(path: string): void {
+  void repo.write(`Lock ${path}`, 'lfs', { action: 'lock', path }, `Locked ${path}.`);
+}
+
+export function lfsUnlock(path: string, owner: string | null = null): void {
+  const mine = owner === null;
+  repo.confirm(
+    `Unlock ${path}`,
+    mine
+      ? `Unlock ${path} so others can change it?`
+      : `${path} is locked by ${owner}. Force the unlock? Their changes may conflict with yours.`,
+    mine ? `Unlock ${path}` : 'Force unlock',
+    () => repo.write(`Unlock ${path}`, 'lfs', { action: 'unlock', path, force: !mine }, `Unlocked ${path}.`),
+    !mine,
+  );
+}
+
+export function lfsShowLocks(): void {
+  repo.panel = { kind: 'locks' };
+}
+
+// Git Flow -------------------------------------------------------------------
+
+export function flowInit(): void {
+  const names = new Set(repo.refs?.branches.map((x) => x.name) ?? []);
+  const main = names.has('main') ? 'main' : names.has('master') ? 'master' : repo.defaultBranch;
+  const pref = (id: string, label: string, value: string): Field => ({
+    kind: 'text',
+    id,
+    label,
+    value,
+    mono: true,
+    validate: (v) => (v.trim() && !v.endsWith('/') ? 'End the prefix with /.' : null),
+  });
+  repo.ask({
+    title: 'Set up Git Flow',
+    fields: [
+      { kind: 'text', id: 'main', label: 'Releases go to', value: main, mono: true, validate: (v) => badRefName(v) },
+      { kind: 'text', id: 'develop', label: 'Work comes together on', value: 'develop', mono: true, validate: (v) => badRefName(v) },
+      pref('feature', 'Feature branches start with', 'feature/'),
+      pref('release', 'Release branches start with', 'release/'),
+      pref('hotfix', 'Hotfix branches start with', 'hotfix/'),
+      { kind: 'text', id: 'version_tag', label: 'Version tags start with', value: '', mono: true, placeholder: 'v (optional)' },
+      {
+        kind: 'note',
+        id: 'how',
+        text: (v) =>
+          names.has(s(v, 'develop')) ? '' : `Braid creates ${s(v, 'develop') || 'develop'} from ${s(v, 'main') || main} if it doesn’t exist.`,
+      },
+    ],
+    submit: () => 'Set up Git Flow',
+    run: async (v) => {
+      await repo.write(
+        'Set up Git Flow',
+        'flow/init',
+        {
+          main: s(v, 'main').trim(),
+          develop: s(v, 'develop').trim(),
+          feature: s(v, 'feature').trim(),
+          release: s(v, 'release').trim(),
+          hotfix: s(v, 'hotfix').trim(),
+          version_tag: s(v, 'version_tag').trim(),
+        },
+        'Git Flow is set up.',
+      );
+    },
+  });
+}
+
+const FLOW_WORDS: Record<FlowKind, { a: string; from: (m: string, d: string) => string }> = {
+  feature: { a: 'feature', from: (_m, d) => d },
+  release: { a: 'release', from: (_m, d) => d },
+  hotfix: { a: 'hotfix', from: (m) => m },
+};
+
+export function flowStart(kind: FlowKind): void {
+  const f = repo.flow;
+  if (!f?.initialized) {
+    flowInit();
+    return;
+  }
+  const prefix = f.prefixes[kind];
+  const from = FLOW_WORDS[kind].from(f.main, f.develop);
+  repo.ask({
+    title: `Start a ${FLOW_WORDS[kind].a}`,
+    fields: [
+      {
+        kind: 'text',
+        id: 'name',
+        label: kind === 'feature' ? 'Feature name' : 'Version',
+        value: '',
+        mono: true,
+        placeholder: kind === 'feature' ? 'cart-totals' : '1.4.0',
+        transform: refName,
+        validate: (v) => (v.trim() ? badRefName(`${prefix}${v}`) : 'Give it a name.'),
+      },
+      { kind: 'text', id: 'base', label: 'Start from', value: from, mono: true, help: `Usually ${from}.` },
+    ],
+    submit: (v) => `Start ${prefix}${s(v, 'name') || '…'}`,
+    run: async (v) => {
+      const name = s(v, 'name').trim();
+      await repo.write(
+        `Start ${kind}`,
+        'flow/start',
+        { kind, name, base: s(v, 'base').trim() || null },
+        `On ${prefix}${name} now.`,
+      );
+    },
+  });
+}
+
+export function flowFinish(kind: FlowKind, name: string): void {
+  const f = repo.flow;
+  if (!f) return;
+  const branch = `${f.prefixes[kind]}${name}`;
+  const into = kind === 'feature' ? f.develop : `${f.main} and ${f.develop}`;
+  const tagged = kind !== 'feature';
+  repo.ask({
+    title: `Finish ${branch}`,
+    fields: [
+      {
+        kind: 'note',
+        id: 'what',
+        text: tagged
+          ? `Merges ${branch} into ${f.main}, tags it ${f.version_tag}${name}, then merges it into ${f.develop}.`
+          : `Merges ${branch} into ${f.develop}.`,
+      },
+      ...(tagged ? ([{ kind: 'textarea', id: 'tag_message', label: 'Tag message', value: `Release ${name}`, rows: 2 }] as Field[]) : []),
+      { kind: 'check', id: 'keep', label: `Keep ${branch} afterwards`, value: false },
+      { kind: 'note', id: 'conflicts', text: 'If a merge stops on conflicts, resolve them, then finish again: done steps are skipped.' },
+    ],
+    submit: () => `Finish ${branch} into ${into}`,
+    run: async (v) => {
+      await repo.write(
+        `Finish ${kind}`,
+        'flow/finish',
+        { kind, name, tag_message: tagged ? s(v, 'tag_message').trim() || null : null, keep_branch: b(v, 'keep') },
+        `Finished ${branch}.`,
+      );
+    },
+  });
+}
+
+// Custom commands ----------------------------------------------------------
+
+/** Commands for something: the person's own, then the repo's once trusted. */
+export function commandsFor(on: CommandOn): CustomCommand[] {
+  const c = repo.commands;
+  if (!c) return [];
+  const repoOnes = c.repo_trusted ? c.repo : [];
+  return [...c.user, ...repoOnes].filter((x) => x.on === on);
+}
+
+export interface CommandContext {
+  sha?: string | null;
+  branch?: string | null;
+  file?: string | null;
+}
+
+/** Runs a custom command: asks for its inputs, confirms when it says to,
+ * then braidd runs it as an activity (or hands back its URL). */
+export function runCommand(cmd: CustomCommand, ctx: CommandContext = {}): void {
+  if (cmd.source === 'repo' && !repo.commands?.repo_trusted) {
+    trustCommands();
+    return;
+  }
+  const fields: Field[] = cmd.inputs.map((i): Field => {
+    if (i.kind === 'checkbox') return { kind: 'check', id: `in:${i.id}`, label: i.label, value: i.default === 'true' || i.default === '1' };
+    if (i.kind === 'choice')
+      return {
+        kind: 'select',
+        id: `in:${i.id}`,
+        label: i.label,
+        value: i.default || (i.options[0] ?? ''),
+        options: i.options.map((o) => ({ value: o, label: o })),
+      };
+    return { kind: 'text', id: `in:${i.id}`, label: i.label, value: i.default };
+  });
+  const go = async (v: Values): Promise<void> => {
+    const inputs: Record<string, string> = {};
+    for (const i of cmd.inputs) {
+      const x = v[`in:${i.id}`];
+      inputs[i.id] = typeof x === 'boolean' ? (x ? 'true' : 'false') : (x ?? '');
+    }
+    const r = await repo.write(cmd.name, 'commands/run', {
+      id: cmd.id,
+      source: cmd.source,
+      sha: ctx.sha ?? null,
+      branch: ctx.branch ?? null,
+      file: ctx.file ?? null,
+      inputs,
+    });
+    if (r?.url) showLink(cmd.name, `Open ${cmd.name}`, r.url);
+    else if (r) repo.say(`Ran ${cmd.name}. Its output is in the activity panel.`);
+  };
+  if (!fields.length && !cmd.confirm) {
+    void go({});
+    return;
+  }
+  repo.ask({
+    title: cmd.name,
+    fields: [
+      ...fields,
+      ...(cmd.run ? ([{ kind: 'code', id: 'cmd', label: 'Runs', text: cmd.run }] as Field[]) : []),
+      ...(cmd.url ? ([{ kind: 'code', id: 'url', label: 'Opens', text: cmd.url }] as Field[]) : []),
+    ],
+    submit: () => (cmd.url ? `Open ${cmd.name}` : `Run ${cmd.name}`),
+    run: async (v) => {
+      await go(v);
+    },
+  });
+}
+
+/** Shows the repo's command file and asks to trust exactly that content. */
+export function trustCommands(): void {
+  const c = repo.commands;
+  if (!c?.repo_text || !c.repo_hash) return;
+  const hash = c.repo_hash;
+  repo.ask({
+    title: `This repo offers ${plural(c.repo.length, 'command')}`,
+    fields: [
+      {
+        kind: 'note',
+        id: 'why',
+        tone: 'warn',
+        text: 'They run on your machine, in this repo, as you. Read them first; Braid asks again whenever the file changes.',
+      },
+      { kind: 'code', id: 'file', label: c.repo_file ?? '.braid/commands.toml', text: c.repo_text },
+    ],
+    submit: () => 'Trust these commands',
+    run: async () => {
+      await repo.write('Trust commands', 'commands/trust', { hash }, `Trusted ${plural(c.repo.length, 'command')} from this repo.`);
+    },
+  });
+}
+
+/** How to add your own commands. */
+export function commandsHelp(): void {
+  const file = repo.commands?.user_file ?? '~/.braid/commands.toml';
+  const errors = repo.commands?.errors ?? [];
+  repo.ask({
+    title: 'Your own commands',
+    fields: [
+      ...(errors.length
+        ? ([
+            { kind: 'note', id: 'errors', tone: 'crit', text: `Braid couldn’t read ${plural(errors.length, 'command')}. Fix these, then they show up:` },
+            { kind: 'code', id: 'error-list', label: 'Problems', text: errors.join('\n') },
+          ] as Field[])
+        : []),
+      { kind: 'note', id: 'where', text: `Add commands to ${file}. Braid reads it again when it changes.` },
+      {
+        kind: 'code',
+        id: 'example',
+        label: 'For example',
+        text: [
+          '[[command]]',
+          'name = "Run the tests"',
+          'run = "pnpm test"',
+          'on = "repo"',
+          '',
+          '[[command]]',
+          'name = "Open the commit on GitHub"',
+          'url = "https://github.com/acme/web/commit/${sha}"',
+          'on = "commit"',
+          '',
+          '[[command]]',
+          'name = "Deploy a branch"',
+          'run = "./deploy.sh ${branch} ${input:env}"',
+          'on = "branch"',
+          'confirm = true',
+          '[[command.input]]',
+          'id = "env"',
+          'label = "Environment"',
+          'kind = "choice"',
+          'options = ["staging", "production"]',
+        ].join('\n'),
+      },
+      { kind: 'note', id: 'vars', text: 'Variables: ${repo} ${root} ${branch} ${sha} ${file} ${remote} and ${input:<id>}.' },
+    ],
+    submit: () => 'Done',
+    run: async () => {},
+  });
+}
+
+// Branches and stashes --------------------------------------------------------
+
+/** Branches merged into the default branch, or whose upstream is gone:
+ * pick which to delete. */
+export async function cleanUpBranches(): Promise<void> {
+  const a = repo.api;
+  if (!a) return;
+  const into = repo.defaultBranch;
+  let st;
+  try {
+    st = await a.stale(into);
+  } catch (e) {
+    repo.problem = failure(e);
+    return;
+  }
+  const choices = staleChoices(st, repo.state?.head.branch ?? null);
+  if (!choices.length) {
+    repo.say(`No branches are merged into ${st.into} or have lost their upstream.`);
+    return;
+  }
+  repo.ask({
+    title: 'Clean up branches',
+    fields: [
+      { kind: 'note', id: 'what', text: `Merged into ${st.into}, or their upstream is gone. Deleting a branch keeps its commits on the branches that have them.` },
+      ...choices.map(
+        (c): Field => ({
+          kind: 'check',
+          id: `b:${c.name}`,
+          label: c.kind === 'merged' ? `${c.name} (merged)` : `${c.name} (upstream gone)`,
+          value: c.checked,
+        }),
+      ),
+    ],
+    submit: (v) => {
+      const n = choices.filter((c) => b(v, `b:${c.name}`)).length;
+      return n ? `Delete ${plural(n, 'branch', 'branches')}` : 'Delete nothing';
+    },
+    danger: true,
+    run: async (v) => {
+      const names = choices.filter((c) => b(v, `b:${c.name}`)).map((c) => c.name);
+      if (!names.length) return;
+      await repo.write('Delete branches', 'branch/delete', { names, force: false }, `Deleted ${plural(names.length, 'branch', 'branches')}.`);
+      // Gone branches may hold commits nothing else has: ask before forcing.
+      const left = names.filter((n) => repo.refs?.branches.some((x) => x.name === n));
+      if (!left.length) return;
+      repo.problem = null;
+      repo.confirm(
+        'Delete unmerged branches',
+        `${plural(left.length, 'branch has', 'branches have')} commits no other branch has: ${left.join(', ')}. Delete anyway? Braid can undo it.`,
+        `Delete ${plural(left.length, 'branch', 'branches')}`,
+        () => repo.write('Delete branches', 'branch/delete', { names: left, force: true }, `Deleted ${plural(left.length, 'branch', 'branches')}.`),
+      );
+    },
+  });
+}
+
+export function renameStash(index: number, message: string): void {
+  repo.ask({
+    title: `Rename stash@{${index}}`,
+    fields: [{ kind: 'text', id: 'message', label: 'Message', value: message, validate: (v) => (v.trim() ? null : 'Give it a message.') }],
+    submit: () => 'Rename',
+    run: async (v) => {
+      await repo.write('Rename stash', 'stash/rename', { index, message: s(v, 'message').trim() }, 'Renamed the stash. It’s at the top of the list now.');
+    },
+  });
+}
+
+/** A new, empty repo in a folder; inside the workspace it joins the map. */
+export function createRepo(): void {
+  const root = app.workspace?.root ?? '';
+  repo.ask({
+    title: 'Create a repository',
+    fields: [
+      {
+        kind: 'text',
+        id: 'path',
+        label: 'Folder',
+        value: root ? `${root}/` : '',
+        mono: true,
+        help: 'Braid makes the folder if it doesn’t exist. Inside this workspace, the new repo joins the map.',
+        validate: (v) => (v.trim().startsWith('/') || v.trim().startsWith('~') ? null : 'Give the folder’s full path.'),
+      },
+    ],
+    submit: () => 'Create the repository',
+    run: async (v) => {
+      try {
+        const r = await initRepo({ path: s(v, 'path').trim(), ws: app.ws ?? undefined });
+        repo.say(r.added ? `Created a repository at ${r.path}; it’s on the map now.` : `Created a repository at ${r.path}.`);
+        if (r.added) app.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
+      } catch (e) {
+        repo.problem = failure(e);
+      }
+    },
+  });
+}
+
+// Pull requests -----------------------------------------------------------------
+
+/** What stops pull requests from working, in words, or null. */
+export function forgeProblem(): string | null {
+  const f = repo.forge;
+  if (!f || !f.kind || f.kind === 'other' || !f.cli) {
+    return 'Pull requests need a GitHub or GitLab remote. Add one, then try again.';
+  }
+  const tool = f.cli === 'gh' ? 'the GitHub CLI (gh)' : 'the GitLab CLI (glab)';
+  if (!f.installed) return `Install ${tool}, then run ${f.cli} auth login. Braid uses it with your own account.`;
+  if (f.signed_in === false) return `Sign in with ${f.cli} auth login, then try again.`;
+  return null;
+}
+
+export const prWord = (): string => (repo.forge?.kind === 'gitlab' ? 'merge request' : 'pull request');
+
+export function showPullRequests(): void {
+  repo.mode = 'prs';
+}
+
+/** A link dialog after something made a URL (a PR, a URL command). */
+export function showLink(title: string, label: string, url: string): void {
+  repo.ask({
+    title,
+    fields: [
+      { kind: 'link', id: 'url', label, url },
+      { kind: 'code', id: 'raw', label: 'Address', text: url },
+    ],
+    submit: () => 'Done',
+    run: async () => {},
+  });
+}
+
+export function createPullRequest(head: string | null = null): void {
+  const why = forgeProblem();
+  if (why) {
+    repo.say(why);
+    return;
+  }
+  const branch = head ?? repo.state?.head.branch ?? null;
+  if (!branch) {
+    repo.say(`Check out a branch first: a ${prWord()} is made from one.`);
+    return;
+  }
+  const tip = repo.refs?.branches.find((x) => x.name === branch);
+  const remoteBranches = repo.refs?.remotes.flatMap((r) => r.branches.map((x) => x.name)) ?? [];
+  const bases = [...new Set([repo.defaultBranch, ...remoteBranches, ...(repo.refs?.branches.map((x) => x.name) ?? [])])].filter(
+    (n) => n !== branch,
+  );
+  const word = prWord();
+  repo.ask({
+    title: `Create a ${word}`,
+    fields: [
+      { kind: 'text', id: 'title', label: 'Title', value: tip?.subject ?? '', validate: (v) => (v.trim() ? null : 'Give it a title.') },
+      { kind: 'textarea', id: 'body', label: 'Description', value: '', rows: 5 },
+      {
+        kind: 'select',
+        id: 'base',
+        label: 'Into',
+        value: bases.includes(repo.defaultBranch) ? repo.defaultBranch : (bases[0] ?? ''),
+        options: bases.map((x) => ({ value: x, label: x })),
+      },
+      { kind: 'check', id: 'draft', label: 'Open it as a draft', value: false },
+      {
+        kind: 'note',
+        id: 'push',
+        text:
+          tip && !tip.upstream
+            ? `${branch} isn’t on the remote yet: push it first, or the ${word} can’t be made.`
+            : tip && tip.ahead
+              ? `${plural(tip.ahead, 'commit')} on ${branch} aren’t pushed yet; the ${word} shows what’s on the remote.`
+              : '',
+        tone: tip && !tip.upstream ? 'warn' : undefined,
+      },
+    ],
+    submit: (v) => `Create ${word}: ${branch} into ${s(v, 'base')}`,
+    run: async (v) => {
+      const r = await repo.write(`Create ${word}`, 'pr/create', {
+        title: s(v, 'title').trim(),
+        body: s(v, 'body'),
+        base: s(v, 'base'),
+        head: branch,
+        draft: b(v, 'draft'),
+      });
+      if (r?.url) showLink(`Created a ${word}`, `Open the ${word} in the browser`, r.url);
+      return r ? undefined : false;
+    },
+  });
+}
+
+export function checkoutPullRequest(n: number): void {
+  void repo.write(`Check out #${n}`, 'pr/checkout', { number: n }, `Checked out #${n}.`);
+}
+
+// AI, through the person's agent ------------------------------------------------
+
+export const installedAgents = (): { id: AgentId; name: string }[] =>
+  repo.agents.filter((a) => a.installed).map((a) => ({ id: a.id, name: a.name }));
+
+const agentName = (id: AgentId): string => repo.agents.find((a) => a.id === id)?.name ?? (id === 'claude' ? 'Claude Code' : 'Codex');
+
+/** The activity braidd started for an AI step that's running, to cancel. */
+export function runningSince(since: number): string | null {
+  const a = app.activities.find((x) => x.state === 'running' && x.repo === app.repo && x.started >= since - 2000);
+  return a?.id ?? null;
+}
+
+export async function cancelSince(since: number): Promise<void> {
+  const id = runningSince(since);
+  if (!id) return;
+  try {
+    await cancelActivity(id);
+  } catch (e) {
+    repo.problem = failure(e);
+  }
+}
+
+/** A commit message from the agent, for the person to edit; null when it
+ * failed or was cancelled (the problem says why). */
+export async function aiMessage(agent: AgentId, amend: boolean): Promise<string | null> {
+  const a = repo.api;
+  if (!a) return null;
+  try {
+    const r = await a.aiMessage(agent, amend);
+    return r.message.trim() || null;
+  } catch (e) {
+    repo.problem = failure(e);
+    return null;
+  }
+}
+
+/** Reviews a branch against where it forked, in a panel. */
+export async function aiReview(agent: AgentId, branch: string | null = null): Promise<void> {
+  const a = repo.api;
+  if (!a) return;
+  const name = agentName(agent);
+  const what = branch ?? repo.state?.head.branch ?? short(repo.state?.head.sha);
+  const started = Date.now();
+  repo.panel = { kind: 'review', title: `${name}’s review of ${what}`, text: null, error: null, started };
+  try {
+    const r = await a.aiReview(agent, null);
+    const p = repo.panel;
+    if (p?.kind === 'review' && p.started === started) repo.panel = { ...p, text: r.review.trim() || 'The agent had nothing to say.' };
+  } catch (e) {
+    const p = repo.panel;
+    if (p?.kind === 'review' && p.started === started) repo.panel = { ...p, error: failure(e).message };
+  }
+}
+
+/** For the palette and menus: one entry per installed agent. */
+export function reviewItems(branch: string | null = null): { label: string; run: () => void }[] {
+  return installedAgents().map((ag) => ({
+    label: `Review ${branch ?? 'this branch'} with ${ag.name}`,
+    run: () => void aiReview(ag.id, branch),
+  }));
+}

@@ -323,6 +323,8 @@ export interface WriteResult {
   conflicts?: string[];
   /** An undo entry, when it can be undone. */
   undo?: string;
+  /** A created pull request, or a URL command's address. */
+  url?: string;
 }
 
 export interface Activity {
@@ -371,4 +373,143 @@ export interface FileItem {
   added: number | null;
   removed: number | null;
   binary: boolean;
+}
+
+// --- G6 and G7 (docs/plan/06-git-client.md, "G6 and G7 wire types") ---
+
+export interface LfsFile {
+  path: string;
+  oid: string;
+  downloaded: boolean;
+}
+
+export interface Lfs {
+  installed: boolean;
+  version: string | null;
+  /** From .gitattributes (filter=lfs). */
+  patterns: string[];
+  files: LfsFile[];
+}
+
+export interface LfsLock {
+  id: string;
+  path: string;
+  owner: string;
+  locked_at: string;
+}
+
+export type FlowKind = 'feature' | 'release' | 'hotfix';
+
+export interface Flow {
+  initialized: boolean;
+  main: string;
+  develop: string;
+  prefixes: { feature: string; release: string; hotfix: string };
+  version_tag: string;
+  active: { kind: FlowKind; name: string; branch: string }[];
+}
+
+export interface CommandInput {
+  id: string;
+  label: string;
+  kind: 'text' | 'checkbox' | 'choice';
+  options: string[];
+  default: string;
+}
+
+export type CommandOn = 'repo' | 'commit' | 'branch' | 'file';
+
+export interface CustomCommand {
+  id: string;
+  name: string;
+  /** A shell command run in the checkout. */
+  run: string | null;
+  /** Or a URL to open. */
+  url: string | null;
+  on: CommandOn;
+  confirm: boolean;
+  inputs: CommandInput[];
+  source: 'user' | 'repo';
+}
+
+export interface Commands {
+  user: CustomCommand[];
+  repo: CustomCommand[];
+  user_file: string;
+  repo_file: string | null;
+  repo_trusted: boolean;
+  /** Trust is for this exact content. */
+  repo_hash: string | null;
+  /** Shown before trusting. */
+  repo_text: string | null;
+  errors: string[];
+}
+
+export interface Stats {
+  commits: number;
+  ai_commits: number;
+  /** Unix seconds. */
+  first: number | null;
+  last: number | null;
+  /** Most commits first. */
+  authors: { name: string; email: string; commits: number }[];
+  /** 7, Monday first, author's local time. */
+  weekdays: number[];
+  /** 24, author's local time. */
+  hours: number[];
+  /** 'YYYY-MM', oldest first. */
+  months: { month: string; commits: number; ai: number }[];
+}
+
+export interface IssueLink {
+  /** A JS regex source. */
+  pattern: string;
+  /** A URL with $1 for the first group. */
+  url: string;
+}
+
+export interface Forge {
+  kind: 'github' | 'gitlab' | 'other' | null;
+  host: string | null;
+  owner: string | null;
+  name: string | null;
+  web_url: string | null;
+  remote: string | null;
+  cli: 'gh' | 'glab' | null;
+  installed: boolean;
+  signed_in: boolean | null;
+  links: IssueLink[];
+}
+
+export interface Stale {
+  into: string;
+  merged: string[];
+  gone: string[];
+}
+
+export interface Prediction {
+  supported: boolean;
+  clean: boolean;
+  conflicts: string[];
+}
+
+export interface PullRequest {
+  number: number;
+  title: string;
+  head: string;
+  base: string;
+  author: string;
+  state: string;
+  draft: boolean;
+  url: string;
+  updated: string;
+  review: string | null;
+}
+
+export type AgentId = 'claude' | 'codex';
+
+export interface AiAgent {
+  id: AgentId;
+  name: string;
+  installed: boolean;
 }

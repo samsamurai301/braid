@@ -5,7 +5,9 @@
   import { tick } from 'svelte';
   import { failure } from '../api.ts';
   import { chosen, conflicts, hasMarkers, parseConflicts, resolveText, type Choice, type Part } from '../conflict.ts';
+  import { externalTool } from '../extras.ts';
   import { typing } from '../keys.ts';
+  import Code from './Code.svelte';
   import { repo } from '../store.svelte.ts';
   import { plural } from '../text.ts';
   import type { Conflict } from '../types.ts';
@@ -128,6 +130,7 @@
       <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => void go(at - 1)} aria-keyshortcuts="Shift+N">Previous</button>
       <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => void go(at + 1)} aria-keyshortcuts="n">Next</button>
     {/if}
+    <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => externalTool('merge', path)}>Open in merge tool</button>
     <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (repo.mode = 'changes')}>Back to changes</button>
   </header>
 
@@ -164,7 +167,7 @@
         {#each parts as p, pi (pi)}
           {#if p.kind === 'text'}
             {@const c = context(p.lines, pi > 0, pi < parts.length - 1)}
-            <pre class="ctx" aria-label={c.cut ? `${c.cut} unchanged lines` : undefined}>{c.text}</pre>
+            <pre class="ctx" aria-label={c.cut ? `${c.cut} unchanged lines` : undefined}><Code text={c.text} {path} /></pre>
           {:else}
             {@const bi = parts.slice(0, pi).filter((x) => x.kind === 'conflict').length}
             {@const ch = choices[bi] ?? null}
@@ -172,17 +175,17 @@
               <div class="sides" class:three={!!p.base}>
                 <div class="side">
                   <div class="label">{ours}</div>
-                  <pre>{lines(p.ours)}</pre>
+                  <pre><Code text={lines(p.ours)} {path} /></pre>
                 </div>
                 {#if p.base}
                   <div class="side base">
                     <div class="label">Before both</div>
-                    <pre>{lines(p.base)}</pre>
+                    <pre><Code text={lines(p.base)} {path} /></pre>
                   </div>
                 {/if}
                 <div class="side">
                   <div class="label">{theirs}</div>
-                  <pre>{lines(p.theirs)}</pre>
+                  <pre><Code text={lines(p.theirs)} {path} /></pre>
                 </div>
               </div>
               <div class="choose" role="group" aria-label="Conflict {bi + 1} of {blocks.length}">

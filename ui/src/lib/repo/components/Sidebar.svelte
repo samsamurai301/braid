@@ -8,8 +8,14 @@
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import { app } from '../../app.svelte.ts';
   import { checkoutBranch, checkoutRemote } from '../actions.ts';
+  import { lfsPull } from '../extras.ts';
   import {
     branchMenu,
+    branchesMenu,
+    flowBranchMenu,
+    flowMenu,
+    lfsMenu,
+    lfsPatternMenu,
     remoteBranchMenu,
     remoteMenu,
     showStash,
@@ -38,7 +44,7 @@
   let tree = $state<HTMLElement>();
 
   const changes = $derived(repo.files.length);
-  const nodes = $derived(repo.refs ? sidebar({ refs: repo.refs, changes, filter }) : []);
+  const nodes = $derived(repo.refs ? sidebar({ refs: repo.refs, changes, filter, lfs: repo.lfs, flow: repo.flow }) : []);
   const rows = $derived(visible(nodes, open, !!filter.trim()));
 
   // Follow the view: Local changes or All commits light up.
@@ -93,7 +99,11 @@
     else if (d.kind === 'worktree') {
       if (primary && !d.worktree.current) app.openRepo(app.repo, d.worktree.main ? null : d.worktree.path);
       else if (d.worktree.sha) repo.showCommit(d.worktree.sha);
-    }
+    } else if (d.kind === 'flow') {
+      const b = repo.refs?.branches.find((x) => x.name === d.branch);
+      if (primary && b && !b.current) checkoutBranch(d.branch);
+      else if (b) repo.showCommit(b.sha);
+    } else if (d.kind === 'lfs-file' && primary && !d.downloaded) lfsPull();
   }
 
   function menuFor(n: TreeNode): MenuItem[] | null {
@@ -113,6 +123,14 @@
         return worktreeMenu(d.worktree);
       case 'submodule':
         return submoduleMenu(d.submodule);
+      case 'section':
+        return d.name === 'branches' ? branchesMenu() : d.name === 'lfs' ? lfsMenu() : d.name === 'flow' ? flowMenu() : null;
+      case 'lfs-pattern':
+        return lfsPatternMenu(d.pattern);
+      case 'lfs-file':
+        return lfsMenu();
+      case 'flow':
+        return flowBranchMenu(d.flow, d.name, d.branch);
       default:
         return null;
     }

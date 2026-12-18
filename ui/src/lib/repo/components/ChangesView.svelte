@@ -2,9 +2,11 @@
   // Local changes: conflicts first, then unstaged and staged files (stage
   // and unstage by key, button, double click or drag), the diff of the
   // file picked with line and hunk staging, and the commit box.
+  import Sparkles from '@lucide/svelte/icons/sparkles';
   import { tick } from 'svelte';
   import { discard, push, stashPush } from '../actions.ts';
   import { failure } from '../api.ts';
+  import { aiMessage, cancelSince, installedAgents } from '../extras.ts';
   import { listMove } from '../keys.ts';
   import { changeMenu } from '../menus.ts';
   import { repo } from '../store.svelte.ts';
@@ -39,6 +41,8 @@
   let diffError = $state<string | null>(null);
   let full = $state(false);
   let dragFrom = $state<Side | null>(null);
+  /** An agent writing the message now: which, and since when. */
+  let writing = $state<{ name: string; started: number } | null>(null);
 
   const work = $derived(unstaged(repo.files));
   const index = $derived(staged(repo.files));
@@ -222,6 +226,45 @@
     }
   }
 
+  const agents = $derived(installedAgents());
+
+  /** Asks the person's agent for a message; it lands in the fields for
+   * editing and is never committed by itself. */
+  async function writeWith(id: 'claude' | 'codex', name: string): Promise<void> {
+    if (writing) return;
+    if (!index.length && !amend) {
+      repo.say('Stage the changes first: the agent writes the message from the staged diff.');
+      return;
+    }
+    const go = async (): Promise<void> => {
+      writing = { name, started: Date.now() };
+      try {
+        const m = await aiMessage(id, amend);
+        if (m) {
+          const sp = splitMessage(m);
+          subject = sp.subject;
+          body = sp.body;
+          repo.say(`${name} wrote a message. Read it and edit it before you commit.`);
+          await tick();
+          document.getElementById('commit-subject')?.focus();
+        }
+      } finally {
+        writing = null;
+      }
+    };
+    if (subject.trim() || body.trim()) {
+      repo.confirm('Replace the message', `Replace what you’ve written with ${name}’s message?`, 'Replace it', go, false);
+    } else await go();
+  }
+
+  function agentMenu(at: HTMLElement): void {
+    repo.openMenu(
+      'Write the message with',
+      agents.map((a) => ({ label: `Write with ${a.name}`, run: () => void writeWith(a.id, a.name) })),
+      at,
+    );
+  }
+
   function useRecent(m: string): void {
     const s = splitMessage(m);
     subject = s.subject;
@@ -398,6 +441,34 @@
             <option value="no">Don’t sign</option>
           </select>
         </label>
+        {#if writing}
+          <span class="ai" role="status">Writing with {writing.name}…</span>
+          <button type="button" class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => writing && void cancelSince(writing.started)}>Cancel</button>
+        {:else if agents.length === 1}
+          {@const a = agents[0]}
+          {#if a}
+            <button
+              type="button"
+              class="bd-btn bd-btn--sm bd-btn--ghost"
+              title="Runs {a.name} on your machine with your own account; you edit the result."
+              onclick={() => void writeWith(a.id, a.name)}
+            >
+              <Sparkles size={16} strokeWidth={1.5} aria-hidden="true" />
+              Write with {a.name}
+            </button>
+          {/if}
+        {:else if agents.length > 1}
+          <button
+            type="button"
+            class="bd-btn bd-btn--sm bd-btn--ghost"
+            aria-haspopup="menu"
+            title="Runs your agent on your machine with your own account; you edit the result."
+            onclick={(e) => agentMenu(e.currentTarget)}
+          >
+            <Sparkles size={16} strokeWidth={1.5} aria-hidden="true" />
+            Write with…
+          </button>
+        {/if}
         {#if recent.length}
           <label class="sel">
             <span class="sr-only">Recent messages</span>
@@ -620,6 +691,11 @@
     flex-wrap: wrap;
     gap: var(--space-1) var(--space-3);
     font: var(--body-sm);
+  }
+  .ai {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-muted);
   }
   .opts label {
     display: inline-flex;

@@ -7,6 +7,8 @@ import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
 import { clone as cloneRepo, failure } from './api.ts';
 import type { Field, Values } from './dialogs.ts';
+import * as ex from './extras.ts';
+import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
 import { badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
 import type { WorkspaceInfo } from '../types.ts';
@@ -420,6 +422,7 @@ export function deleteTags(names: string[]): void {
 
 export function merge(rev?: string): void {
   const into = current();
+  predictor.reset();
   repo.ask({
     title: `Merge into ${into}`,
     fields: [
@@ -438,6 +441,7 @@ export function merge(rev?: string): void {
       { kind: 'check', id: 'squash', label: 'Squash into one set of staged changes', value: false },
       { kind: 'check', id: 'no_commit', label: 'Stop before committing', value: false },
       { kind: 'textarea', id: 'message', label: 'Message', value: '', rows: 2, help: 'Leave empty for git’s own message.' },
+      { kind: 'note', id: 'predict', text: (v) => predictor.note('merge', s(v, 'rev'), into), tone: () => predictor.tone },
     ],
     submit: (v) => `Merge ${s(v, 'rev') || '…'} into ${into}`,
     run: async (v) => {
@@ -508,6 +512,15 @@ function mainlineField(commits: LogCommit[]): Field[] {
   ];
 }
 
+/** A conflict prediction for one commit; several are applied one after
+ * another, which merge-tree can't foresee, so they get none. */
+function predictField(op: 'cherry-pick' | 'revert', shas: string[]): Field[] {
+  predictor.reset();
+  const only = shas.length === 1 ? shas[0] : undefined;
+  if (!only) return [];
+  return [{ kind: 'note', id: 'predict', text: () => predictor.note(op, only, current()), tone: () => predictor.tone }];
+}
+
 /** Commits oldest first (lowest in the list first), as git applies them. */
 export function oldestFirst(shas: string[]): string[] {
   const order = new Map((repo.log?.commits ?? []).map((c, i) => [c.sha, i]));
@@ -529,6 +542,7 @@ export function cherryPick(picked: string[]): void {
       ...mainlineField(commits),
       { kind: 'check', id: 'x', label: 'Note the original commit in the message (-x)', value: false },
       { kind: 'check', id: 'no_commit', label: 'Apply the changes without committing', value: false },
+      ...predictField('cherry-pick', shas),
     ],
     submit: () => `Cherry-pick ${what} onto ${current()}`,
     run: async (v) => {
@@ -552,6 +566,7 @@ export function revert(picked: string[]): void {
     fields: [
       ...mainlineField(commits),
       { kind: 'check', id: 'no_commit', label: 'Undo the changes without committing', value: false },
+      ...predictField('revert', shas),
     ],
     submit: () => `Revert ${what}`,
     run: async (v) => {
@@ -781,6 +796,7 @@ export function actionList(): RepoAction[] {
       run: () => repo.setQuery({ reflog: !repo.query.reflog }),
     },
     { id: 'g:bisect', label: st?.op?.kind === 'bisect' ? 'Stop bisecting' : 'Start bisecting', run: () => bisect(st?.op?.kind === 'bisect' ? 'reset' : 'start') },
+    ...moreActions(),
   ];
   if (st?.op && st.op.kind !== 'bisect') {
     list.unshift(
@@ -803,6 +819,56 @@ export function actionList(): RepoAction[] {
     list.push({ id: `g:tag:${t.name}`, label: `Show tag ${t.name}`, run: () => repo.showCommit(t.sha) });
   }
   return list;
+}
+
+/** G6 and G7: pull requests, AI, statistics, open in, commands, Git Flow,
+ * LFS and housekeeping, for the palette. */
+function moreActions(): RepoAction[] {
+  const word = ex.prWord();
+  const out: RepoAction[] = [
+    { id: 'g:prs', label: word === 'merge request' ? 'Show merge requests' : 'Show pull requests', run: () => ex.showPullRequests() },
+    { id: 'g:pr-new', label: `Create a ${word}`, run: () => ex.createPullRequest() },
+    { id: 'g:stats', label: 'Repository statistics', run: () => (repo.mode = 'stats') },
+    { id: 'g:open-editor', label: 'Open the repo in the editor', run: () => void ex.openIn('editor') },
+    { id: 'g:open-terminal', label: 'Open the repo in a terminal', run: () => void ex.openIn('terminal') },
+    { id: 'g:open-files', label: `Show the repo in ${ex.filesName()}`, run: () => void ex.openIn('files') },
+    { id: 'g:cleanup', label: 'Clean up branches', detail: 'Merged branches, and ones whose upstream is gone', run: () => void ex.cleanUpBranches() },
+    { id: 'g:init', label: 'Create a repository', run: () => ex.createRepo() },
+    { id: 'g:commands-help', label: 'Add your own commands', run: () => ex.commandsHelp() },
+  ];
+  for (const a of ex.installedAgents()) {
+    out.push({ id: `g:review:${a.id}`, label: `Review ${current()} with ${a.name}`, detail: 'Runs on your machine with your own account', run: () => void ex.aiReview(a.id) });
+  }
+  for (const c of ex.commandsFor('repo')) {
+    out.push({ id: `g:cmd:${c.source}:${c.id}`, label: c.name, detail: c.run ?? c.url ?? undefined, run: () => ex.runCommand(c, { branch: repo.state?.head.branch ?? null, sha: repo.state?.head.sha ?? null }) });
+  }
+  const cm = repo.commands;
+  if (cm && !cm.repo_trusted && cm.repo.length) {
+    out.push({ id: 'g:trust', label: `Review this repo’s ${plural(cm.repo.length, 'command')}`, run: () => ex.trustCommands() });
+  }
+  const f = repo.flow;
+  if (f?.initialized) {
+    out.push(
+      { id: 'g:flow-feature', label: 'Git Flow: start a feature', run: () => ex.flowStart('feature') },
+      { id: 'g:flow-release', label: 'Git Flow: start a release', run: () => ex.flowStart('release') },
+      { id: 'g:flow-hotfix', label: 'Git Flow: start a hotfix', run: () => ex.flowStart('hotfix') },
+    );
+    for (const a of f.active) out.push({ id: `g:flow-finish:${a.branch}`, label: `Git Flow: finish ${a.branch}`, run: () => ex.flowFinish(a.kind, a.name) });
+  } else if (f) {
+    out.push({ id: 'g:flow-init', label: 'Set up Git Flow', run: () => ex.flowInit() });
+  }
+  const l = repo.lfs;
+  if (l?.installed) {
+    out.push(
+      { id: 'g:lfs-track', label: 'Git LFS: track files', run: () => ex.lfsTrack() },
+      { id: 'g:lfs-pull', label: 'Git LFS: download files', run: () => ex.lfsPull() },
+      { id: 'g:lfs-locks', label: 'Git LFS: show locks', run: () => ex.lfsShowLocks() },
+      { id: 'g:lfs-prune', label: 'Git LFS: prune old files', run: () => ex.lfsPrune() },
+    );
+  } else if (l?.patterns.length) {
+    out.push({ id: 'g:lfs-install', label: 'Set up Git LFS', run: () => ex.lfsInstall() });
+  }
+  return out;
 }
 
 /** Puts focus in the commit message, from anywhere. */

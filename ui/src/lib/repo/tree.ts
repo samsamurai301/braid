@@ -2,7 +2,7 @@
 // by `/`, remotes, tags, stashes, worktrees, submodules) and file lists
 // shown as folders.
 
-import type { Branch, Refs, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
+import type { Branch, Flow, FlowKind, Lfs, Refs, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
 
 export type NodeKind =
   | 'changes'
@@ -15,7 +15,10 @@ export type NodeKind =
   | 'tag'
   | 'stash'
   | 'worktree'
-  | 'submodule';
+  | 'submodule'
+  | 'lfs-pattern'
+  | 'lfs-file'
+  | 'flow';
 
 export type NodeData =
   | { kind: 'branch'; branch: Branch }
@@ -25,6 +28,10 @@ export type NodeData =
   | { kind: 'stash'; stash: Stash }
   | { kind: 'worktree'; worktree: WorktreeRef }
   | { kind: 'submodule'; submodule: Submodule }
+  | { kind: 'section'; name: 'branches' | 'lfs' | 'flow' | 'other' }
+  | { kind: 'lfs-pattern'; pattern: string }
+  | { kind: 'lfs-file'; path: string; downloaded: boolean }
+  | { kind: 'flow'; flow: FlowKind; name: string; branch: string }
   | { kind: 'none' };
 
 export interface TreeNode {
@@ -115,11 +122,15 @@ export interface SidebarInput {
   /** Changed files in the working tree, for "Local changes". */
   changes: number;
   filter: string;
+  /** Git LFS, when braidd reports it installed or the repo has patterns. */
+  lfs?: Lfs | null;
+  /** Git Flow, when it's set up. */
+  flow?: Flow | null;
 }
 
 /** The sidebar: Local changes, All commits, then one section per kind of
  * ref. Empty sections are left out, except Branches. */
-export function sidebar({ refs, changes, filter }: SidebarInput): TreeNode[] {
+export function sidebar({ refs, changes, filter, lfs = null, flow = null }: SidebarInput): TreeNode[] {
   const q = filter.trim().toLowerCase();
   const fixed: TreeNode[] = [
     { id: 'changes', label: 'Local changes', kind: 'changes', level: 1, children: [], data: none, count: changes },
@@ -202,15 +213,50 @@ export function sidebar({ refs, changes, filter }: SidebarInput): TreeNode[] {
     kind: 'section',
     level: 1,
     children,
-    data: none,
+    data: {
+      kind: 'section',
+      name: id === 'sec:branches' ? 'branches' : id === 'sec:lfs' ? 'lfs' : id === 'sec:flow' ? 'flow' : 'other',
+    },
     count,
   });
   const sections: TreeNode[] = [section('sec:branches', 'Branches', branches, refs.branches.length)];
+  if (flow?.initialized) {
+    const active = flow.active.map(
+      (a): TreeNode => ({
+        id: `f:${a.branch}`,
+        label: `${a.kind}: ${a.name}`,
+        kind: 'flow',
+        level: 2,
+        children: [],
+        data: { kind: 'flow', flow: a.kind, name: a.name, branch: a.branch },
+      }),
+    );
+    sections.push(section('sec:flow', 'Git Flow', active, active.length));
+  }
   if (remotes.length) sections.push(section('sec:remotes', 'Remotes', remotes, refs.remotes.length));
   if (tags.length) sections.push(section('sec:tags', 'Tags', tags, refs.tags.length));
   if (stashes.length) sections.push(section('sec:stashes', 'Stashes', stashes, refs.stashes.length));
   if (worktrees.length > 1) sections.push(section('sec:worktrees', 'Worktrees', worktrees, worktrees.length));
   if (submodules.length) sections.push(section('sec:submodules', 'Submodules', submodules, submodules.length));
+  if (lfs && (lfs.installed || lfs.patterns.length)) {
+    const patterns = lfs.patterns.map(
+      (p): TreeNode => ({ id: `lp:${p}`, label: p, kind: 'lfs-pattern', level: 2, children: [], data: { kind: 'lfs-pattern', pattern: p } }),
+    );
+    const missing = lfs.files.filter((f) => !f.downloaded).length;
+    const files: TreeNode[] = lfs.files.length
+      ? [
+          {
+            id: 'lf:files',
+            label: missing ? `${lfs.files.length} files, ${missing} not downloaded` : `${lfs.files.length} files`,
+            kind: 'lfs-file',
+            level: 2,
+            children: [],
+            data: { kind: 'lfs-file', path: '', downloaded: missing === 0 },
+          },
+        ]
+      : [];
+    sections.push(section('sec:lfs', lfs.installed ? 'Git LFS' : 'Git LFS (not set up)', [...patterns, ...files], lfs.patterns.length));
+  }
   return [...fixed, ...prune(sections, q)];
 }
 

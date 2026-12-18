@@ -48,6 +48,11 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(page.getByRole('region', { name: /^Changes in / }).or(page.getByText('This commit changes no files.'))).toBeVisible({
       timeout: 15_000,
     });
+    // A file in a language Braid knows shows highlighted tokens.
+    const shown = ((await page.locator('.diff .bar .path').first().textContent()) ?? '').trim();
+    if (/\.(ya?ml|tsx?|jsx?|rs|json|toml|md|css|svelte|html|sh)$/.test(shown)) {
+      await expect(page.locator('.diff .tk-kw, .diff .tk-str, .diff .tk-com, .diff .tk-num').first()).toBeVisible();
+    }
     await page.waitForTimeout(400);
     await page.screenshot({ path: `test-results/repo-history-${scheme}.png` });
 
@@ -88,6 +93,17 @@ for (const scheme of ['light', 'dark'] as const) {
         { message: 'where focus went when the palette closed', timeout: 2_000 },
       )
       .not.toContain('in a dialog');
+
+    // Statistics, from the palette: a commit count shows.
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+    await expect(palette).toBeVisible();
+    await page.keyboard.type('Repository statistics');
+    await expect(palette.getByRole('option', { name: 'Repository statistics', exact: true })).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('region', { name: /^Statistics for / })).toBeVisible();
+    await expect(page.getByTestId('stats-commits')).toHaveText(/^\d[\d,]*$/, { timeout: 15_000 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `test-results/repo-stats-${scheme}.png` });
 
     // g m: back to the map.
     await page.keyboard.press('g');

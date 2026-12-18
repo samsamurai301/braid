@@ -5,6 +5,7 @@
   // and staged, unstaged or discarded.
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import { tick } from 'svelte';
   import { discard as discardFiles } from '../actions.ts';
   import {
@@ -23,7 +24,10 @@
     stepHunk,
     type Span,
   } from '../diff.ts';
+  import { externalTool, filesName, openIn, showLineHistory } from '../extras.ts';
   import { typing } from '../keys.ts';
+  import { showBlame } from '../menus.ts';
+  import { hunkTokens, langFor, layer, type Piece } from '../syntax.ts';
   import { repo, savePref } from '../store.svelte.ts';
   import { linesLabel, plural, statusWord } from '../text.ts';
   import type { DiffFile, DiffLine, Whitespace } from '../types.ts';
@@ -60,6 +64,9 @@
   let onion = $state(50);
 
   const words = $derived(file.hunks.map((h) => hunkWords(h)));
+  /** Syntax tokens per hunk line, carrying comments and strings across lines. */
+  const lang = $derived(langFor(file.path));
+  const toks = $derived(file.hunks.map((h) => hunkTokens(lang, h.lines)));
   const counts = $derived(countLines(file));
   const pairs = $derived(selectionPairs(sel));
   const picked = $derived(countSelected(file, pairs));
@@ -229,6 +236,57 @@
     return words[h]?.get(i) ?? [{ text: l.t, changed: false }];
   }
 
+  /** A line as syntax pieces with changed words marked on top. */
+  function piecesOf(h: number, i: number, l: DiffLine): Piece[] {
+    const t = toks[h]?.[i];
+    const spans = spansOf(h, i, l);
+    if (!t || (t.length === 1 && !t[0]?.kind)) return spans.map((sp) => ({ text: sp.text, kind: null, changed: sp.changed }));
+    return layer(t, spans);
+  }
+
+  /** The lines picked (or the hunk under the cursor), as file line numbers
+   * on the newer side where they exist. */
+  function lineRange(): [number, number] | null {
+    const list: [number, number][] = pairs.length ? pairs : (() => {
+      const h = cursor?.[0] ?? hunkAt;
+      return h >= 0 && file.hunks[h] ? hunkPairs(file, h) : [];
+    })();
+    const nums: number[] = [];
+    for (const [h, i] of list) {
+      const l = file.hunks[h]?.lines[i];
+      const n = l?.n ?? l?.o;
+      if (n) nums.push(n);
+    }
+    if (!nums.length) {
+      const h = file.hunks[cursor?.[0] ?? hunkAt];
+      return h ? [h.new_start, Math.max(h.new_start, h.new_start + h.new_lines - 1)] : null;
+    }
+    return [Math.min(...nums), Math.max(...nums)];
+  }
+
+  function moreMenu(at: HTMLElement): void {
+    const range = lineRange();
+    const shaRev = newRev && newRev !== 'WORK' && newRev !== 'INDEX' ? newRev : null;
+    const items = [
+      { label: range ? `Open in editor at line ${range[0]}` : 'Open in editor', run: () => void openIn('editor', file.path, range?.[0] ?? null) },
+      { label: `Show in ${filesName()}`, run: () => void openIn('files', file.path) },
+      { label: 'Blame', run: () => showBlame(file.path, shaRev) },
+      {
+        label: range ? `History of lines ${range[0]}–${range[1]}` : 'History of these lines',
+        disabled: !range,
+        run: () => range && showLineHistory(file.path, range[0], range[1]),
+      },
+    ];
+    if (side || shaRev) {
+      items.push({
+        label: 'Open in diff tool',
+        disabled: false,
+        run: () => externalTool('diff', file.path, side ?? 'commit', side ? null : shaRev),
+      });
+    }
+    repo.openMenu(file.path, items, at);
+  }
+
   function lineLabel(l: DiffLine): string {
     if (l.k === '+') return `added line ${l.n}`;
     if (l.k === '-') return `removed line ${l.o}`;
@@ -239,7 +297,7 @@
 <svelte:window onkeydown={onWindowKey} />
 
 <!-- prettier-ignore -->
-{#snippet text(h: number, i: number, l: DiffLine)}{#if find.trim()}{#each markMatches(l.t, find.trim()) as m, k (k)}{#if m.hit}<mark>{m.text}</mark>{:else}{m.text}{/if}{/each}{:else}{#each spansOf(h, i, l) as sp, k (k)}{#if sp.changed}<em>{sp.text}</em>{:else}{sp.text}{/if}{/each}{/if}{/snippet}
+{#snippet text(h: number, i: number, l: DiffLine)}{#if find.trim()}{#each markMatches(l.t, find.trim()) as m, k (k)}{#if m.hit}<mark>{m.text}</mark>{:else}{m.text}{/if}{/each}{:else}{#each piecesOf(h, i, l) as p, k (k)}{#if p.changed}<em class={p.kind ? `tk-${p.kind}` : undefined}>{p.text}</em>{:else if p.kind}<span class="tk-{p.kind}">{p.text}</span>{:else}{p.text}{/if}{/each}{/if}{/snippet}
 
 {#snippet pick(h: number, i: number, l: DiffLine)}
   {#if side}
@@ -323,6 +381,14 @@
         onclick={() => void go(stepHunk(file.hunks.length, hunkAt, 1))}
       >
         <ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
+      </button>
+      <button
+        class="bd-btn bd-btn--sm bd-btn--ghost icon"
+        aria-label="More for {file.path}"
+        title="Open in editor, diff tool, blame, line history"
+        onclick={(e) => moreMenu(e.currentTarget)}
+      >
+        <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
       </button>
     </span>
   </header>
@@ -595,8 +661,11 @@
     background: var(--surface-sunken);
     color: var(--ink-muted);
   }
+  /* The hunk n and N land on: outlined like any selection. */
   .hunk.current .hhead {
-    box-shadow: inset 3px 0 0 var(--accent);
+    outline: var(--stroke-strong) solid var(--accent);
+    outline-offset: calc(-1 * var(--stroke-strong));
+    color: var(--ink);
   }
   .hhead code {
     flex: 1;
@@ -651,6 +720,11 @@
   }
   .del .mk {
     color: var(--crit);
+  }
+  /* Faint comments keep their contrast on the tinted rows. */
+  .add :global(.tk-com),
+  .del :global(.tk-com) {
+    color: var(--ink-muted);
   }
   .add em {
     font-style: normal;

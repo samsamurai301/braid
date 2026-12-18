@@ -4,6 +4,7 @@
   import { ago } from '../../format.ts';
   import { failure } from '../api.ts';
   import { repo } from '../store.svelte.ts';
+  import Linked from './Linked.svelte';
   import { plural, short } from '../text.ts';
   import type { CommitDetail } from '../types.ts';
 
@@ -41,8 +42,8 @@
   {:else if !d}
     <p class="faint">Loading…</p>
   {:else}
-    <h3>{d.subject}</h3>
-    {#if d.body.trim()}<pre>{d.body.trim()}</pre>{/if}
+    <h3><Linked text={d.subject} /></h3>
+    {#if d.body.trim()}<pre><Linked text={d.body.trim()} /></pre>{/if}
     <p class="meta">
       {d.author} · {ago(d.time)} · <span class="mono">{short(d.sha)}</span> · {plural(d.files.length, 'file')}
       <span class="bd-add">+{added}</span> <span class="bd-del">−{removed}</span>

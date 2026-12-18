@@ -1,6 +1,8 @@
 <script lang="ts">
   // Every git dialog: fields from a spec, the primary button named by its
   // verb with numbers, Escape to close, focus trapped by the native dialog.
+  import Check from '@lucide/svelte/icons/check';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { tick } from 'svelte';
   import { initialValues, invalid, type DialogSpec, type Values } from '../dialogs.ts';
   import { repo } from '../store.svelte.ts';
@@ -76,11 +78,25 @@
     {#each spec.fields as f (f.id)}
       {#if f.kind === 'note'}
         {@const text = typeof f.text === 'function' ? f.text(values) : f.text}
+        {@const tone = typeof f.tone === 'function' ? f.tone(values) : f.tone}
         {#if text}
-          <p class="note" class:warn={f.tone === 'warn'} class:crit={f.tone === 'crit'} role={f.tone ? 'alert' : undefined}>
-            {text}
+          <p class="note" class:warn={tone === 'warn'} class:crit={tone === 'crit'} role={tone === 'warn' || tone === 'crit' ? 'alert' : undefined}>
+            {#if tone === 'warn' || tone === 'crit'}<TriangleAlert size={16} strokeWidth={1.5} aria-hidden="true" />{:else if tone === 'ok'}<Check
+                size={16}
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />{/if}
+            <span>{text}</span>
           </p>
         {/if}
+      {:else if f.kind === 'code'}
+        <div class="field">
+          <span class="lab" id="code-{f.id}">{f.label}</span>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <pre class="code" tabindex="0" aria-labelledby="code-{f.id}">{f.text}</pre>
+        </div>
+      {:else if f.kind === 'link'}
+        <p class="note"><a href={f.url} target="_blank" rel="noopener noreferrer">{f.label}</a></p>
       {:else if f.kind === 'check'}
         {#if !f.show || f.show(values)}
           <label class="check">
@@ -231,7 +247,32 @@
     color: var(--ink-muted);
   }
   .note {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
     color: var(--ink);
+  }
+  .note :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  .note a {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    overflow-wrap: anywhere;
+  }
+  .code {
+    margin: 0;
+    max-height: 260px;
+    overflow: auto;
+    font: var(--code-sm);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--surface-sunken);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    padding: var(--space-2) var(--space-3);
   }
   .note.warn {
     color: var(--warn);
