@@ -244,11 +244,11 @@ async fn connect(
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The next map message, skipping fleet frames.
+/// The next map message, skipping fleet and worktree frames.
 async fn next_msg(ws: &mut Socket) -> ServerMsg {
     loop {
         match next_any(ws).await {
-            ServerMsg::Sessions { .. } => continue,
+            ServerMsg::Sessions { .. } | ServerMsg::Worktrees { .. } => continue,
             msg => return msg,
         }
     }
