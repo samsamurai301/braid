@@ -532,3 +532,192 @@ async fn bodies_as_the_ui_sends_them() {
     // remote reached git as "the upstream", not as a remote named "".
     assert_ne!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_flow_stats_prediction_and_line_history_routes() {
+    let d = Daemon::start().await;
+    assert_eq!(d.get("flow").await["initialized"], false);
+    d.ok(
+        "flow/init",
+        json!({ "main": "main", "develop": "develop", "version_tag": "v" }),
+    )
+    .await;
+    let flow = d.get("flow").await;
+    assert_eq!(flow["initialized"], true);
+    assert_eq!(flow["prefixes"]["feature"], "feature/");
+    d.ok("flow/start", json!({ "kind": "feature", "name": "cart" }))
+        .await;
+    assert_eq!(d.get("flow").await["active"][0]["branch"], "feature/cart");
+    std::fs::write(d.web.join("src/new.ts"), "x\n").unwrap();
+    d.ok("stage", json!({ "all": true })).await;
+    d.ok("commit", json!({ "message": "Add new" })).await;
+    let done = d
+        .ok("flow/finish", json!({ "kind": "feature", "name": "cart" }))
+        .await;
+    assert_eq!(done["ok"], true);
+    assert_eq!(d.get("state").await["head"]["branch"], "develop");
+    assert!(d.get("flow").await["active"].as_array().unwrap().is_empty());
+
+    let stats = d.get("stats").await;
+    assert_eq!(stats["commits"], 3);
+    assert_eq!(stats["weekdays"].as_array().unwrap().len(), 7);
+    assert_eq!(stats["hours"].as_array().unwrap().len(), 24);
+    let stale = d.get("branches/stale?into=develop").await;
+    assert_eq!(stale["merged"], json!(["main"]));
+    let p = d.get("predict?op=merge&rev=main").await;
+    assert_eq!(
+        (p["supported"].clone(), p["clean"].clone()),
+        (json!(true), json!(true))
+    );
+    let lines = d.get("history?path=src/cart.ts&lines=2,2").await;
+    let subjects: Vec<&str> = lines["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(subjects, ["second", "first"]);
+    let (status, _) = d
+        .call("GET", &d.url("history?path=src/cart.ts&lines=x"), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    std::fs::write(d.web.join("src/cart.ts"), "dirty\n").unwrap();
+    d.ok("stash/push", json!({ "message": "wip" })).await;
+    d.ok("stash/rename", json!({ "index": 0, "message": "renamed" }))
+        .await;
+    assert_eq!(d.get("refs").await["stashes"][0]["message"], "renamed");
+    let (status, v) = d
+        .post("external", json!({ "kind": "diff", "path": "src/cart.ts" }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("diff.tool"));
+    let lfs = d.get("lfs").await;
+    assert!(lfs["installed"].is_boolean());
+    let (status, _) = d.post("lfs", json!({ "action": "explode" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_commands_run_only_when_trusted() {
+    let d = Daemon::start().await;
+    std::fs::write(
+        d.app.home.join("commands.toml"),
+        "[[command]]\nname = \"Say the branch\"\nrun = \"echo on ${branch}\"\n\n[[command]]\nname = \"Commit on the web\"\nurl = \"https://example.com/c/${sha}\"\non = \"commit\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(d.web.join(".braid")).unwrap();
+    std::fs::write(
+        d.web.join(".braid/commands.toml"),
+        "[[command]]\nname = \"Repo thing\"\nrun = \"echo repo\"\n",
+    )
+    .unwrap();
+    let list = d.get("commands").await;
+    assert_eq!(list["user"].as_array().unwrap().len(), 2);
+    assert_eq!(list["repo_trusted"], false);
+    assert!(list["repo_text"].as_str().unwrap().contains("echo repo"));
+    let say = list["user"][0]["id"].as_str().unwrap().to_string();
+    let ran = d
+        .ok("commands/run", json!({ "id": say, "source": "user" }))
+        .await;
+    assert!(ran["output"].as_str().unwrap().contains("on main"), "{ran}");
+    let url = d
+        .ok(
+            "commands/run",
+            json!({ "id": list["user"][1]["id"], "source": "user", "sha": "abc123" }),
+        )
+        .await;
+    assert_eq!(url["url"], "https://example.com/c/abc123");
+
+    let repo_cmd = list["repo"][0]["id"].clone();
+    let (status, _) = d
+        .post("commands/run", json!({ "id": repo_cmd, "source": "repo" }))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "untrusted repo commands never run"
+    );
+    let (status, _) = d.post("commands/trust", json!({ "hash": "wrong" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    d.ok("commands/trust", json!({ "hash": list["repo_hash"] }))
+        .await;
+    let ran = d
+        .ok("commands/run", json!({ "id": repo_cmd, "source": "repo" }))
+        .await;
+    assert!(ran["output"].as_str().unwrap().contains("repo"));
+    // Any change to the file withdraws the trust.
+    std::fs::write(
+        d.web.join(".braid/commands.toml"),
+        "[[command]]\nname = \"Repo thing\"\nrun = \"echo changed\"\n",
+    )
+    .unwrap();
+    assert_eq!(d.get("commands").await["repo_trusted"], false);
+    let (status, _) = d
+        .post("commands/run", json!({ "id": repo_cmd, "source": "repo" }))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forge_ai_open_and_init_routes_refuse_plainly() {
+    let d = Daemon::start().await;
+    git(
+        &d.web,
+        &["remote", "add", "origin", "git@github.com:acme/web.git"],
+    );
+    let f = d.get("forge").await;
+    assert_eq!(f["kind"], "github");
+    assert_eq!(f["cli"], "gh");
+    assert_eq!(f["web_url"], "https://github.com/acme/web");
+    assert_eq!(
+        f["links"][0]["url"],
+        "https://github.com/acme/web/issues/$1"
+    );
+    assert_eq!(f["signed_in"], Value::Null, "no sign-in check unless asked");
+
+    let (_, agents) = d.call("GET", "/v1/ai/agents", None).await;
+    let ids: Vec<&str> = agents["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["claude", "codex"]);
+    let (status, _) = d.post("ai/message", json!({ "agent": "gpt" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, v) = d.post("ai/message", json!({ "agent": "claude" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("Stage"));
+
+    let (status, _) = d
+        .post("open", json!({ "what": "editor", "path": "../outside" }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = d.post("open", json!({ "what": "explode" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let fresh = d.web.parent().unwrap().join("fresh");
+    let (status, v) = d
+        .call(
+            "POST",
+            "/v1/init",
+            Some(json!({ "path": fresh.display().to_string(), "ws": d.ws })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["added"], true);
+    assert!(fresh.join(".git").exists());
+    let (status, _) = d
+        .call(
+            "POST",
+            "/v1/init",
+            Some(json!({ "path": fresh.display().to_string() })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "already a repository"
+    );
+}

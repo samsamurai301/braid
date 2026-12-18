@@ -1445,7 +1445,7 @@ pub async fn clone(State(app): State<Arc<AppState>>, Json(b): Json<CloneIn>) -> 
 
 /// Lists a fresh clone in the workspace's `braid.toml` when it sits inside
 /// the workspace folder, and rereads the workspace so the map shows it.
-async fn add_to_workspace(app: &AppState, ws: &str, path: &std::path::Path) -> bool {
+pub(super) async fn add_to_workspace(app: &AppState, ws: &str, path: &std::path::Path) -> bool {
     let Some(h) = app.find(ws).await else {
         return false;
     };

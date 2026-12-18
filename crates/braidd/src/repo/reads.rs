@@ -501,6 +501,8 @@ pub struct PathParams {
     path: Option<String>,
     rev: Option<String>,
     limit: Option<usize>,
+    /// `start,end`: the history of those lines only.
+    lines: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -577,8 +579,36 @@ pub async fn history(
         return err(StatusCode::UNPROCESSABLE_ENTITY, "Name a file.");
     };
     let limit = p.limit.unwrap_or(200).clamp(1, LOG_MAX);
+    let lines = match p.lines.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        None => None,
+        Some(l) => {
+            let parsed = l.split_once(',').and_then(|(a, b)| {
+                Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u32>().ok()?))
+            });
+            match parsed {
+                Some(range) => Some(range),
+                None => return err(StatusCode::UNPROCESSABLE_ENTITY, "Lines are `start,end`."),
+            }
+        }
+    };
     let app2 = app.clone();
     read(&t, move |r| {
+        if let Some((start, end)) = lines {
+            let marks = app2.repos.ai_marks(r);
+            let commits: Vec<serde_json::Value> = r
+                .line_history(&path, start, end, limit)?
+                .into_iter()
+                .map(|mut c| {
+                    c.ai = marks.contains(&c.sha);
+                    let mut v = serde_json::to_value(c).unwrap_or_default();
+                    if let Some(o) = v.as_object_mut() {
+                        o.insert("path".into(), serde_json::Value::String(path.clone()));
+                    }
+                    v
+                })
+                .collect();
+            return Ok(json!({ "commits": commits }));
+        }
         let mut commits = r.file_history(&path, limit)?;
         let marks = app2.repos.ai_marks(r);
         for c in &mut commits {

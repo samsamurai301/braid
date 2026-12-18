@@ -7,7 +7,11 @@
 //! the checkout's lock, so two clicks can't race git's own index lock.
 
 pub mod activity;
+mod ai;
+mod commands;
+mod forge;
 mod reads;
+mod tools;
 pub mod undo;
 mod writes;
 
@@ -163,6 +167,29 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/ignore"), post(writes::ignore))
         .route(&format!("{r}/patch/apply"), post(writes::patch_apply))
         .route(&format!("{r}/submodule"), post(writes::submodule))
+        .route(&format!("{r}/lfs"), get(tools::lfs).post(tools::lfs_write))
+        .route(&format!("{r}/lfs/locks"), get(tools::lfs_locks))
+        .route(&format!("{r}/flow"), get(tools::flow))
+        .route(&format!("{r}/flow/init"), post(tools::flow_init))
+        .route(&format!("{r}/flow/start"), post(tools::flow_start))
+        .route(&format!("{r}/flow/finish"), post(tools::flow_finish))
+        .route(&format!("{r}/commands"), get(commands::list))
+        .route(&format!("{r}/commands/trust"), post(commands::trust))
+        .route(&format!("{r}/commands/run"), post(commands::run))
+        .route(&format!("{r}/stats"), get(tools::stats))
+        .route(&format!("{r}/branches/stale"), get(tools::stale))
+        .route(&format!("{r}/predict"), get(tools::predict))
+        .route(&format!("{r}/stash/rename"), post(tools::stash_rename))
+        .route(&format!("{r}/external"), post(tools::external))
+        .route(&format!("{r}/open"), post(tools::open))
+        .route(&format!("{r}/forge"), get(forge::forge))
+        .route(&format!("{r}/prs"), get(forge::prs))
+        .route(&format!("{r}/pr/create"), post(forge::create))
+        .route(&format!("{r}/pr/checkout"), post(forge::checkout))
+        .route(&format!("{r}/ai/message"), post(ai::message))
+        .route(&format!("{r}/ai/review"), post(ai::review))
+        .route("/v1/ai/agents", get(ai::agents))
+        .route("/v1/init", post(tools::init))
         .route("/v1/clone", post(writes::clone))
         .route("/v1/activity", get(reads::activity_list))
         .route("/v1/activity/{id}/cancel", post(writes::activity_cancel))
