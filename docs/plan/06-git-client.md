@@ -453,7 +453,7 @@ Each milestone ends with something used daily on Braid's own repo. The exit chec
 | G6 Breadth | Submodules, LFS, Git Flow, patches, custom commands, image diff, syntax highlighting, statistics, open in editor and terminal, external tools, line history, issue links, init | Every Fork row marked G6 works |
 | G7 Forges and AI | PRs through `gh` and `glab`; commit messages and branch review through the person's agent CLI | A PR created and an AI-written message committed, both shown before they happen |
 
-This doc lands with G1 to G5 built in the same change set, and G6 and G7 started; the status column in the parity matrix is updated as rows land.
+Status on 18 Dec 2026: G1 to G5 are built, with the G4 clone and activity panel, and these G6 rows: submodules (update, init, sync), image diffs, patches (copy, save and apply) and clone into the workspace. The other G6 rows and G7 are next.
 
 ## Out of scope, on purpose
 

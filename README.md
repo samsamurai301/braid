@@ -2,7 +2,7 @@
 
 A live map of your repos and the agents working on them. Local-first: one daemon on your machine, one web UI in the browser or the desktop app. Nothing leaves the machine.
 
-**Status: early.** This build has the map (a workspace down to its files, a layout that stays put as code changes, fly-to search) with Claude Code and Codex sessions on it: an inbox of what's waiting on you, the fleet, and line-level provenance that survives rebase, amend, squash and cherry-pick, shown by the AI share lens and `braid blame`. Change stories come next. The plan is in [`docs/plan/`](docs/plan/), the decisions in [`docs/adr/`](docs/adr/).
+**Status: early.** This build has the map (a workspace down to its files, a layout that stays put as code changes, fly-to search) with Claude Code and Codex sessions on it: an inbox of what's waiting on you, the fleet, and line-level provenance that survives rebase, amend, squash and cherry-pick, shown by the AI share lens and `braid blame`. It is also a full git client, on a par with Fork for everyday work: the Repository view (`g r`) has the commit graph, diffs, staging down to single lines, commits, branches, tags, stashes, merge, rebase (interactive too), cherry-pick, revert, reset, a conflict resolver, fetch, pull and push, blame with who or what wrote each line, and undo for the last action. Change stories come next. The plan is in [`docs/plan/`](docs/plan/), the decisions in [`docs/adr/`](docs/adr/).
 
 ## Try it
 
@@ -38,6 +38,20 @@ cargo build --release
 | `1`, `2` | Changes lens, AI share lens |
 | `F` | Fit the workspace |
 | `+` and `−` | Zoom |
+
+## In the Repository view
+
+| Key | What it does |
+| --- | --- |
+| `g r`, `g m` | Repository view, back to the map |
+| `g c`, `g h` | Local changes, history |
+| ⌘K | Every git action, branch and tag |
+| `j` `k` or arrows | Move in the commit list; Space for a quick look |
+| `s`, `u`, `x` | Stage, unstage, discard the selected file, hunk or lines |
+| `c`, ⌘Enter | Write the commit message, commit (⌘⇧Enter commits and pushes) |
+| `b`, `t`, `m`, `r` | New branch, new tag, merge, rebase onto |
+| `f`, `l`, `p` | Fetch, pull, push |
+| ⌘Z | Undo the last git action |
 
 ## Develop
 
