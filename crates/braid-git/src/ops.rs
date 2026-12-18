@@ -631,15 +631,14 @@ impl Repo {
         if no_commit {
             args.push("--no-commit");
         }
+        // `git merge` reads -F from a file, never stdin: give it -m.
         let message = message.map(str::trim).filter(|m| !m.is_empty());
-        if message.is_some() {
-            args.extend(["-F", "-"]);
-        } else {
-            args.push("--no-edit");
+        match message {
+            Some(m) => args.extend(["-m", m]),
+            None => args.push("--no-edit"),
         }
         args.extend(["--end-of-options", target.as_str()]);
-        let input = message.map(|m| format!("{m}\n"));
-        let out = self.write(&args, input.as_ref().map(|s| s.as_bytes()), live)?;
+        let out = self.write(&args, None, live)?;
         self.settle(out, &args)
     }
 

@@ -720,10 +720,21 @@ fn a_conflicted_merge_is_resolved_and_continued() {
     let d = tmp.path();
     conflicted(d);
     let out = repo
-        .merge("theirs", FastForward::Auto, false, false, None, quiet())
+        .merge(
+            "theirs",
+            FastForward::Auto,
+            false,
+            false,
+            Some("Merge theirs\n\nWith a body."),
+            quiet(),
+        )
         .unwrap();
     assert!(!out.ok);
     assert_eq!(out.conflicts, vec!["c.txt"]);
+    assert!(
+        read(d, ".git/MERGE_MSG").starts_with("Merge theirs\n\nWith a body."),
+        "a merge keeps the message it was given"
+    );
     let op = repo.op_state().unwrap().unwrap();
     assert_eq!(op.kind, "merge");
     assert_eq!(op.label.as_deref(), Some("theirs"));

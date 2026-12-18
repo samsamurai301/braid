@@ -135,7 +135,13 @@ impl Repo {
             })
         };
         if let Some(mut op) = incoming("merge", "MERGE_HEAD") {
-            op.label = merge_label(op.message.as_deref());
+            // The branch that points at what's coming in, whatever the
+            // message says; else the name in git's own message.
+            op.label = match op.onto.as_deref() {
+                Some(sha) => self.branch_at(sha)?,
+                None => None,
+            }
+            .or_else(|| merge_label(op.message.as_deref()));
             return Ok(Some(op));
         }
         if let Some(op) = incoming("cherry-pick", "CHERRY_PICK_HEAD") {
@@ -156,6 +162,27 @@ impl Repo {
             }));
         }
         Ok(None)
+    }
+}
+
+impl Repo {
+    /// A local branch, else a remote branch, whose tip is `sha`.
+    fn branch_at(&self, sha: &str) -> Result<Option<String>> {
+        if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let at = format!("--points-at={sha}");
+        let out = self.run(&[
+            "for-each-ref",
+            &at,
+            "--format=%(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+        ])?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .find(|l| !l.is_empty() && !l.ends_with("/HEAD"))
+            .map(str::to_string))
     }
 }
 
