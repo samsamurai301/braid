@@ -99,3 +99,35 @@ fn hooks_spooling_at_once_never_mix_their_lines() {
         .collect();
     assert_eq!(ids.len(), 12);
 }
+
+/// An agent braidd started itself (a commit message, a review) runs with
+/// BRAID_NO_CAPTURE: its hooks record nothing, not even offline.
+#[test]
+fn agents_braid_started_itself_are_not_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let payload = r#"{"session_id":"braid-own","hook_event_name":"SessionStart","cwd":"/tmp","source":"startup","transcript_path":"/dev/null"}"#;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_braid"))
+        .args(["hook", "claude-code"])
+        .env("HOME", tmp.path())
+        .env("BRAID_HOME", tmp.path().join("braid"))
+        .env("BRAID_PORT", "1")
+        .env("BRAID_NO_CAPTURE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!tmp.path().join("braid/spool/hooks.jsonl").exists());
+    // Without it, the same event is kept.
+    let kept = hook(tmp.path(), 1, &["hook", "claude-code"], payload);
+    assert_eq!(kept.status.code(), Some(0));
+    assert!(tmp.path().join("braid/spool/hooks.jsonl").exists());
+}

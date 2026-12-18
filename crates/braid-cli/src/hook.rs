@@ -35,8 +35,16 @@ fn read_stdin(limit: usize) -> Option<Vec<u8>> {
     (buf.len() <= limit).then_some(buf)
 }
 
+/// Set by braidd on the agent runs it starts itself (G7).
+pub const NO_CAPTURE: &str = "BRAID_NO_CAPTURE";
+
 /// `braid hook claude-code|codex`, with the payload on stdin.
 pub fn agent(slug: &str) {
+    // An agent Braid itself started (a commit message, a review) isn't a
+    // session the person runs: don't record it.
+    if std::env::var_os(NO_CAPTURE).is_some() {
+        return;
+    }
     let Some(agent) = Agent::from_slug(slug) else {
         return;
     };
