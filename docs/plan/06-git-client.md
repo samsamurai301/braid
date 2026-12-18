@@ -737,3 +737,24 @@ interface PullRequest {
 // The agent runs with tools off (Claude Code) or a read-only sandbox (Codex), and
 // BRAID_NO_CAPTURE=1, so Braid's own hooks don't record it as a session.
 ```
+
+## Appendix: the last open rows
+
+Added 18 Dec 2026.
+
+```ts
+// Collapsing merges in the graph (Fork: collapse merges, collapse all).
+// GET log?…&collapse=<sha,sha,…>|all
+//   Each collapsed merge hides the commits only its second and later parents bring in
+//   (in the returned window), and the lanes are laid out without them.
+interface LogCommit { /* … as before … */ collapsed: number }   // commits hidden behind this merge; 0 if none
+//   `parents` stays complete; only the graph leaves the hidden side out.
+
+// Ignore-file templates (Fork: .gitignore template picker), written for Braid.
+// GET ignore/templates → { templates: { id: string; name: string; lines: string[] }[] }
+// POST ignore/template { id, where?: 'gitignore' | 'exclude' }
+//   Adds the template's lines that aren't there yet, under a `# <name>` header.
+
+// Drag a branch onto another to merge or rebase: UI only, through the existing
+// merge, rebase and checkout routes; the same actions stay on keys and in the palette.
+```
