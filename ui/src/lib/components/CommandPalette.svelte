@@ -187,10 +187,10 @@
       from.focus();
       return;
     }
-    const target =
-      app.view === 'repo'
-        ? document.querySelector<HTMLElement>('.main [role="listbox"], .main [role="tree"], [role="tree"]')
-        : document.querySelector<HTMLElement>('.map');
+    // In order of preference: one selector list would return whichever
+    // comes first in the page, which is always the sidebar.
+    const wanted = app.view === 'repo' ? ['.main [role="listbox"]', '.main [role="tree"]', '[role="tree"]'] : ['.map'];
+    const target = wanted.map((sel) => document.querySelector<HTMLElement>(sel)).find((el) => el !== null) ?? null;
     if (target) target.focus();
     else if (document.activeElement instanceof HTMLElement && dialog.contains(document.activeElement)) {
       document.activeElement.blur();
