@@ -1,11 +1,23 @@
-//! Braid's git reads and writes, through the git CLI (ADR-011).
+//! Braid's git reads and writes, through the git CLI (ADR-011), and the git
+//! client built on them (ADR-013).
 //!
-//! Every call uses `-z` output, so paths with spaces, quotes or newlines
-//! parse correctly, and `GIT_OPTIONAL_LOCKS=0`, so the daemon never takes
-//! the index lock from under a person or an agent.
+//! Every read uses `-z` output where git has it, so paths with spaces,
+//! quotes or newlines parse correctly, and `GIT_OPTIONAL_LOCKS=0`, so the
+//! daemon never takes the index lock from under a person or an agent.
+//! Writes run through [`run::Live`] so their output can be shown as it
+//! arrives and they can be cancelled.
 
+pub mod diff;
 mod history;
+pub mod lanes;
+pub mod log;
+pub mod ops;
 mod parse;
+pub mod rebase;
+pub mod refs;
+pub mod remote;
+pub mod run;
+pub mod status;
 mod worktree;
 
 use std::collections::{HashMap, HashSet};
@@ -34,6 +46,15 @@ pub enum Error {
     NotARepo(PathBuf),
     #[error("git printed something Braid can't read: {0}")]
     Unexpected(String),
+    /// A request Braid refuses before running git: the message says why,
+    /// in words for the person.
+    #[error("{0}")]
+    Invalid(String),
+    /// The file changed since the selection was made.
+    #[error("The file changed since you looked at it. Look again, then choose the lines.")]
+    Stale,
+    #[error("Cancelled.")]
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -113,6 +134,14 @@ impl Repo {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// A handle on `path` without checking it is a repo, for commands
+    /// that make one (`clone`, `init`).
+    pub(crate) fn at(path: &Path) -> Self {
+        Self {
+            root: path.to_path_buf(),
+        }
     }
 
     /// Tracked files (still on disk or not) and untracked files that aren't

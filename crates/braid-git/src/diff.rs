@@ -1,0 +1,740 @@
+//! Structured diffs (files, hunks, numbered lines) for every place the
+//! history view shows one, and the partial patches that stage, unstage or
+//! discard a selection of lines.
+//!
+//! Paths come from `--raw -z`, which never quotes or splits them; the
+//! patches that follow are in the same order, one per raw entry.
+
+use serde::Serialize;
+
+use crate::history::EMPTY_TREE;
+use crate::{Error, Repo, Result};
+
+/// Diffs longer than this many lines are cut unless asked for in full.
+pub const MAX_LINES: usize = 5_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiffLine {
+    /// ` `, `+`, `-` or `\` (no newline at end of file).
+    pub k: char,
+    /// Line number on the old side.
+    pub o: Option<u32>,
+    /// Line number on the new side.
+    pub n: Option<u32>,
+    pub t: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hunk {
+    pub header: String,
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiffFile {
+    pub path: String,
+    pub orig: Option<String>,
+    /// `A M D R C T`.
+    pub status: char,
+    pub binary: bool,
+    pub image: bool,
+    pub old_mode: Option<String>,
+    pub new_mode: Option<String>,
+    pub hunks: Vec<Hunk>,
+    pub truncated: bool,
+    /// A hash of this file's patch text, so a selection made on one
+    /// version of the diff is never applied to another.
+    pub key: String,
+    /// The patch's header lines (`diff --git` up to the first hunk), for
+    /// building partial patches.
+    #[serde(skip)]
+    pub header: Vec<String>,
+}
+
+/// What to compare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffSpec {
+    /// Index → working tree. Untracked paths named in the options diff
+    /// against nothing.
+    Work,
+    /// HEAD → index.
+    Index,
+    /// A commit against one of its parents (1-based).
+    Commit { sha: String, parent: usize },
+    /// `base` → `sha`.
+    Range { base: String, sha: String },
+    /// A stash entry against the commit it was made on, plus the
+    /// untracked files it saved.
+    Stash { index: u32 },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Whitespace {
+    #[default]
+    None,
+    /// `-w`
+    All,
+    /// `-b`
+    Change,
+    /// `--ignore-space-at-eol`
+    Eol,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffOpts {
+    pub paths: Vec<String>,
+    pub whitespace: Whitespace,
+    pub context: u32,
+    /// Don't cut long diffs.
+    pub full: bool,
+}
+
+impl Default for DiffOpts {
+    fn default() -> Self {
+        Self {
+            paths: Vec::new(),
+            whitespace: Whitespace::None,
+            context: 3,
+            full: false,
+        }
+    }
+}
+
+impl Repo {
+    /// The diff `spec` describes, limited to `opts.paths` if any.
+    pub fn diff(&self, spec: &DiffSpec, opts: &DiffOpts) -> Result<Vec<DiffFile>> {
+        let context = format!("-U{}", opts.context.min(1000));
+        let mut args: Vec<String> = vec![
+            "-c".into(),
+            "core.quotePath=false".into(),
+            "diff".into(),
+            "--patch-with-raw".into(),
+            "-z".into(),
+            "-M".into(),
+            "--no-color".into(),
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
+            "--src-prefix=a/".into(),
+            "--dst-prefix=b/".into(),
+            "--submodule=short".into(),
+            context,
+        ];
+        match opts.whitespace {
+            Whitespace::None => {}
+            Whitespace::All => args.push("-w".into()),
+            Whitespace::Change => args.push("-b".into()),
+            Whitespace::Eol => args.push("--ignore-space-at-eol".into()),
+        }
+        let mut files = Vec::new();
+        match spec {
+            DiffSpec::Work => {
+                let mut untracked = Vec::new();
+                let mut tracked = Vec::new();
+                for p in &opts.paths {
+                    if !self.is_tracked(p)? && self.root().join(p).exists() {
+                        untracked.push(p.clone());
+                    } else {
+                        tracked.push(p.clone());
+                    }
+                }
+                if opts.paths.is_empty() || !tracked.is_empty() {
+                    files.extend(self.diff_run(&args, &[], &tracked)?);
+                }
+                for p in untracked {
+                    files.extend(self.diff_untracked(&args, &p)?);
+                }
+            }
+            DiffSpec::Index => {
+                args.push("--cached".into());
+                files.extend(self.diff_run(&args, &[], &opts.paths)?);
+            }
+            DiffSpec::Commit { sha, parent } => {
+                let sha = self.commit_sha(sha)?;
+                let base = self.parent_of(&sha, *parent)?;
+                files.extend(self.diff_run(&args, &[&base, &sha], &opts.paths)?);
+            }
+            DiffSpec::Range { base, sha } => {
+                let base = self.commit_sha(base)?;
+                let sha = self.commit_sha(sha)?;
+                files.extend(self.diff_run(&args, &[&base, &sha], &opts.paths)?);
+            }
+            DiffSpec::Stash { index } => {
+                let tip = self.commit_sha(&format!("stash@{{{index}}}"))?;
+                let base = self.parent_of(&tip, 1)?;
+                files.extend(self.diff_run(&args, &[&base, &tip], &opts.paths)?);
+                if let Some(untracked) = self.resolve(&format!("{tip}^3"))? {
+                    files.extend(self.diff_run(&args, &[EMPTY_TREE, &untracked], &opts.paths)?);
+                }
+            }
+        }
+        if !opts.full {
+            for f in &mut files {
+                cut(f);
+            }
+        }
+        Ok(files)
+    }
+
+    /// The SHA of a commit-ish, refusing anything that could be read as an
+    /// option.
+    pub fn commit_sha(&self, rev: &str) -> Result<String> {
+        if rev.is_empty() || rev.starts_with('-') {
+            return Err(Error::Invalid(format!("{rev} is not a commit")));
+        }
+        let spec = format!("{rev}^{{commit}}");
+        self.run_ok(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &spec,
+        ])?
+        .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::Invalid(format!("{rev} is not a commit")))
+    }
+
+    /// The `n`th parent of `sha` (1-based), or the empty tree for a root
+    /// commit.
+    fn parent_of(&self, sha: &str, n: usize) -> Result<String> {
+        let spec = format!("{sha}^{}", n.max(1));
+        match self.resolve(&spec)? {
+            Some(p) => Ok(p),
+            None if n <= 1 => Ok(EMPTY_TREE.to_string()),
+            None => Err(Error::Invalid(format!("{sha} has no parent {n}"))),
+        }
+    }
+
+    fn diff_run(&self, args: &[String], revs: &[&str], paths: &[String]) -> Result<Vec<DiffFile>> {
+        let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        argv.extend_from_slice(revs);
+        argv.push("--");
+        argv.extend(paths.iter().map(String::as_str));
+        let out = self.run(&argv)?;
+        parse_diff(&out)
+    }
+
+    fn diff_untracked(&self, args: &[String], path: &str) -> Result<Vec<DiffFile>> {
+        let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        argv.extend(["--no-index", "--", "/dev/null", path]);
+        // Exit 1 means "they differ", which is the point.
+        let out = self.run_with_input(&argv, &[], &[0, 1])?;
+        parse_diff(&out)
+    }
+}
+
+/// Cuts a file's hunks after [`MAX_LINES`] lines.
+fn cut(f: &mut DiffFile) {
+    let mut total = 0;
+    let mut keep = f.hunks.len();
+    for (i, h) in f.hunks.iter().enumerate() {
+        total += h.lines.len();
+        if total > MAX_LINES {
+            keep = i;
+            break;
+        }
+    }
+    if keep < f.hunks.len() {
+        f.hunks.truncate(keep);
+        f.truncated = true;
+    }
+}
+
+struct Raw {
+    status: char,
+    old_mode: String,
+    new_mode: String,
+    path: String,
+    orig: Option<String>,
+}
+
+/// Parses `git diff --patch-with-raw -z` output.
+pub fn parse_diff(bytes: &[u8]) -> Result<Vec<DiffFile>> {
+    let mut raws = Vec::new();
+    let mut pos = 0;
+    let next_field = |pos: &mut usize| -> Option<String> {
+        let rest = bytes.get(*pos..)?;
+        let end = rest.iter().position(|b| *b == 0)?;
+        let s = String::from_utf8_lossy(&rest[..end]).into_owned();
+        *pos += end + 1;
+        Some(s)
+    };
+    while bytes.get(pos) == Some(&b':') {
+        let head = next_field(&mut pos).ok_or_else(|| Error::Unexpected("diff raw".into()))?;
+        // :old_mode new_mode old_sha new_sha STATUS
+        let parts: Vec<&str> = head[1..].split(' ').collect();
+        let [old_mode, new_mode, _, _, status] = parts[..] else {
+            return Err(Error::Unexpected(format!("diff raw: {head}")));
+        };
+        let code = status.chars().next().unwrap_or('M');
+        let first = next_field(&mut pos).ok_or_else(|| Error::Unexpected("diff path".into()))?;
+        let (path, orig) = if code == 'R' || code == 'C' {
+            let second =
+                next_field(&mut pos).ok_or_else(|| Error::Unexpected("diff path".into()))?;
+            (second, Some(first))
+        } else {
+            (first, None)
+        };
+        raws.push(Raw {
+            status: code,
+            old_mode: old_mode.to_string(),
+            new_mode: new_mode.to_string(),
+            path,
+            orig,
+        });
+    }
+    // The patches start after the raw section's closing NUL.
+    while bytes.get(pos) == Some(&0) {
+        pos += 1;
+    }
+    let text = String::from_utf8_lossy(&bytes[pos.min(bytes.len())..]);
+    let chunks = split_patches(&text);
+    let mut files = Vec::with_capacity(raws.len());
+    for (i, raw) in raws.into_iter().enumerate() {
+        let chunk = chunks.get(i).copied().unwrap_or("");
+        files.push(parse_file(raw, chunk));
+    }
+    Ok(files)
+}
+
+/// Splits patch text into one chunk per `diff --git` header.
+fn split_patches(text: &str) -> Vec<&str> {
+    let mut starts: Vec<usize> = Vec::new();
+    if text.starts_with("diff --git ") {
+        starts.push(0);
+    }
+    let mut from = 0;
+    while let Some(i) = text[from..].find("\ndiff --git ") {
+        starts.push(from + i + 1);
+        from = from + i + 1;
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(k, &s)| {
+            let e = starts.get(k + 1).copied().unwrap_or(text.len());
+            &text[s..e]
+        })
+        .collect()
+}
+
+fn mode(m: &str) -> Option<String> {
+    Some(m.to_string()).filter(|m| m != "000000")
+}
+
+fn parse_file(raw: Raw, chunk: &str) -> DiffFile {
+    let mut header = Vec::new();
+    let mut hunks: Vec<Hunk> = Vec::new();
+    let mut binary = false;
+    let mut in_hunks = false;
+    let (mut o, mut n) = (0u32, 0u32);
+    for line in chunk.split('\n') {
+        if !in_hunks {
+            if line.starts_with("@@") {
+                in_hunks = true;
+            } else {
+                if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                    binary = true;
+                } else if !line.is_empty() {
+                    header.push(line.to_string());
+                }
+                continue;
+            }
+        }
+        if let Some(h) = parse_hunk_header(line) {
+            o = h.old_start;
+            n = h.new_start;
+            hunks.push(h);
+            continue;
+        }
+        let Some(h) = hunks.last_mut() else { continue };
+        let mut chars = line.chars();
+        let Some(k) = chars.next() else { continue };
+        let t: String = chars.collect();
+        let (lo, ln) = match k {
+            ' ' => {
+                let r = (Some(o), Some(n));
+                o += 1;
+                n += 1;
+                r
+            }
+            '-' => {
+                let r = (Some(o), None);
+                o += 1;
+                r
+            }
+            '+' => {
+                let r = (None, Some(n));
+                n += 1;
+                r
+            }
+            '\\' => (None, None),
+            _ => continue,
+        };
+        h.lines.push(DiffLine { k, o: lo, n: ln, t });
+    }
+    let image = is_image(&raw.path);
+    let status = match raw.status {
+        'A' | 'M' | 'D' | 'R' | 'C' | 'T' => raw.status,
+        _ => 'M',
+    };
+    DiffFile {
+        key: fnv(chunk),
+        path: raw.path,
+        orig: raw.orig,
+        status,
+        binary,
+        image,
+        old_mode: mode(&raw.old_mode),
+        new_mode: mode(&raw.new_mode),
+        hunks,
+        truncated: false,
+        header,
+    }
+}
+
+/// `@@ -a,b +c,d @@ section`
+fn parse_hunk_header(line: &str) -> Option<Hunk> {
+    let rest = line.strip_prefix("@@ -")?;
+    let (ranges, _) = rest.split_once(" @@")?;
+    let (old, new) = ranges.split_once(" +")?;
+    let range = |r: &str| -> Option<(u32, u32)> {
+        match r.split_once(',') {
+            Some((s, l)) => Some((s.parse().ok()?, l.parse().ok()?)),
+            None => Some((r.parse().ok()?, 1)),
+        }
+    };
+    let (old_start, old_lines) = range(old)?;
+    let (new_start, new_lines) = range(new)?;
+    Some(Hunk {
+        header: line.to_string(),
+        old_start,
+        old_lines,
+        new_start,
+        new_lines,
+        lines: Vec::new(),
+    })
+}
+
+fn is_image(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".avif",
+    ]
+    .iter()
+    .any(|e| lower.ends_with(e))
+}
+
+/// FNV-1a, 64 bits, as hex: stable across runs and builds.
+pub fn fnv(s: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// How a partial patch will be applied, which decides what unchosen
+/// lines become.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// Applied forwards (staging from the working-tree diff).
+    Forward,
+    /// Applied with `--reverse` (unstaging from the index diff, discarding
+    /// from the working-tree diff).
+    Reverse,
+}
+
+/// Builds a patch holding only the chosen lines of `file`, as `[hunk,
+/// line]` indexes into its hunks. Unchosen changes become context or are
+/// dropped, as `git add -p` does when a hunk is edited, and hunk headers
+/// are recounted.
+pub fn partial_patch(file: &DiffFile, chosen: &[(usize, usize)], dir: Direction) -> Result<String> {
+    if file.binary {
+        return Err(Error::Invalid(
+            "Binary files can only be staged whole.".into(),
+        ));
+    }
+    if file.status == 'R' || file.status == 'C' {
+        return Err(Error::Invalid(
+            "Renamed files can only be staged or unstaged whole.".into(),
+        ));
+    }
+    let picked = |h: usize, l: usize| chosen.contains(&(h, l));
+    let total_changes: usize = file
+        .hunks
+        .iter()
+        .map(|h| h.lines.iter().filter(|l| l.k == '+' || l.k == '-').count())
+        .sum();
+    let chosen_changes = chosen
+        .iter()
+        .filter(|(h, l)| {
+            file.hunks
+                .get(*h)
+                .and_then(|h| h.lines.get(*l))
+                .is_some_and(|l| l.k == '+' || l.k == '-')
+        })
+        .count();
+    if chosen_changes == 0 {
+        return Err(Error::Invalid("Nothing selected.".into()));
+    }
+    let whole = chosen_changes == total_changes && !file.truncated;
+    let new_or_gone = file.status == 'A' || file.status == 'D';
+    if !whole && new_or_gone && dir == Direction::Reverse {
+        return Err(Error::Invalid(
+            "Added or deleted files can only be unstaged or discarded whole.".into(),
+        ));
+    }
+    let mut out = String::new();
+    // The header: whole selections keep git's (a new or deleted file stays
+    // one), and so does part of a new file being staged, which creates it
+    // with only the chosen lines. Anything else becomes a plain change to
+    // the same path.
+    if whole || (file.status == 'A' && dir == Direction::Forward) {
+        for h in &file.header {
+            if !h.starts_with("index ") {
+                out.push_str(h);
+                out.push('\n');
+            }
+        }
+    } else {
+        let a = quote_path("a/", &file.path);
+        let b = quote_path("b/", &file.path);
+        out.push_str(&format!("diff --git {a} {b}\n"));
+        let tab = if file.path.contains(' ') && !a.starts_with('"') {
+            "\t"
+        } else {
+            ""
+        };
+        out.push_str(&format!("--- {a}{tab}\n+++ {b}{tab}\n"));
+    }
+    let mut delta: i64 = 0;
+    for (hi, h) in file.hunks.iter().enumerate() {
+        if !h
+            .lines
+            .iter()
+            .enumerate()
+            .any(|(li, l)| (l.k == '+' || l.k == '-') && picked(hi, li))
+        {
+            continue;
+        }
+        let mut body = String::new();
+        let (mut old_n, mut new_n) = (0u32, 0u32);
+        let mut kept_prev = false;
+        for (li, l) in h.lines.iter().enumerate() {
+            let chosen = picked(hi, li);
+            let k = match (l.k, dir, chosen) {
+                (' ', _, _) => Some(' '),
+                ('+' | '-', _, true) => Some(l.k),
+                ('-', Direction::Forward, false) => Some(' '),
+                ('+', Direction::Forward, false) => None,
+                ('+', Direction::Reverse, false) => Some(' '),
+                ('-', Direction::Reverse, false) => None,
+                ('\\', _, _) => {
+                    if kept_prev {
+                        body.push('\\');
+                        body.push_str(&l.t);
+                        body.push('\n');
+                    }
+                    continue;
+                }
+                _ => None,
+            };
+            kept_prev = k.is_some();
+            let Some(k) = k else { continue };
+            match k {
+                ' ' => {
+                    old_n += 1;
+                    new_n += 1;
+                }
+                '-' => old_n += 1,
+                _ => new_n += 1,
+            }
+            body.push(k);
+            body.push_str(&l.t);
+            body.push('\n');
+        }
+        let (old_start, new_start) = match dir {
+            Direction::Forward => {
+                let ns = i64::from(h.old_start) + delta;
+                (h.old_start, start_for(ns, new_n))
+            }
+            Direction::Reverse => {
+                let os = i64::from(h.new_start) - delta;
+                (start_for(os, old_n), h.new_start)
+            }
+        };
+        delta += i64::from(new_n) - i64::from(old_n);
+        out.push_str(&format!(
+            "@@ -{old_start},{old_n} +{new_start},{new_n} @@\n"
+        ));
+        out.push_str(&body);
+    }
+    Ok(out)
+}
+
+/// A path as git writes it in patch headers: C-quoted when it holds a
+/// quote, backslash or control character.
+fn quote_path(prefix: &str, path: &str) -> String {
+    let needs = path
+        .chars()
+        .any(|c| c == '"' || c == '\\' || c.is_control());
+    if !needs {
+        return format!("{prefix}{path}");
+    }
+    let mut out = String::from("\"");
+    out.push_str(prefix);
+    for c in path.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\{:03o}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn start_for(start: i64, len: u32) -> u32 {
+    // A side with no lines names the line before it, and never below 0.
+    let s = if len == 0 { start.max(0) } else { start.max(1) };
+    u32::try_from(s).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAW_AND_PATCH: &[u8] = b":100644 100644 587be6b 587be6b R100\0b.bin\0c.bin\0\
+:100644 100644 de98044 0000000 M\0sp ace.txt\0\0\
+diff --git a/b.bin b/c.bin\nsimilarity index 100%\nrename from b.bin\nrename to c.bin\n\
+diff --git a/sp ace.txt b/sp ace.txt\nindex de98044..f8f7a32 100644\n--- a/sp ace.txt\t\n+++ b/sp ace.txt\t\n\
+@@ -1,3 +1,4 @@\n a\n-b\n+B\n c\n+d\n\\ No newline at end of file\n";
+
+    #[test]
+    fn raw_paths_and_patches_pair_up() {
+        let files = parse_diff(RAW_AND_PATCH).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].status, 'R');
+        assert_eq!(files[0].orig.as_deref(), Some("b.bin"));
+        assert_eq!(files[0].path, "c.bin");
+        assert!(files[0].hunks.is_empty());
+        let f = &files[1];
+        assert_eq!(f.path, "sp ace.txt");
+        assert_eq!(f.hunks.len(), 1);
+        let h = &f.hunks[0];
+        assert_eq!(
+            (h.old_start, h.old_lines, h.new_start, h.new_lines),
+            (1, 3, 1, 4)
+        );
+        let kinds: String = h.lines.iter().map(|l| l.k).collect();
+        assert_eq!(kinds, " -+ +\\");
+        assert_eq!(h.lines[2].n, Some(2));
+        assert_eq!(h.lines[1].o, Some(2));
+        assert_eq!(h.lines[4].n, Some(4));
+    }
+
+    #[test]
+    fn binary_files_are_marked() {
+        let raw = b":000000 100644 0000000 8876 A\0raw.dat\0\0diff --git a/raw.dat b/raw.dat\nnew file mode 100644\nindex 0000000..8876\nBinary files /dev/null and b/raw.dat differ\n";
+        let files = parse_diff(raw).unwrap();
+        assert!(files[0].binary);
+        assert_eq!(files[0].old_mode, None);
+        assert_eq!(files[0].new_mode.as_deref(), Some("100644"));
+    }
+
+    fn file(lines: &[(char, &str)]) -> DiffFile {
+        let mut o = 1;
+        let mut n = 1;
+        let mut ls = Vec::new();
+        for (k, t) in lines {
+            let (lo, ln) = match k {
+                ' ' => {
+                    o += 1;
+                    n += 1;
+                    (Some(o - 1), Some(n - 1))
+                }
+                '-' => {
+                    o += 1;
+                    (Some(o - 1), None)
+                }
+                _ => {
+                    n += 1;
+                    (None, Some(n - 1))
+                }
+            };
+            ls.push(DiffLine {
+                k: *k,
+                o: lo,
+                n: ln,
+                t: t.to_string(),
+            });
+        }
+        DiffFile {
+            path: "f.txt".into(),
+            orig: None,
+            status: 'M',
+            binary: false,
+            image: false,
+            old_mode: None,
+            new_mode: None,
+            hunks: vec![Hunk {
+                header: String::new(),
+                old_start: 1,
+                old_lines: o - 1,
+                new_start: 1,
+                new_lines: n - 1,
+                lines: ls,
+            }],
+            truncated: false,
+            key: String::new(),
+            header: vec![
+                "diff --git a/f.txt b/f.txt".into(),
+                "--- a/f.txt".into(),
+                "+++ b/f.txt".into(),
+            ],
+        }
+    }
+
+    #[test]
+    fn staging_one_of_two_changes_keeps_the_other_out() {
+        let f = file(&[(' ', "a"), ('-', "b"), ('+', "B"), (' ', "c"), ('+', "d")]);
+        // Stage only the new line `d`.
+        let p = partial_patch(&f, &[(0, 4)], Direction::Forward).unwrap();
+        assert_eq!(
+            p,
+            "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,4 @@\n a\n b\n c\n+d\n"
+        );
+    }
+
+    #[test]
+    fn unstaging_one_line_keeps_the_rest_as_context() {
+        let f = file(&[(' ', "a"), ('-', "b"), ('+', "B"), (' ', "c"), ('+', "d")]);
+        // Unstage only `+B`: reversed, `-b` drops and `+d` becomes context.
+        let p = partial_patch(&f, &[(0, 2)], Direction::Reverse).unwrap();
+        assert_eq!(
+            p,
+            "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,4 @@\n a\n+B\n c\n d\n"
+        );
+    }
+
+    #[test]
+    fn nothing_chosen_is_refused() {
+        let f = file(&[(' ', "a"), ('+', "b")]);
+        assert!(partial_patch(&f, &[(0, 0)], Direction::Forward).is_err());
+    }
+
+    #[test]
+    fn keys_change_with_the_text() {
+        assert_ne!(fnv("a"), fnv("b"));
+        assert_eq!(fnv("same"), fnv("same"));
+    }
+}

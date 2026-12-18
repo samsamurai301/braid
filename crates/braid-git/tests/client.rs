@@ -1,0 +1,1167 @@
+//! The git client (ADR-013) end to end against real git: every read and
+//! write the Repository view uses, in throwaway repos, with odd paths,
+//! conflicts, rewrites and a local bare remote.
+
+#![allow(clippy::unwrap_used)]
+
+use std::path::Path;
+use std::process::Command;
+
+use braid_git::diff::{DiffOpts, DiffSpec, Whitespace};
+use braid_git::log::LogQuery;
+use braid_git::ops::{
+    CommitOpts, FastForward, LinesAction, LinesFrom, LinesRequest, OpAction, ResetMode, StashOpts,
+    Take,
+};
+use braid_git::rebase::{RebaseOpts, Step, StepAction};
+use braid_git::remote::{Force, PushOpts};
+use braid_git::run::Live;
+use braid_git::{Error, Repo};
+
+/// Runs git with a fixed identity and no user config.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Settings that keep Braid's own git calls (which see the user's global
+/// config) predictable: local config wins over global.
+fn pin_config(dir: &Path) {
+    for (k, v) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.com"),
+        ("commit.gpgsign", "false"),
+        ("tag.gpgsign", "false"),
+        ("merge.conflictStyle", "merge"),
+        ("core.hooksPath", ".git/hooks"),
+        ("pull.rebase", "false"),
+        ("rebase.autoSquash", "false"),
+        ("rebase.updateRefs", "false"),
+        ("advice.detachedHead", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(dir, &["config", k, v]);
+    }
+}
+
+fn write(dir: &Path, rel: &str, text: &str) {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn read(dir: &Path, rel: &str) -> String {
+    std::fs::read_to_string(dir.join(rel)).unwrap()
+}
+
+fn commit_all(dir: &Path, msg: &str) -> String {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", msg]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+fn new_repo() -> (tempfile::TempDir, Repo) {
+    let tmp = tempfile::tempdir().unwrap();
+    git(tmp.path(), &["init", "-q", "-b", "main"]);
+    pin_config(tmp.path());
+    let repo = Repo::open(tmp.path()).unwrap();
+    (tmp, repo)
+}
+
+fn quiet() -> Live<'static> {
+    Live::quiet()
+}
+
+fn index_text(dir: &Path, path: &str) -> String {
+    git(dir, &["show", &format!(":{path}")])
+}
+
+#[test]
+fn status_reads_every_kind_of_change() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a b.txt", "one\n");
+    write(d, "gone.txt", "bye\n");
+    write(d, "old.txt", "moving\n");
+    commit_all(d, "start");
+    write(d, "a b.txt", "one\ntwo\n");
+    std::fs::remove_file(d.join("gone.txt")).unwrap();
+    git(d, &["mv", "old.txt", "new.txt"]);
+    write(d, "fresh \"q\".txt", "new\n");
+    let s = repo.status().unwrap();
+    assert_eq!(s.branch.as_deref(), Some("main"));
+    let find = |p: &str| s.files.iter().find(|f| f.path == p).unwrap();
+    assert_eq!((find("a b.txt").index, find("a b.txt").work), ('.', 'M'));
+    assert_eq!(find("gone.txt").work, 'D');
+    assert_eq!(find("new.txt").index, 'R');
+    assert_eq!(find("new.txt").orig.as_deref(), Some("old.txt"));
+    assert!(find("fresh \"q\".txt").untracked());
+    assert!(repo.op_state().unwrap().is_none());
+}
+
+#[test]
+fn log_lists_all_branches_with_labels_and_searches() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "f.txt", "1\n");
+    let root = commit_all(d, "Root commit");
+    git(d, &["checkout", "-q", "-b", "feat"]);
+    write(d, "g.txt", "needle in here\n");
+    commit_all(d, "Add the feature");
+    git(d, &["checkout", "-q", "main"]);
+    write(d, "f.txt", "2\n");
+    commit_all(d, "Change f on main");
+    git(d, &["tag", "v1"]);
+    git(d, &["merge", "-q", "--no-ff", "-m", "Merge feat", "feat"]);
+
+    let (all, more) = repo
+        .log(&LogQuery {
+            limit: 50,
+            ..LogQuery::default()
+        })
+        .unwrap();
+    assert!(!more);
+    assert_eq!(all.len(), 4);
+    assert_eq!(all[0].subject, "Merge feat");
+    assert_eq!(all[0].parents.len(), 2);
+    assert!(
+        all[0]
+            .refs
+            .iter()
+            .any(|r| r.kind == "branch" && r.name == "main" && r.current)
+    );
+    assert!(
+        all.iter()
+            .any(|c| c.refs.iter().any(|r| r.kind == "tag" && r.name == "v1"))
+    );
+    assert_eq!(all.last().unwrap().sha, root);
+
+    let (rows, width) =
+        braid_git::lanes::layout(all.iter().map(|c| (c.sha.as_str(), c.parents.as_slice())));
+    assert_eq!(rows.len(), 4);
+    assert_eq!(width, 2);
+
+    let q = |f: fn(&mut LogQuery)| {
+        let mut q = LogQuery {
+            limit: 50,
+            ..LogQuery::default()
+        };
+        f(&mut q);
+        repo.log(&q).unwrap().0
+    };
+    assert_eq!(q(|q| q.grep = Some("FEATURE".into())).len(), 1);
+    assert_eq!(
+        q(|q| q.content = Some("needle".into()))[0].subject,
+        "Add the feature"
+    );
+    assert_eq!(q(|q| q.path = Some("g.txt".into())).len(), 1);
+    assert_eq!(
+        q(|q| q.first_parent = true).len(),
+        4,
+        "the feature tip is a start too"
+    );
+    assert_eq!(
+        q(|q| {
+            q.first_parent = true;
+            q.refs = Some(Vec::new());
+        })
+        .len(),
+        3
+    );
+    assert_eq!(q(|q| q.refs = Some(vec!["feat".into()])).len(), 2);
+    let (limited, more) = repo
+        .log(&LogQuery {
+            limit: 2,
+            ..LogQuery::default()
+        })
+        .unwrap();
+    assert_eq!(limited.len(), 2);
+    assert!(more);
+    assert!(matches!(
+        repo.log(&LogQuery {
+            limit: 5,
+            refs: Some(vec!["--all".into()]),
+            ..LogQuery::default()
+        }),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
+fn file_history_follows_renames_and_reflog_names_actions() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "old name.txt", "a\n");
+    commit_all(d, "first");
+    write(d, "old name.txt", "a\nb\n");
+    commit_all(d, "second");
+    git(d, &["mv", "old name.txt", "new.txt"]);
+    commit_all(d, "rename");
+    let h = repo.file_history("new.txt", 10).unwrap();
+    assert_eq!(h.len(), 3);
+    assert_eq!(h[0].path, "new.txt");
+    assert_eq!(h[2].path, "old name.txt");
+    let r = repo.reflog_entries("HEAD", 10).unwrap();
+    assert_eq!(r[0].action, "commit");
+    assert_eq!(r[0].message, "rename");
+    assert_eq!(r[0].old.as_deref(), Some(r[1].sha.as_str()));
+}
+
+#[test]
+fn refs_report_branches_tags_stashes_and_remotes() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "f.txt", "1\n");
+    commit_all(d, "one");
+    git(d, &["branch", "side"]);
+    git(d, &["tag", "light"]);
+    git(d, &["tag", "-a", "v2", "-m", "Release two"]);
+    write(d, "f.txt", "dirty\n");
+    git(d, &["stash", "push", "-q", "-m", "wip"]);
+    let remote = tempfile::tempdir().unwrap();
+    git(remote.path(), &["init", "-q", "--bare", "-b", "main"]);
+    git(
+        d,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    git(d, &["push", "-q", "-u", "origin", "main"]);
+    write(d, "f.txt", "2\n");
+    commit_all(d, "two");
+
+    let b = repo.branches().unwrap();
+    let main = b.iter().find(|b| b.name == "main").unwrap();
+    assert!(main.current);
+    assert_eq!(main.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((main.ahead, main.behind), (1, 0));
+    assert!(main.worktree.is_none());
+    let t = repo.tags().unwrap();
+    let v2 = t.iter().find(|t| t.name == "v2").unwrap();
+    assert!(v2.annotated);
+    assert_eq!(v2.message.as_deref(), Some("Release two"));
+    let light = t.iter().find(|t| t.name == "light").unwrap();
+    assert_eq!(light.sha, v2.sha, "annotated tags peel to their commit");
+    let s = repo.stash_list().unwrap();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].index, 0);
+    assert!(s[0].message.contains("wip"));
+    let r = repo.remotes().unwrap();
+    assert_eq!(r[0].name, "origin");
+    assert_eq!(r[0].branches[0].full, "origin/main");
+}
+
+#[test]
+fn diffs_cover_work_index_commits_ranges_stashes_and_new_files() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n2\n3\n");
+    let first = commit_all(d, "one");
+    write(d, "a.txt", "1\nTWO\n3\n");
+    let second = commit_all(d, "two");
+    write(d, "a.txt", "1\nTWO\n3\n4\n");
+    git(d, &["add", "a.txt"]);
+    write(d, "a.txt", "0\n1\nTWO\n3\n4\n");
+    write(d, "new file.txt", "hello\n");
+    let bin: Vec<u8> = vec![0, 1, 2, 3];
+    std::fs::write(d.join("blob.bin"), bin).unwrap();
+
+    let work = repo.diff(&DiffSpec::Work, &DiffOpts::default()).unwrap();
+    assert_eq!(work.len(), 1, "untracked files only when named");
+    assert_eq!(work[0].hunks[0].lines[0].t, "0");
+    let named = repo
+        .diff(
+            &DiffSpec::Work,
+            &DiffOpts {
+                paths: vec!["new file.txt".into()],
+                ..DiffOpts::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(named[0].status, 'A');
+    assert_eq!(named[0].hunks[0].lines[0].k, '+');
+    let binary = repo
+        .diff(
+            &DiffSpec::Work,
+            &DiffOpts {
+                paths: vec!["blob.bin".into()],
+                ..DiffOpts::default()
+            },
+        )
+        .unwrap();
+    assert!(binary[0].binary);
+
+    let index = repo.diff(&DiffSpec::Index, &DiffOpts::default()).unwrap();
+    assert!(
+        index[0].hunks[0]
+            .lines
+            .iter()
+            .any(|l| l.k == '+' && l.t == "4")
+    );
+    let c = repo
+        .diff(
+            &DiffSpec::Commit {
+                sha: second.clone(),
+                parent: 1,
+            },
+            &DiffOpts::default(),
+        )
+        .unwrap();
+    assert!(c[0].hunks[0].lines.iter().any(|l| l.k == '-' && l.t == "2"));
+    let root = repo
+        .diff(
+            &DiffSpec::Commit {
+                sha: first.clone(),
+                parent: 1,
+            },
+            &DiffOpts::default(),
+        )
+        .unwrap();
+    assert_eq!(root[0].status, 'A');
+    let range = repo
+        .diff(
+            &DiffSpec::Range {
+                base: first,
+                sha: second,
+            },
+            &DiffOpts::default(),
+        )
+        .unwrap();
+    assert_eq!(range.len(), 1);
+    let ws = repo
+        .diff(
+            &DiffSpec::Index,
+            &DiffOpts {
+                whitespace: Whitespace::All,
+                context: 0,
+                ..DiffOpts::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(ws[0].hunks[0].lines.len(), 1);
+
+    git(d, &["stash", "push", "-q", "-u", "-m", "saved"]);
+    let st = repo
+        .diff(&DiffSpec::Stash { index: 0 }, &DiffOpts::default())
+        .unwrap();
+    let paths: Vec<&str> = st.iter().map(|f| f.path.as_str()).collect();
+    assert!(paths.contains(&"a.txt"));
+    assert!(
+        paths.contains(&"new file.txt"),
+        "untracked files saved in the stash show too"
+    );
+    assert!(
+        repo.diff(
+            &DiffSpec::Commit {
+                sha: "--output=x".into(),
+                parent: 1
+            },
+            &DiffOpts::default()
+        )
+        .is_err()
+    );
+}
+
+/// A selection staged through Braid matches what the person meant, line by
+/// line, as `git add -p` would have it.
+#[test]
+fn staging_unstaging_and_discarding_single_lines() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "f.txt", "a\nb\nc\nd\ne\n");
+    commit_all(d, "start");
+    write(d, "f.txt", "a\nB\nc\nd\ne\nf\n");
+    let diff = |spec: DiffSpec| {
+        repo.diff(
+            &spec,
+            &DiffOpts {
+                paths: vec!["f.txt".into()],
+                ..DiffOpts::default()
+            },
+        )
+        .unwrap()
+        .remove(0)
+    };
+    // Stage only the added `f`.
+    let w = diff(DiffSpec::Work);
+    let f_line = w.hunks[0]
+        .lines
+        .iter()
+        .position(|l| l.k == '+' && l.t == "f")
+        .unwrap();
+    repo.apply_lines(
+        &LinesRequest {
+            path: "f.txt",
+            from: LinesFrom::Work,
+            action: LinesAction::Stage,
+            key: &w.key,
+            chosen: &[(0, f_line)],
+            context: 3,
+        },
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(index_text(d, "f.txt"), "a\nb\nc\nd\ne\nf");
+    assert_eq!(
+        read(d, "f.txt"),
+        "a\nB\nc\nd\ne\nf\n",
+        "the working tree is untouched"
+    );
+
+    // A stale key is refused.
+    let err = repo.apply_lines(
+        &LinesRequest {
+            path: "f.txt",
+            from: LinesFrom::Work,
+            action: LinesAction::Stage,
+            key: &w.key,
+            chosen: &[(0, 1)],
+            context: 3,
+        },
+        quiet(),
+    );
+    assert!(matches!(err, Err(Error::Stale)));
+
+    // Stage `-b +B` too, then unstage just `+f` again.
+    let w = diff(DiffSpec::Work);
+    let picks: Vec<(usize, usize)> = w.hunks[0]
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.k != ' ')
+        .map(|(i, _)| (0, i))
+        .collect();
+    repo.apply_lines(
+        &LinesRequest {
+            path: "f.txt",
+            from: LinesFrom::Work,
+            action: LinesAction::Stage,
+            key: &w.key,
+            chosen: &picks,
+            context: 3,
+        },
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(index_text(d, "f.txt"), "a\nB\nc\nd\ne\nf");
+    let i = diff(DiffSpec::Index);
+    let f_line = i
+        .hunks
+        .iter()
+        .flat_map(|h| h.lines.iter())
+        .position(|l| l.t == "f")
+        .unwrap();
+    let hunk = i.hunks.len() - 1;
+    let line = if i.hunks.len() == 1 {
+        f_line
+    } else {
+        i.hunks[hunk].lines.iter().position(|l| l.t == "f").unwrap()
+    };
+    repo.apply_lines(
+        &LinesRequest {
+            path: "f.txt",
+            from: LinesFrom::Index,
+            action: LinesAction::Unstage,
+            key: &i.key,
+            chosen: &[(hunk, line)],
+            context: 3,
+        },
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(index_text(d, "f.txt"), "a\nB\nc\nd\ne");
+
+    // Discard the unstaged `+f` from the working tree.
+    let w = diff(DiffSpec::Work);
+    let f_line = w.hunks[0].lines.iter().position(|l| l.t == "f").unwrap();
+    let saved = repo.save_blobs(&["f.txt".into()]).unwrap();
+    repo.apply_lines(
+        &LinesRequest {
+            path: "f.txt",
+            from: LinesFrom::Work,
+            action: LinesAction::Discard,
+            key: &w.key,
+            chosen: &[(0, f_line)],
+            context: 3,
+        },
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(read(d, "f.txt"), "a\nB\nc\nd\ne\n");
+    // The saved blob still has it, for undo.
+    assert_eq!(
+        git(d, &["cat-file", "blob", &saved[0].1]),
+        "a\nB\nc\nd\ne\nf"
+    );
+}
+
+#[test]
+fn part_of_a_new_file_can_be_staged() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "keep.txt", "x\n");
+    commit_all(d, "start");
+    write(d, "new one.txt", "first\nsecond\nthird\n");
+    let w = repo
+        .diff(
+            &DiffSpec::Work,
+            &DiffOpts {
+                paths: vec!["new one.txt".into()],
+                ..DiffOpts::default()
+            },
+        )
+        .unwrap()
+        .remove(0);
+    repo.apply_lines(
+        &LinesRequest {
+            path: "new one.txt",
+            from: LinesFrom::Work,
+            action: LinesAction::Stage,
+            key: &w.key,
+            chosen: &[(0, 0), (0, 2)],
+            context: 3,
+        },
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(index_text(d, "new one.txt"), "first\nthird");
+}
+
+#[test]
+fn whole_file_staging_discarding_and_ignoring() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    commit_all(d, "start");
+    write(d, "a.txt", "2\n");
+    write(d, "new.txt", "n\n");
+    repo.stage(&["a.txt".into(), "new.txt".into()], false, quiet())
+        .unwrap();
+    let s = repo.status().unwrap();
+    assert!(s.files.iter().all(|f| f.staged()));
+    repo.unstage(&["new.txt".into()], false, quiet()).unwrap();
+    assert!(
+        repo.status()
+            .unwrap()
+            .files
+            .iter()
+            .any(|f| f.path == "new.txt" && f.untracked())
+    );
+    repo.unstage(&[], true, quiet()).unwrap();
+    repo.discard(&["a.txt".into(), "new.txt".into()], quiet())
+        .unwrap();
+    assert_eq!(read(d, "a.txt"), "1\n");
+    assert!(!d.join("new.txt").exists());
+    assert!(repo.status().unwrap().files.is_empty());
+
+    write(d, "build/out.js", "x");
+    repo.ignore("build/", false).unwrap();
+    repo.ignore("build/", false).unwrap();
+    assert_eq!(read(d, ".gitignore"), "build/\n");
+    assert!(
+        repo.status()
+            .unwrap()
+            .files
+            .iter()
+            .all(|f| f.path != "build/out.js")
+    );
+}
+
+#[test]
+fn commits_amend_and_sign_off() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    assert!(matches!(
+        repo.commit(&CommitOpts::default(), quiet()),
+        Err(Error::Invalid(_))
+    ));
+    write(d, "a.txt", "1\n");
+    repo.stage(&[], true, quiet()).unwrap();
+    let out = repo
+        .commit(
+            &CommitOpts {
+                message: "First\n\n#42 keeps its hash line".into(),
+                signoff: true,
+                ..CommitOpts::default()
+            },
+            quiet(),
+        )
+        .unwrap();
+    let sha = out.sha.unwrap();
+    let body = git(d, &["log", "-1", "--format=%B", &sha]);
+    assert!(body.contains("#42 keeps its hash line"));
+    assert!(body.contains("Signed-off-by: Test <test@example.com>"));
+    write(d, "b.txt", "2\n");
+    repo.stage(&["b.txt".into()], false, quiet()).unwrap();
+    let amended = repo
+        .commit(
+            &CommitOpts {
+                amend: true,
+                ..CommitOpts::default()
+            },
+            quiet(),
+        )
+        .unwrap();
+    assert_ne!(amended.sha.as_deref(), Some(sha.as_str()));
+    assert_eq!(git(d, &["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(git(d, &["log", "-1", "--format=%s"]), "First");
+}
+
+#[test]
+fn branches_checkout_rename_delete_and_fast_forward() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    let one = commit_all(d, "one");
+    repo.branch_create("feat/x", "HEAD", false, quiet())
+        .unwrap();
+    assert!(
+        repo.branch_create("feat/x", "HEAD", false, quiet())
+            .is_err()
+    );
+    assert!(repo.branch_create("-D", "HEAD", false, quiet()).is_err());
+    assert!(
+        repo.branch_create("bad name", "HEAD", false, quiet())
+            .is_err()
+    );
+    repo.checkout("feat/x", None, false, quiet()).unwrap();
+    assert_eq!(repo.head().unwrap().branch.as_deref(), Some("feat/x"));
+    write(d, "a.txt", "2\n");
+    let two = commit_all(d, "two");
+    repo.checkout(&one, None, false, quiet()).unwrap();
+    assert_eq!(
+        repo.head().unwrap().branch,
+        None,
+        "a SHA checks out detached"
+    );
+    repo.checkout("main", None, false, quiet()).unwrap();
+    // main is behind feat/x: fast-forward it in place, then another branch
+    // without checking it out.
+    repo.branch_create("lagging", &one, false, quiet()).unwrap();
+    repo.branch_fast_forward("lagging", Some("feat/x"), quiet())
+        .unwrap();
+    assert_eq!(git(d, &["rev-parse", "lagging"]), two);
+    repo.branch_fast_forward("main", Some("feat/x"), quiet())
+        .unwrap();
+    assert_eq!(git(d, &["rev-parse", "HEAD"]), two);
+    repo.branch_rename("lagging", "renamed", quiet()).unwrap();
+    assert!(repo.local_branch_exists("renamed").unwrap());
+    repo.branch_delete(&["renamed".into(), "feat/x".into()], false, quiet())
+        .unwrap();
+    assert!(!repo.local_branch_exists("feat/x").unwrap());
+    // A branch with unmerged work needs force.
+    repo.branch_create("wip", "HEAD", true, quiet()).unwrap();
+    write(d, "w.txt", "w\n");
+    commit_all(d, "wip work");
+    repo.checkout("main", None, false, quiet()).unwrap();
+    assert!(repo.branch_delete(&["wip".into()], false, quiet()).is_err());
+    repo.branch_delete(&["wip".into()], true, quiet()).unwrap();
+    // Diverged branches don't fast-forward.
+    repo.branch_create("other", &one, true, quiet()).unwrap();
+    write(d, "o.txt", "o\n");
+    commit_all(d, "other work");
+    assert!(
+        repo.branch_fast_forward("other", Some("main"), quiet())
+            .is_err()
+    );
+}
+
+#[test]
+fn tags_are_made_and_removed() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    commit_all(d, "one");
+    repo.tag_create("v1.0", "HEAD", None, false, quiet())
+        .unwrap();
+    repo.tag_create("v2.0", "HEAD", Some("Second release"), false, quiet())
+        .unwrap();
+    let tags = repo.tags().unwrap();
+    assert_eq!(tags[0].name, "v2.0", "newest version first");
+    assert!(tags[0].annotated && !tags[1].annotated);
+    assert!(
+        repo.tag_create("bad..name", "HEAD", None, false, quiet())
+            .is_err()
+    );
+    repo.tag_delete(&["v1.0".into(), "v2.0".into()], quiet())
+        .unwrap();
+    assert!(repo.tags().unwrap().is_empty());
+}
+
+/// Two branches that change the same line.
+fn conflicted(d: &Path) {
+    write(d, "c.txt", "base\n");
+    commit_all(d, "base");
+    git(d, &["checkout", "-q", "-b", "theirs"]);
+    write(d, "c.txt", "theirs\n");
+    commit_all(d, "their change");
+    git(d, &["checkout", "-q", "main"]);
+    write(d, "c.txt", "ours\n");
+    commit_all(d, "our change");
+}
+
+#[test]
+fn a_conflicted_merge_is_resolved_and_continued() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    conflicted(d);
+    let out = repo
+        .merge("theirs", FastForward::Auto, false, false, None, quiet())
+        .unwrap();
+    assert!(!out.ok);
+    assert_eq!(out.conflicts, vec!["c.txt"]);
+    let op = repo.op_state().unwrap().unwrap();
+    assert_eq!(op.kind, "merge");
+    assert_eq!(op.label.as_deref(), Some("theirs"));
+    let sides = repo.conflict("c.txt").unwrap();
+    assert_eq!(sides.base.as_deref(), Some("base\n"));
+    assert_eq!(sides.ours.as_deref(), Some("ours\n"));
+    assert_eq!(sides.theirs.as_deref(), Some("theirs\n"));
+    assert!(sides.merged.unwrap().contains("<<<<<<<"));
+    repo.resolve_conflict("c.txt", None, Some("both\n"), false, quiet())
+        .unwrap();
+    let done = repo.op_control(OpAction::Continue, None, quiet()).unwrap();
+    assert!(done.ok);
+    assert!(repo.op_state().unwrap().is_none());
+    assert_eq!(git(d, &["rev-list", "--count", "--merges", "HEAD"]), "1");
+    assert_eq!(read(d, "c.txt"), "both\n");
+}
+
+#[test]
+fn a_conflicted_cherry_pick_takes_a_side_or_aborts() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    conflicted(d);
+    let theirs = git(d, &["rev-parse", "theirs"]);
+    let out = repo
+        .cherry_pick(std::slice::from_ref(&theirs), true, None, false, quiet())
+        .unwrap();
+    assert!(!out.ok);
+    assert_eq!(repo.op_state().unwrap().unwrap().kind, "cherry-pick");
+    repo.resolve_conflict("c.txt", Some(Take::Theirs), None, false, quiet())
+        .unwrap();
+    let done = repo.op_control(OpAction::Continue, None, quiet()).unwrap();
+    assert!(done.ok);
+    assert_eq!(read(d, "c.txt"), "theirs\n");
+    assert!(git(d, &["log", "-1", "--format=%B"]).contains("cherry picked from commit"));
+    // And an abort puts everything back.
+    let before = git(d, &["rev-parse", "HEAD"]);
+    write(d, "c.txt", "again\n");
+    commit_all(d, "again");
+    let base = git(d, &["rev-parse", "HEAD"]);
+    let out = repo.revert(&[before], None, false, quiet()).unwrap();
+    assert!(!out.ok);
+    repo.op_control(OpAction::Abort, None, quiet()).unwrap();
+    assert!(repo.op_state().unwrap().is_none());
+    assert_eq!(git(d, &["rev-parse", "HEAD"]), base);
+}
+
+#[test]
+fn cherry_picks_apply_oldest_first_and_reverts_newest_first() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "f.txt", "1\n");
+    commit_all(d, "base");
+    git(d, &["checkout", "-q", "-b", "src"]);
+    write(d, "f.txt", "1\n2\n");
+    let a = commit_all(d, "add 2");
+    write(d, "f.txt", "1\n2\n3\n");
+    let b = commit_all(d, "add 3");
+    git(d, &["checkout", "-q", "main"]);
+    // Given newest first, they still apply in order.
+    let out = repo
+        .cherry_pick(&[b.clone(), a.clone()], false, None, false, quiet())
+        .unwrap();
+    assert!(out.ok);
+    assert_eq!(read(d, "f.txt"), "1\n2\n3\n");
+    let picked: Vec<String> = git(d, &["rev-list", "-n2", "HEAD"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let out = repo
+        .revert(
+            &[picked[1].clone(), picked[0].clone()],
+            None,
+            false,
+            quiet(),
+        )
+        .unwrap();
+    assert!(out.ok);
+    assert_eq!(read(d, "f.txt"), "1\n");
+}
+
+#[test]
+fn resets_move_the_branch_and_files_go_back() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    let one = commit_all(d, "one");
+    write(d, "a.txt", "2\n");
+    write(d, "b.txt", "b\n");
+    commit_all(d, "two");
+    repo.reset(&one, ResetMode::Soft, quiet()).unwrap();
+    assert_eq!(git(d, &["rev-parse", "HEAD"]), one);
+    assert!(repo.status().unwrap().files.iter().all(|f| f.staged()));
+    repo.reset(&one, ResetMode::Hard, quiet()).unwrap();
+    assert!(
+        repo.status()
+            .unwrap()
+            .files
+            .iter()
+            .all(|f| f.untracked() || !f.staged())
+    );
+    write(d, "a.txt", "changed\n");
+    repo.reset_file("a.txt", "HEAD", quiet()).unwrap();
+    assert_eq!(read(d, "a.txt"), "1\n");
+}
+
+#[test]
+fn stashes_push_apply_pop_and_drop() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    write(d, "b.txt", "1\n");
+    commit_all(d, "one");
+    write(d, "a.txt", "2\n");
+    write(d, "b.txt", "2\n");
+    write(d, "u.txt", "u\n");
+    repo.stash_push(
+        &StashOpts {
+            message: Some("only a".into()),
+            paths: vec!["a.txt".into()],
+            ..StashOpts::default()
+        },
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(read(d, "a.txt"), "1\n");
+    assert_eq!(read(d, "b.txt"), "2\n", "other files stay");
+    repo.stash_push(
+        &StashOpts {
+            message: Some("rest".into()),
+            untracked: true,
+            ..StashOpts::default()
+        },
+        quiet(),
+    )
+    .unwrap();
+    assert!(!d.join("u.txt").exists());
+    let list = repo.stash_list().unwrap();
+    assert_eq!(list.len(), 2);
+    assert!(list[0].message.contains("rest"));
+    repo.stash_apply(1, false, false, quiet()).unwrap();
+    assert_eq!(read(d, "a.txt"), "2\n");
+    assert_eq!(repo.stash_list().unwrap().len(), 2);
+    git(d, &["checkout", "--", "a.txt"]);
+    repo.stash_apply(0, true, false, quiet()).unwrap();
+    assert!(d.join("u.txt").exists());
+    assert_eq!(repo.stash_list().unwrap().len(), 1);
+    repo.stash_drop(&[0], quiet()).unwrap();
+    assert!(repo.stash_list().unwrap().is_empty());
+}
+
+#[test]
+fn interactive_rebase_reorders_squashes_rewords_and_drops() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "base.txt", "b\n");
+    let base = commit_all(d, "base");
+    let mut shas = Vec::new();
+    for (file, msg) in [
+        ("1.txt", "one"),
+        ("2.txt", "two"),
+        ("3.txt", "three"),
+        ("4.txt", "four"),
+    ] {
+        write(d, file, msg);
+        shas.push(commit_all(d, msg));
+    }
+    let (onto, plan) = repo.rebase_plan(Some(&base)).unwrap();
+    assert_eq!(onto, base);
+    assert_eq!(
+        plan.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(),
+        ["one", "two", "three", "four"]
+    );
+    let steps = vec![
+        Step {
+            sha: shas[2].clone(),
+            action: StepAction::Reword,
+            message: Some("three, reworded".into()),
+        },
+        Step {
+            sha: shas[0].clone(),
+            action: StepAction::Pick,
+            message: None,
+        },
+        Step {
+            sha: shas[1].clone(),
+            action: StepAction::Squash,
+            message: Some("one and two".into()),
+        },
+        Step {
+            sha: shas[3].clone(),
+            action: StepAction::Drop,
+            message: None,
+        },
+    ];
+    let out = repo
+        .rebase(
+            &RebaseOpts {
+                onto: Some(base.clone()),
+                steps: Some(steps),
+                ..RebaseOpts::default()
+            },
+            quiet(),
+        )
+        .unwrap();
+    assert!(out.ok, "{}", out.output);
+    let subjects = git(d, &["log", "--format=%s", &format!("{base}..HEAD")]);
+    assert_eq!(subjects, "one and two\nthree, reworded");
+    assert!(!d.join("4.txt").exists());
+    assert!(d.join("1.txt").exists() && d.join("2.txt").exists());
+
+    // The first step can't be a squash.
+    let (_, plan) = repo.rebase_plan(Some(&base)).unwrap();
+    let bad = vec![Step {
+        sha: plan[0].sha.clone(),
+        action: StepAction::Fixup,
+        message: None,
+    }];
+    assert!(
+        repo.rebase(
+            &RebaseOpts {
+                onto: Some(base),
+                steps: Some(bad),
+                ..RebaseOpts::default()
+            },
+            quiet()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_rebase_stops_for_edit_and_on_conflicts() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    conflicted(d);
+    // Edit: stops, then continues.
+    let base = git(d, &["rev-parse", "HEAD~1"]);
+    let head = git(d, &["rev-parse", "HEAD"]);
+    let out = repo
+        .rebase(
+            &RebaseOpts {
+                onto: Some(base),
+                steps: Some(vec![Step {
+                    sha: head,
+                    action: StepAction::Edit,
+                    message: None,
+                }]),
+                ..RebaseOpts::default()
+            },
+            quiet(),
+        )
+        .unwrap();
+    assert!(!out.ok && out.conflicts.is_empty());
+    assert_eq!(repo.op_state().unwrap().unwrap().kind, "rebase");
+    assert!(
+        repo.op_control(OpAction::Continue, None, quiet())
+            .unwrap()
+            .ok
+    );
+    // Conflicts: rebase main onto theirs, then abort.
+    let before = git(d, &["rev-parse", "HEAD"]);
+    let out = repo
+        .rebase(
+            &RebaseOpts {
+                onto: Some("theirs".into()),
+                ..RebaseOpts::default()
+            },
+            quiet(),
+        )
+        .unwrap();
+    assert!(!out.ok);
+    assert_eq!(out.conflicts, vec!["c.txt"]);
+    let op = repo.op_state().unwrap().unwrap();
+    assert_eq!(op.head_name.as_deref(), Some("main"));
+    repo.op_control(OpAction::Abort, None, quiet()).unwrap();
+    assert_eq!(git(d, &["rev-parse", "HEAD"]), before);
+}
+
+#[test]
+fn remotes_fetch_pull_push_and_clone() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    commit_all(d, "one");
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
+    let url = bare.path().to_str().unwrap().to_string();
+    assert!(repo.remote_add("--upload-pack=x", &url, quiet()).is_err());
+    repo.remote_add("origin", &url, quiet()).unwrap();
+    let lines = std::sync::Mutex::new(Vec::<String>::new());
+    let sink = |l: &str| lines.lock().unwrap().push(l.to_string());
+    let live = Live {
+        line: Some(&sink),
+        cancel: None,
+    };
+    repo.push(
+        &PushOpts {
+            remote: "origin".into(),
+            branch: Some("main".into()),
+            to: None,
+            force: Force::No,
+            tags: false,
+            set_upstream: true,
+        },
+        live,
+    )
+    .unwrap();
+    assert!(!lines.lock().unwrap().is_empty(), "push output streams");
+    assert_eq!(
+        repo.branches().unwrap()[0].upstream.as_deref(),
+        Some("origin/main")
+    );
+
+    // A second clone pushes a change; fetch and pull bring it here.
+    let other = tempfile::tempdir().unwrap();
+    let cloned = braid_git::remote::clone(&url, other.path(), None, quiet()).unwrap();
+    pin_config(&cloned);
+    write(&cloned, "a.txt", "1\n2\n");
+    commit_all(&cloned, "two");
+    git(&cloned, &["push", "-q", "origin", "main"]);
+    repo.fetch(Some("origin"), true, false, quiet()).unwrap();
+    assert_eq!(repo.branches().unwrap()[0].behind, 1);
+    let out = repo.pull(None, None, true, true, quiet()).unwrap();
+    assert!(out.ok);
+    assert_eq!(read(d, "a.txt"), "1\n2\n");
+
+    // Rewrite and force with lease.
+    write(d, "a.txt", "rewritten\n");
+    git(d, &["add", "a.txt"]);
+    repo.commit(
+        &CommitOpts {
+            message: "rewrite".into(),
+            amend: true,
+            ..CommitOpts::default()
+        },
+        quiet(),
+    )
+    .unwrap();
+    let plain = PushOpts {
+        remote: "origin".into(),
+        branch: Some("main".into()),
+        to: None,
+        force: Force::No,
+        tags: false,
+        set_upstream: false,
+    };
+    assert!(
+        repo.push(&plain, quiet()).is_err(),
+        "a rewritten branch is rejected"
+    );
+    repo.push(
+        &PushOpts {
+            force: Force::Lease,
+            ..plain.clone()
+        },
+        quiet(),
+    )
+    .unwrap();
+
+    // Tags and remote branches.
+    repo.tag_create("v1", "HEAD", None, false, quiet()).unwrap();
+    repo.push_tags("origin", &["v1".into()], quiet()).unwrap();
+    assert_eq!(git(bare.path(), &["tag"]), "v1");
+    repo.push(
+        &PushOpts {
+            to: Some("copy".into()),
+            ..plain.clone()
+        },
+        quiet(),
+    )
+    .unwrap();
+    repo.delete_remote_refs("origin", &["copy".into()], false, quiet())
+        .unwrap();
+    assert_eq!(git(bare.path(), &["branch", "--list", "copy"]), "");
+    assert!(repo.remote_test("origin", quiet()).unwrap().ok);
+    repo.remote_edit("origin", Some("upstream"), None, None, quiet())
+        .unwrap();
+    assert_eq!(repo.remotes().unwrap()[0].name, "upstream");
+    repo.remote_remove("upstream", quiet()).unwrap();
+    assert!(repo.remotes().unwrap().is_empty());
+    assert!(
+        braid_git::remote::clone(&url, other.path(), None, quiet()).is_err(),
+        "the folder exists"
+    );
+}
+
+#[test]
+fn bisect_marks_and_ends() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    let mut shas = Vec::new();
+    for i in 0..4 {
+        write(d, "n.txt", &format!("{i}\n"));
+        shas.push(commit_all(d, &format!("c{i}")));
+    }
+    repo.bisect("start", None, quiet()).unwrap();
+    repo.bisect("bad", Some(&shas[3]), quiet()).unwrap();
+    repo.bisect("good", Some(&shas[0]), quiet()).unwrap();
+    assert_eq!(repo.op_state().unwrap().unwrap().kind, "bisect");
+    repo.op_control(OpAction::Abort, None, quiet()).unwrap();
+    assert!(repo.op_state().unwrap().is_none());
+    assert!(repo.bisect("explode", None, quiet()).is_err());
+}
+
+#[test]
+fn a_cancelled_command_stops() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    commit_all(d, "one");
+    // A hook that would run for a long time.
+    let hook = d.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 20\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    write(d, "a.txt", "2\n");
+    repo.stage(&[], true, quiet()).unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let started = std::time::Instant::now();
+    let result = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        repo.commit(
+            &CommitOpts {
+                message: "slow".into(),
+                ..CommitOpts::default()
+            },
+            Live {
+                line: None,
+                cancel: Some(&cancel),
+            },
+        )
+    });
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
