@@ -166,6 +166,20 @@
    * changed underneath), to the current view's main list or the map: never
    * leaves it on the palette's hidden field, where every key would count
    * as typing. */
+  /** Escape or a click outside: close now and put focus back now, so the
+   * next key never lands on the hidden field. */
+  function dismiss(): void {
+    app.palette = false;
+    if (dialog.open) dialog.close();
+    restoreFocus();
+  }
+
+  /** Focus is still on the palette (or nowhere) after it closed. */
+  function stranded(): boolean {
+    const a = document.activeElement;
+    return !a || a === document.body || dialog.contains(a);
+  }
+
   function restoreFocus(): void {
     const from = opener;
     opener = null;
@@ -188,7 +202,8 @@
     const ws = app.ws;
     active = 0;
     if (timer) clearTimeout(timer);
-    if (!q || !ws || app.paletteMode === 'repo') {
+    // Closed: no searches, so none lands after its workspace is gone.
+    if (!app.palette || !q || !ws || app.paletteMode === 'repo') {
       hits = [];
       searching = false;
       return;
@@ -236,12 +251,19 @@
 <dialog
   bind:this={dialog}
   aria-label={app.paletteMode === 'repo' ? 'Git actions' : 'Fly to'}
+  oncancel={(e) => {
+    e.preventDefault();
+    dismiss();
+  }}
   onclose={() => {
     app.palette = false;
-    restoreFocus();
+    // After an action ran, it decides where focus goes; only rescue focus
+    // left behind on the palette.
+    if (stranded()) restoreFocus();
+    else opener = null;
   }}
   onclick={(e) => {
-    if (e.target === dialog) app.palette = false;
+    if (e.target === dialog) dismiss();
   }}
 >
   <div class="box">
