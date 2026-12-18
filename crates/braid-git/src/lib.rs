@@ -8,8 +8,11 @@
 //! arrives and they can be cancelled.
 
 pub mod diff;
+pub mod extra;
+pub mod flow;
 mod history;
 pub mod lanes;
+pub mod lfs;
 pub mod log;
 pub mod ops;
 mod parse;

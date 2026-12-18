@@ -1305,3 +1305,191 @@ fn submodules_list_and_update() {
     repo.submodule("sync", &[], quiet()).unwrap();
     assert!(repo.submodule("explode", &[], quiet()).is_err());
 }
+
+#[test]
+fn git_flow_starts_and_finishes_features_and_releases() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    commit_all(d, "one");
+    assert!(!repo.flow().unwrap().initialized);
+    assert!(
+        repo.flow_start("feature", "x", None, quiet()).is_err(),
+        "not set up yet"
+    );
+    let setup = braid_git::flow::FlowSetup {
+        main: "main".into(),
+        develop: "develop".into(),
+        feature: "feature/".into(),
+        release: "release/".into(),
+        hotfix: "hotfix/".into(),
+        version_tag: "v".into(),
+    };
+    repo.flow_init(&setup, quiet()).unwrap();
+    let f = repo.flow().unwrap();
+    assert!(f.initialized);
+    assert!(repo.local_branch_exists("develop").unwrap());
+
+    // A feature goes into develop only.
+    repo.flow_start("feature", "cart", None, quiet()).unwrap();
+    assert_eq!(repo.head().unwrap().branch.as_deref(), Some("feature/cart"));
+    assert_eq!(repo.flow().unwrap().active[0].name, "cart");
+    write(d, "cart.txt", "cart\n");
+    commit_all(d, "cart");
+    let done = repo
+        .flow_finish("feature", "cart", None, false, quiet())
+        .unwrap();
+    assert!(done.ok);
+    assert_eq!(repo.head().unwrap().branch.as_deref(), Some("develop"));
+    assert!(!repo.local_branch_exists("feature/cart").unwrap());
+    assert!(d.join("cart.txt").exists());
+    assert_eq!(git(d, &["rev-list", "--count", "--merges", "develop"]), "1");
+    assert_eq!(
+        git(d, &["rev-list", "--count", "main"]),
+        "1",
+        "main is untouched"
+    );
+
+    // A release goes into main, is tagged, and comes back to develop.
+    repo.flow_start("release", "1.0", None, quiet()).unwrap();
+    write(d, "version.txt", "1.0\n");
+    commit_all(d, "version");
+    repo.flow_finish("release", "1.0", Some("First release"), false, quiet())
+        .unwrap();
+    assert!(git(d, &["tag"]).contains("v1.0"));
+    assert!(
+        git(d, &["log", "-1", "--format=%B", "v1.0"])
+            .contains("Merge branch 'release/1.0' into main")
+    );
+    assert!(
+        repo.is_ancestor(
+            &git(d, &["rev-parse", "main"]),
+            &git(d, &["rev-parse", "develop"])
+        )
+        .unwrap()
+    );
+    // Finishing again is a no-op that errs plainly: the branch is gone.
+    assert!(
+        repo.flow_finish("release", "1.0", None, false, quiet())
+            .is_err()
+    );
+}
+
+#[test]
+fn stats_count_authors_times_months_and_ai() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    for i in 0..3 {
+        write(d, "n.txt", &format!("{i}\n"));
+        commit_all(d, &format!("c{i}"));
+    }
+    let ai_sha = git(d, &["rev-parse", "HEAD"]);
+    let s = repo.stats(None, |sha| sha == ai_sha).unwrap();
+    assert_eq!((s.commits, s.ai_commits), (3, 1));
+    assert_eq!(s.authors[0].commits, 3);
+    assert_eq!(s.weekdays.iter().sum::<u64>(), 3);
+    assert_eq!(s.hours.iter().sum::<u64>(), 3);
+    assert_eq!(s.months.iter().map(|m| m.commits).sum::<u64>(), 3);
+    assert_eq!(s.months.iter().map(|m| m.ai).sum::<u64>(), 1);
+    assert!(s.first.unwrap() <= s.last.unwrap());
+    let recent = repo.stats(Some(1), |_| false).unwrap();
+    assert_eq!(recent.commits, 3);
+}
+
+#[test]
+fn line_history_stale_branches_prediction_and_stash_rename() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "l.txt", "1\n2\n3\n4\n5\n");
+    write(d, "c.txt", "base\n");
+    commit_all(d, "base");
+    write(d, "l.txt", "1\nTWO\n3\n4\n5\n");
+    commit_all(d, "two");
+    write(d, "l.txt", "1\nTWO\n3\n4\nFIVE\n");
+    commit_all(d, "five");
+    let lines = repo.line_history("l.txt", 2, 2, 50).unwrap();
+    let subjects: Vec<&str> = lines.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(
+        subjects,
+        ["two", "base"],
+        "line 5's change isn't in line 2's history"
+    );
+    assert!(repo.line_history("l.txt", 3, 1, 50).is_err());
+
+    git(d, &["branch", "merged-one"]);
+    git(d, &["checkout", "-q", "-b", "theirs"]);
+    write(d, "c.txt", "theirs\n");
+    let theirs = commit_all(d, "theirs");
+    git(d, &["checkout", "-q", "main"]);
+    let stale = repo.stale_branches("main").unwrap();
+    assert_eq!(stale.merged, vec!["merged-one"]);
+    assert!(stale.gone.is_empty());
+
+    let clean = repo.predict("merge", "theirs").unwrap();
+    assert!(clean.supported && clean.clean);
+    write(d, "c.txt", "ours\n");
+    commit_all(d, "ours");
+    let before = git(d, &["status", "--porcelain"]);
+    let p = repo.predict("merge", "theirs").unwrap();
+    assert!(!p.clean);
+    assert_eq!(p.conflicts, vec!["c.txt"]);
+    assert_eq!(
+        repo.predict("cherry-pick", &theirs).unwrap().conflicts,
+        vec!["c.txt"]
+    );
+    assert_eq!(
+        git(d, &["status", "--porcelain"]),
+        before,
+        "prediction changes nothing"
+    );
+    assert!(repo.op_state().unwrap().is_none());
+
+    write(d, "c.txt", "wip\n");
+    git(d, &["stash", "push", "-q", "-m", "old name"]);
+    repo.stash_rename(0, "new name", quiet()).unwrap();
+    let s = repo.stash_list().unwrap();
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].message, "new name");
+    assert!(repo.stash_rename(0, "", quiet()).is_err());
+
+    // No tool configured: a plain refusal, not a hang.
+    let no_tool = repo.external_tool("diff", "c.txt", "work", None, quiet());
+    assert!(matches!(no_tool, Err(Error::Invalid(m)) if m.contains("diff.tool")));
+}
+
+#[test]
+fn lfs_reads_patterns_and_works_when_installed() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(
+        d,
+        ".gitattributes",
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    commit_all(d, "attrs");
+    let info = repo.lfs_info().unwrap();
+    assert_eq!(info.patterns, vec!["*.bin"]);
+    assert!(repo.lfs("explode", None, None, false, quiet()).is_err());
+    assert!(
+        repo.lfs("track", Some("--force"), None, false, quiet())
+            .is_err()
+    );
+    if !info.installed {
+        // git-lfs isn't on this machine; the rest needs it.
+        return;
+    }
+    repo.lfs("install", None, None, false, quiet()).unwrap();
+    repo.lfs("track", Some("*.psd"), None, false, quiet())
+        .unwrap();
+    assert!(
+        repo.lfs_info()
+            .unwrap()
+            .patterns
+            .contains(&"*.psd".to_string())
+    );
+    std::fs::write(d.join("big.bin"), [0u8, 1, 2, 3]).unwrap();
+    commit_all(d, "a big file");
+    let files = repo.lfs_info().unwrap().files;
+    assert_eq!(files[0].path, "big.bin");
+    assert!(files[0].downloaded);
+}
