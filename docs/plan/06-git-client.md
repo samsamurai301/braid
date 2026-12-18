@@ -90,7 +90,7 @@ Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid 
 | Commit graph with coloured lanes | Lanes computed in the daemon, drawn per row; colours from the lens scale family, never authorship colours | G1 |
 | Topological or date order; first-parent view | `order=topo|date`, `first_parent=1` | G1 |
 | Branch labels in lane colours, HEAD, tags, remotes, stashes in the list | Ref labels on rows; stashes as rows when shown | G1 |
-| Collapse merges, collapse all | Collapse a merge's second-parent side | G6 |
+| Collapse merges, collapse all | Collapse a merge's second-parent side; all at once; remembered per repo | G6 |
 | Hide branches, filter to the active branch, multi-branch filter | Scope: all, HEAD, or chosen refs; hidden refs remembered per repo | G1 |
 | Show lost commits (reflog) | Reflog view and "show reflog commits" in the graph | G1 |
 | Compare two commits or branches, compare with local changes | Select two rows, or a ref against HEAD; diff `base..tip`; working tree compare | G1 |
@@ -133,7 +133,7 @@ Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid 
 | Skip hooks; hook output shown | "Skip hooks" option; hook output in the activity | G2 |
 | Commit and push | One shortcut | G4 |
 | Warning on committing in detached HEAD, on amending a pushed commit | Both warnings | G2 |
-| Add to .gitignore, template picker | Ignore file, folder, extension or pattern; templates later | G2, G6 |
+| Add to .gitignore, template picker | Ignore file, folder, extension or pattern; Braid's own templates, adding only missing lines | G2, G6 |
 | Partial stash of selected files | Stash selected paths | G3 |
 | Save changes as a patch, apply a patch | Patch save and apply, with a check first | G6 |
 | AI commit message (Claude Code, Codex, Cursor) | "Write message with" the person's agent CLI; shown for editing, never committed unseen | G7 |
@@ -453,7 +453,7 @@ Each milestone ends with something used daily on Braid's own repo. The exit chec
 | G6 Breadth | Submodules, LFS, Git Flow, patches, custom commands, image diff, syntax highlighting, statistics, open in editor and terminal, external tools, line history, issue links, init | Every Fork row marked G6 works |
 | G7 Forges and AI | PRs through `gh` and `glab`; commit messages and branch review through the person's agent CLI | A PR created and an AI-written message committed, both shown before they happen |
 
-Status on 18 Dec 2026: G1 to G7 are built and tested, apart from three rows: the drag gestures in the sidebar (merge or rebase by dragging one branch onto another; the dialogs and keys do the same), collapsing a merge's side branch in the graph, and the ignore-file template picker. G7's PR and AI routes are tested without a live `gh`, `glab` or agent run, so its exit check (a PR and an agent-written message on a real repo) is still to do.
+Status on 18 Dec 2026: every row of the parity matrix is built and tested, the last three (drag a branch onto another to merge or rebase, collapsing merges in the graph, ignore-file templates) included. One check is still to do: G7's exit check, a pull request and an agent-written commit message made through Braid on a real repo, which the tests cover without a live `gh`, `glab` or agent run.
 
 ## Out of scope, on purpose
 
