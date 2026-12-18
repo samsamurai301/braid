@@ -65,3 +65,8 @@ playwright-report/
 # The desktop loading page is source; only its copied tokens are generated.
 !/desktop/dist/
 /desktop/dist/tokens.css
+
+# Local tool state: Claude Code settings, launch configs and session
+# worktrees, and the pnpm store pnpm makes when the global one is out of reach
+/.claude/
+/.pnpm-store/
