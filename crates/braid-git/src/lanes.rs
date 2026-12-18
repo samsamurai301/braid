@@ -140,6 +140,51 @@ fn free_lane(lanes: &mut Vec<Option<Slot>>) -> usize {
     }
 }
 
+/// Collapses merges: for each merge in `which` (every merge when None),
+/// hides the commits only its second and later parents bring in, as far as
+/// `commits` reaches. Returns the hidden SHAs, and per collapsed merge how
+/// many it hides; draw a collapsed merge with its first parent only.
+pub fn collapse(
+    commits: &[(String, Vec<String>)],
+    which: Option<&std::collections::HashSet<String>>,
+) -> (std::collections::HashSet<String>, HashMap<String, u32>) {
+    use std::collections::HashSet;
+    let parents: HashMap<&str, &Vec<String>> =
+        commits.iter().map(|(s, p)| (s.as_str(), p)).collect();
+    let mut hidden: HashSet<String> = HashSet::new();
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    for (sha, ps) in commits {
+        if ps.len() < 2 || which.is_some_and(|w| !w.contains(sha)) {
+            continue;
+        }
+        // Everything the first parent reaches stays.
+        let mut main: HashSet<&str> = HashSet::new();
+        let mut stack: Vec<&str> = vec![ps[0].as_str()];
+        while let Some(c) = stack.pop() {
+            if !main.insert(c) {
+                continue;
+            }
+            if let Some(p) = parents.get(c) {
+                stack.extend(p.iter().map(String::as_str));
+            }
+        }
+        // What only the other parents reach goes.
+        let mut side: HashSet<&str> = HashSet::new();
+        let mut stack: Vec<&str> = ps[1..].iter().map(String::as_str).collect();
+        while let Some(c) = stack.pop() {
+            if main.contains(c) || !parents.contains_key(c) || !side.insert(c) {
+                continue;
+            }
+            if let Some(p) = parents.get(c) {
+                stack.extend(p.iter().map(String::as_str));
+            }
+        }
+        counts.insert(sha.clone(), side.len() as u32);
+        hidden.extend(side.into_iter().map(str::to_string));
+    }
+    (hidden, counts)
+}
+
 /// Each commit's children among `commits`: parent → the commits that
 /// name it.
 pub fn children(commits: &[(String, Vec<String>)]) -> HashMap<String, Vec<String>> {
@@ -199,6 +244,30 @@ mod tests {
         assert_eq!(rows[2].lane, 0);
         // After a closes both lanes, the orphan z starts again at 0.
         assert_eq!(rows[3].lane, 0);
+    }
+
+    #[test]
+    fn collapsing_a_merge_hides_only_what_its_side_brought_in() {
+        // m merges f2-f1 (from a) into b; c is older on main.
+        let list: Vec<(String, Vec<String>)> = [
+            ("m", vec!["b", "f2"]),
+            ("f2", vec!["f1"]),
+            ("b", vec!["a"]),
+            ("f1", vec!["a"]),
+            ("a", vec!["c"]),
+            ("c", vec![]),
+        ]
+        .iter()
+        .map(|(s, p)| (s.to_string(), p.iter().map(|x| x.to_string()).collect()))
+        .collect();
+        let (hidden, counts) = collapse(&list, None);
+        let mut h: Vec<&str> = hidden.iter().map(String::as_str).collect();
+        h.sort_unstable();
+        assert_eq!(h, ["f1", "f2"]);
+        assert_eq!(counts["m"], 2);
+        // Only the merges named.
+        let none: std::collections::HashSet<String> = ["x".to_string()].into_iter().collect();
+        assert!(collapse(&list, Some(&none)).0.is_empty());
     }
 
     #[test]

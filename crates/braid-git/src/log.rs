@@ -28,6 +28,8 @@ pub struct LogCommit {
     pub refs: Vec<RefLabel>,
     /// Has a note in `refs/notes/ai`; filled in by the caller.
     pub ai: bool,
+    /// Commits hidden behind this merge because it's collapsed.
+    pub collapsed: u32,
 }
 
 /// Which commits to list.
@@ -269,6 +271,7 @@ fn parse_record(rec: &str) -> Option<LogCommit> {
         subject: subject.into(),
         refs: parse_decorations(decorations),
         ai: false,
+        collapsed: 0,
     })
 }
 
