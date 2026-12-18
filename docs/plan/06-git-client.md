@@ -627,3 +627,113 @@ interface Activity {
 // GET /v1/repos/{ws}/{repo}/undo → the latest entries, newest first
 interface UndoEntry { id: string; title: string; time: number; available: boolean }
 ```
+
+## Appendix: G6 and G7 wire types
+
+Added 18 Dec 2026 when G6 and G7 were built. Routes are under `/v1/repos/{ws}/{repo}/` unless they start with `/v1/`. Writes answer `WriteResult`, which gains an optional `url` (a created PR, a URL command).
+
+```ts
+// --- G6: Git LFS (through `git lfs` when installed) ---
+// GET lfs
+interface Lfs {
+  installed: boolean; version: string | null;
+  patterns: string[];                 // from .gitattributes (filter=lfs)
+  files: { path: string; oid: string; downloaded: boolean }[];
+}
+// GET lfs/locks: asks the LFS server (a network call), so only on request
+interface LfsLock { id: string; path: string; owner: string; locked_at: string }
+// → { locks: LfsLock[] }
+// POST lfs { action: 'install' | 'track' | 'untrack' | 'lock' | 'unlock' | 'prune' | 'pull', pattern?, path?, force? }
+
+// --- G6: Git Flow, built in (no git-flow binary); uses git-flow's own config keys ---
+// GET flow
+interface Flow {
+  initialized: boolean;
+  main: string; develop: string;
+  prefixes: { feature: string; release: string; hotfix: string };
+  version_tag: string;
+  active: { kind: 'feature' | 'release' | 'hotfix'; name: string; branch: string }[];
+}
+// POST flow/init   { main, develop, feature, release, hotfix, version_tag }
+// POST flow/start  { kind, name, base? }            → checks out the new branch
+// POST flow/finish { kind, name, tag_message?, keep_branch?: bool }
+//   feature: merge into develop. release, hotfix: merge into main, tag, merge into develop.
+//   Steps already done are skipped, so after resolving a conflict, finish again.
+
+// --- G6: custom commands ---
+// From ~/.braid/commands.toml (the person's own) and the repo's .braid/commands.toml,
+// which runs only after the person has read and trusted that exact file.
+interface CommandInput { id: string; label: string; kind: 'text' | 'checkbox' | 'choice'; options: string[]; default: string }
+interface CustomCommand {
+  id: string; name: string;
+  run: string | null;                 // a shell command, run in the checkout
+  url: string | null;                 // or a URL to open
+  on: 'repo' | 'commit' | 'branch' | 'file';
+  confirm: boolean;
+  inputs: CommandInput[];
+  source: 'user' | 'repo';
+}
+// GET commands
+interface Commands {
+  user: CustomCommand[]; repo: CustomCommand[];
+  user_file: string; repo_file: string | null;
+  repo_trusted: boolean; repo_hash: string | null;  // trust is for this exact content
+  repo_text: string | null;                         // shown before trusting
+  errors: string[];
+}
+// POST commands/trust { hash }
+// POST commands/run { id, source, sha?, branch?, file?, inputs?: Record<string, string> }
+//   Variables in `run` and `url`: ${repo} ${root} ${branch} ${sha} ${file} ${remote} ${input:<id>},
+//   each shell-quoted in `run` and URL-encoded in `url`.
+
+// --- G6: statistics ---
+// GET stats?days=<n>   (no days: all history)
+interface Stats {
+  commits: number; ai_commits: number;
+  first: number | null; last: number | null;        // Unix seconds
+  authors: { name: string; email: string; commits: number }[];   // most first
+  weekdays: number[];                 // 7, Monday first, author's local time
+  hours: number[];                    // 24, author's local time
+  months: { month: string; commits: number; ai: number }[];      // 'YYYY-MM', oldest first
+}
+
+// --- G6: open in, external tools, line history, stale branches, conflict prediction ---
+// POST open { what: 'files' | 'terminal' | 'editor', path?: string, line?: number } → { ok, message }
+// POST external { kind: 'diff' | 'merge', path, from?: 'work' | 'index' | 'commit', sha? }
+//   git difftool / mergetool with the tool git config names; 422 when none is set.
+// GET history?path=&lines=<start>,<end>   → History: the commits that changed those lines
+// GET branches/stale?into=<branch>        → { into: string; merged: string[]; gone: string[] }
+// GET predict?op=merge|cherry-pick|revert&rev=<rev>
+//   → { supported: boolean; clean: boolean; conflicts: string[] }   (git merge-tree, no changes made)
+// POST stash/rename { index, message }
+// POST /v1/init { path, ws? } → { ok, path, added }
+
+// --- G6/G7: the forge behind a repo ---
+// GET forge
+interface Forge {
+  kind: 'github' | 'gitlab' | 'other' | null;
+  host: string | null; owner: string | null; name: string | null;
+  web_url: string | null; remote: string | null;
+  cli: 'gh' | 'glab' | null; installed: boolean; signed_in: boolean | null;
+  links: { pattern: string; url: string }[];   // issue references: a JS regex source and a URL with $1
+}
+
+// --- G7: pull and merge requests, through gh or glab ---
+interface PullRequest {
+  number: number; title: string; head: string; base: string;
+  author: string; state: string; draft: boolean; url: string;
+  updated: string; review: string | null;
+}
+// GET prs?state=open|closed|merged|all → { prs: PullRequest[] }
+// POST pr/create { title, body, base, head, draft } → WriteResult with url
+// POST pr/checkout { number }
+
+// --- G7: AI steps, through the person's own agent CLI (ADR-008) ---
+// GET /v1/ai/agents → { agents: { id: 'claude' | 'codex'; name: string; installed: boolean }[] }
+// POST ai/message { agent, amend?: bool } → { message: string; activity: string }
+//   Reads the staged diff (or the last commit's, to amend); never commits.
+// POST ai/review { agent, base? } → { review: string; activity: string }
+//   Reviews HEAD against base (default: where it forked from the default branch).
+// The agent runs with tools off (Claude Code) or a read-only sandbox (Codex), and
+// BRAID_NO_CAPTURE=1, so Braid's own hooks don't record it as a session.
+```
