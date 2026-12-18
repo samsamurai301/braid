@@ -351,6 +351,14 @@ impl Repo {
         Ok(())
     }
 
+    /// A blob's bytes by SHA; None if there is no such blob.
+    pub fn blob_bytes(&self, sha: &str) -> Result<Option<Vec<u8>>> {
+        if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Invalid(format!("{sha} is not a blob")));
+        }
+        self.run_ok(&["cat-file", "blob", sha])
+    }
+
     /// The object a full ref points at, without peeling tags.
     pub fn ref_object(&self, refname: &str) -> Result<Option<String>> {
         if !refname.starts_with("refs/") {

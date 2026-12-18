@@ -1253,3 +1253,44 @@ fn undo_primitives_move_refs_and_keep_changes() {
     assert_eq!(read(d, "b.txt"), "dirty\n");
     assert!(repo.stash_create().unwrap().is_some());
 }
+
+#[test]
+fn submodules_list_and_update() {
+    let (lib_tmp, _lib) = new_repo();
+    write(lib_tmp.path(), "lib.txt", "lib\n");
+    commit_all(lib_tmp.path(), "lib");
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "1\n");
+    commit_all(d, "one");
+    let url = lib_tmp.path().display().to_string();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(d)
+        .args([
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &url,
+            "vendor/lib",
+        ])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    commit_all(d, "add lib");
+    let subs = repo.submodules().unwrap();
+    assert_eq!(subs.len(), 1);
+    assert_eq!(
+        (subs[0].path.as_str(), subs[0].state.as_str()),
+        ("vendor/lib", "ok")
+    );
+    repo.submodule("sync", &[], quiet()).unwrap();
+    assert!(repo.submodule("explode", &[], quiet()).is_err());
+}

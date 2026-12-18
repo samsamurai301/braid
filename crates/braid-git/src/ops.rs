@@ -990,6 +990,24 @@ impl Repo {
         self.done(out)
     }
 
+    // Submodules ------------------------------------------------------------
+
+    /// `update` (checks out the recorded commits, initialising first),
+    /// `init` or `sync` (copies URLs from `.gitmodules`), for `paths` or
+    /// every submodule.
+    pub fn submodule(&self, action: &str, paths: &[String], live: Live<'_>) -> Result<Outcome> {
+        let mut args: Vec<&str> = match action {
+            "update" => vec!["submodule", "update", "--init", "--recursive", "--progress"],
+            "init" => vec!["submodule", "init"],
+            "sync" => vec!["submodule", "sync", "--recursive"],
+            _ => return Err(Error::Invalid(format!("Submodules can't {action}."))),
+        };
+        args.push("--");
+        args.extend(paths.iter().map(String::as_str));
+        let out = self.write_checked(&args, None, live)?;
+        self.done(out)
+    }
+
     // Ignoring ------------------------------------------------------------
 
     /// Adds a pattern to `.gitignore` at the top of the repo, or to
