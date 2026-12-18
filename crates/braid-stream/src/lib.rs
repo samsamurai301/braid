@@ -217,9 +217,15 @@ pub enum ServerMsg {
     },
     /// Something in a repo changed (a write through Braid, or the index,
     /// HEAD or a ref moved): refetch what you show of it.
-    Repo { ws: String, repo: String },
+    Repo {
+        ws: String,
+        repo: String,
+    },
     /// A git command started, printed, or ended.
-    Activity { ws: String, activity: WireActivity },
+    Activity {
+        ws: String,
+        activity: WireActivity,
+    },
     Error {
         message: String,
     },
