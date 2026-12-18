@@ -184,7 +184,30 @@
     const same = path ? now.find((c) => c.dataset.path === path)?.querySelector<HTMLElement>('.park') : null;
     const next = now[Math.min(at, now.length - 1)]?.querySelector<HTMLElement>('button');
     (same ?? next ?? root?.querySelector<HTMLElement>('.new'))?.focus();
+    if (path) holdFocus = { path, until: Date.now() + HOLD_MS };
   }
+
+  /** How long after an action focus follows its card. */
+  const HOLD_MS = 3000;
+  /** The card focus should stay on while pushed lists settle. */
+  let holdFocus: { path: string; until: number } | null = null;
+
+  // A list pushed just after an action (sometimes from a read that began
+  // before it) can rebuild the card and drop focus to the page. Put it back,
+  // unless the person has moved it somewhere themselves.
+  $effect(() => {
+    void app.worktrees;
+    const k = holdFocus;
+    if (!k || Date.now() > k.until) return;
+    void tick().then(() => {
+      const a = document.activeElement;
+      if (a && a !== document.body) return;
+      cards()
+        .find((c) => c.dataset.path === k.path)
+        ?.querySelector<HTMLElement>('.park')
+        ?.focus();
+    });
+  });
 
   function badgeClass(tone: string): string {
     return tone ? `bd-badge bd-badge--${tone}` : 'bd-badge';
