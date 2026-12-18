@@ -18,6 +18,23 @@ async function open(page: Page, scheme: 'light' | 'dark'): Promise<string[]> {
 }
 
 test.skip(!token, 'set BRAID_TOKEN to run against a live daemon');
+// It walks many views in one go; slow CI machines need the room.
+test.setTimeout(60_000);
+
+/** What the open dialog shows, for failure messages. */
+async function paletteState(page: Page): Promise<unknown> {
+  return page.evaluate(() => {
+    const d = document.querySelector('dialog[open]');
+    const input = d?.querySelector('input');
+    return {
+      open: !!d,
+      name: d?.getAttribute('aria-label') ?? null,
+      value: input instanceof HTMLInputElement ? input.value : null,
+      options: [...(d?.querySelectorAll('[role="option"]') ?? [])].slice(0, 30).map((o) => o.textContent?.trim()),
+      focus: document.activeElement?.outerHTML.slice(0, 120) ?? null,
+    };
+  });
+}
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`the repository view reads history by keyboard in ${scheme}`, async ({ page }) => {
@@ -105,7 +122,14 @@ for (const scheme of ['light', 'dark'] as const) {
     const search = palette.getByRole('combobox');
     await expect(search).toBeFocused();
     await search.fill('Repository statistics');
-    await expect(palette.getByRole('option', { name: 'Repository statistics', exact: true })).toBeVisible();
+    await expect(search).toHaveValue('Repository statistics');
+    await expect(palette.getByRole('option', { name: 'Repository statistics', exact: true }))
+      .toBeVisible()
+      .catch(async (e: unknown) => {
+        // Say what the palette showed instead, so a failure explains itself.
+        console.log('palette state:', JSON.stringify(await paletteState(page)), 'page errors:', JSON.stringify(errors));
+        throw e;
+      });
     await page.keyboard.press('Enter');
     await expect(page.getByRole('region', { name: /^Statistics for / })).toBeVisible();
     await expect(page.getByTestId('stats-commits')).toHaveText(/^\d[\d,]*$/, { timeout: 15_000 });
