@@ -35,6 +35,9 @@ const FALLBACK: Duration = Duration::from_secs(30);
 pub struct Worktrees {
     /// Workspace ID → its worktrees, as last sent.
     lists: Mutex<HashMap<String, Vec<WireWorktree>>>,
+    /// Held for a whole refresh, so a read that started before a park or
+    /// a removal can never land after one that started later.
+    refreshing: Mutex<()>,
     /// The ID of a workspace whose worktrees changed.
     pub changed: broadcast::Sender<String>,
     /// Worktrees (canonical paths) whose setup is running.
@@ -46,6 +49,7 @@ impl Worktrees {
     pub fn new(home: &Path) -> Self {
         Self {
             lists: Mutex::new(HashMap::new()),
+            refreshing: Mutex::new(()),
             changed: broadcast::channel(64).0,
             running: Mutex::new(HashSet::new()),
             logs: home.join("logs").join("setup"),
@@ -98,6 +102,7 @@ pub fn start(app: Arc<AppState>, handle: Arc<WsHandle>) {
 /// Reads every repo's worktrees, watches their folders, and tells clients
 /// if anything changed. Blocking.
 pub fn refresh(app: &AppState, handle: &WsHandle) {
+    let _one_at_a_time = lock(&app.worktrees.refreshing);
     let repos: Vec<RepoInfo> = handle
         .lock()
         .ws
