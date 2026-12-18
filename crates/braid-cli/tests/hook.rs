@@ -20,13 +20,17 @@ fn hook(home: &Path, port: u16, args: &[&str], stdin: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
+    feed(&mut child, stdin.as_bytes());
     child.wait_with_output().unwrap()
+}
+
+/// Writes the payload. A hook may exit without reading it (bad arguments,
+/// an agent braidd started itself), so a broken pipe is fine; nothing else
+/// is.
+fn feed(child: &mut std::process::Child, bytes: &[u8]) {
+    if let Err(e) = child.stdin.take().unwrap().write_all(bytes) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
 }
 
 #[test]
@@ -117,12 +121,7 @@ fn agents_braid_started_itself_are_not_recorded() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.as_bytes())
-        .unwrap();
+    feed(&mut child, payload.as_bytes());
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert!(!tmp.path().join("braid/spool/hooks.jsonl").exists());
