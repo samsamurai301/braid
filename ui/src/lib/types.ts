@@ -1,3 +1,5 @@
+import type { Activity } from './repo/types.ts';
+
 export type Kind = 'workspace' | 'group' | 'repo' | 'package' | 'folder' | 'file';
 
 /** x, y, width, height in world units. */
@@ -100,6 +102,11 @@ export type ServerMsg =
   | { t: 'nodes'; ws: string; version: number; nodes: MapNode[] }
   | { t: 'sessions'; ws: string; sessions: Session[] }
   | { t: 'worktrees'; ws: string; worktrees: Worktree[] }
+  /** Something in a repo changed (a write, or the index, HEAD or a ref
+   * moved): views showing it fetch again. */
+  | { t: 'repo'; ws: string; repo: string }
+  /** A git command braidd runs for the git client started, printed or ended. */
+  | { t: 'activity'; ws: string; activity: Activity }
   | { t: 'error'; message: string };
 
 export type ClientMsg =

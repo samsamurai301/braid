@@ -16,11 +16,12 @@
     label: string;
     detail?: string;
     hint?: string;
-    kind: Kind | 'action';
+    kind: Kind | 'action' | 'git';
     run(): void;
   }
 
-  const icons: Record<Kind | 'action', typeof File> = {
+  const icons: Record<Kind | 'action' | 'git', typeof File> = {
+    git: GitBranch,
     workspace: Layers,
     group: Layers,
     repo: GitBranch,
@@ -41,6 +42,9 @@
 
   const actions = $derived.by((): Item[] => {
     const list: Item[] = [
+      app.view === 'repo'
+        ? { id: 'a:map', label: 'Show the map', hint: 'g m', kind: 'action', run: () => app.openMap() }
+        : { id: 'a:repo', label: 'Open the repository view', detail: 'Branches, commits, changes: the git client.', hint: 'g r', kind: 'action', run: () => app.openRepo() },
       { id: 'a:changes', label: 'Changes lens', hint: '1', kind: 'action', run: () => (app.lens = 'changes') },
       { id: 'a:ai', label: 'AI share lens', hint: '2', kind: 'action', run: () => (app.lens = 'ai') },
       {
@@ -122,9 +126,16 @@
     return list;
   });
 
+  /** The Repository view's git actions, while it's open. */
+  const git = $derived<Item[]>(app.repoActions.map((a) => ({ ...a, kind: 'git' as const })));
+
   const items = $derived.by((): Item[] => {
     const q = query.trim().toLowerCase();
     if (app.paletteMode === 'workspaces' && !q) return actions.filter((a) => a.kind === 'workspace');
+    if (app.paletteMode === 'repo') {
+      const all = [...git, ...actions];
+      return q ? all.filter((a) => a.label.toLowerCase().includes(q) || a.detail?.toLowerCase().includes(q)) : git;
+    }
     const matched = q ? actions.filter((a) => a.label.toLowerCase().includes(q)) : actions;
     const found: Item[] = hits.map((h) => ({
       id: h.id,
@@ -153,7 +164,7 @@
     const ws = app.ws;
     active = 0;
     if (timer) clearTimeout(timer);
-    if (!q || !ws) {
+    if (!q || !ws || app.paletteMode === 'repo') {
       hits = [];
       searching = false;
       return;
@@ -200,7 +211,7 @@
 
 <dialog
   bind:this={dialog}
-  aria-label="Fly to"
+  aria-label={app.paletteMode === 'repo' ? 'Git actions' : 'Fly to'}
   onclose={() => (app.palette = false)}
   onclick={(e) => {
     if (e.target === dialog) app.palette = false;
@@ -213,7 +224,11 @@
         bind:this={input}
         bind:value={query}
         onkeydown={onKeydown}
-        placeholder={app.paletteMode === 'workspaces' ? 'Open a workspace' : 'Fly to a file, folder or repo'}
+        placeholder={app.paletteMode === 'workspaces'
+          ? 'Open a workspace'
+          : app.paletteMode === 'repo'
+            ? 'Run a git action or check out a branch'
+            : 'Fly to a file, folder or repo'}
         role="combobox"
         aria-expanded="true"
         aria-controls="palette-list"
@@ -240,7 +255,7 @@
           <span class="icon"><Icon size={16} strokeWidth={1.5} aria-hidden="true" /></span>
           <span class="text">
             <span class="label">{item.label}</span>
-            {#if item.detail}<span class="detail" class:mono={item.kind !== 'action'}>{item.detail}</span>{/if}
+            {#if item.detail}<span class="detail" class:mono={item.kind !== 'action' && item.kind !== 'git'}>{item.detail}</span>{/if}
           </span>
           {#if item.hint}<kbd class="bd-kbd">{item.hint}</kbd>{/if}
         </li>

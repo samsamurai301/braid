@@ -4,11 +4,23 @@ import { api, currentToken, signIn } from './api.ts';
 import { Graph } from './graph.ts';
 import type { LensId } from './map/lens.ts';
 import { Stream, type StreamStatus } from './stream.ts';
+import type { Activity } from './repo/types.ts';
 import type { FolderPreview, FolderSuggestion, ServerMsg, Session, WorkspaceInfo, Worktree } from './types.ts';
 
 export type Theme = 'system' | 'light' | 'dark';
 export type AgentsTab = 'inbox' | 'fleet' | 'worktrees';
 export type Phase = 'starting' | 'signin' | 'expired' | 'unreachable' | 'empty' | 'ready';
+/** The map is home; the Repository view is the git client beside it. */
+export type View = 'map' | 'repo';
+
+/** A git action the Repository view offers the palette. */
+export interface PaletteAction {
+  id: string;
+  label: string;
+  detail?: string;
+  hint?: string;
+  run(): void;
+}
 
 export interface MapControls {
   flyTo(id: string): void;
@@ -44,8 +56,21 @@ class App {
   panel = $state(false);
   palette = $state(false);
   theme = $state<Theme>(loadTheme());
-  /** The palette opens on workspaces instead of search. */
-  paletteMode = $state<'search' | 'workspaces'>('search');
+  /** The palette opens on workspaces, or on git actions, instead of search. */
+  paletteMode = $state<'search' | 'workspaces' | 'repo'>('search');
+  view = $state<View>('map');
+  /** The repo the Repository view shows (a repo node ID), and the linked
+   * worktree of it, by path, when not its main checkout. */
+  repo = $state<string | null>(null);
+  repoWt = $state<string | null>(null);
+  /** Bumps for every `repo` frame: { repo, n }. */
+  repoPulse = $state<{ repo: string; n: number }>({ repo: '', n: 0 });
+  /** Git commands braidd ran in this workspace, newest first. */
+  activities = $state<Activity[]>([]);
+  /** Set by the Repository view while it's open. */
+  repoActions = $state<PaletteAction[]>([]);
+  /** What the Repository view should show when it opens (`g c`, `g h`). */
+  repoIntent = $state<'changes' | 'history' | null>(null);
   /** Agent sessions in this workspace, as the daemon last sent them. */
   sessions = $state<Session[]>([]);
   /** Worktrees of this workspace's repos, as the daemon last sent them. */
@@ -112,7 +137,12 @@ class App {
     this.panel = false;
     this.sessions = [];
     this.worktrees = [];
+    this.activities = [];
     this.session = null;
+    if (this.ws !== id) {
+      this.repo = null;
+      this.repoWt = null;
+    }
     this.ws = id;
     this.phase = 'ready';
     this.rev++;
@@ -139,6 +169,14 @@ class App {
       if (msg.ws === this.ws) this.worktrees = msg.worktrees;
       return;
     }
+    if (msg.t === 'repo') {
+      if (msg.ws === this.ws) this.repoPulse = { repo: msg.repo, n: this.repoPulse.n + 1 };
+      return;
+    }
+    if (msg.t === 'activity') {
+      if (msg.ws === this.ws) this.noteActivity(msg.activity);
+      return;
+    }
     if (this.graph.apply(msg) === 'gap') {
       this.stream?.resync();
       return;
@@ -152,6 +190,29 @@ class App {
       this.select(target);
       this.controls?.flyTo(target);
     }
+  }
+
+  /** Adds or updates an activity, newest first; keeps the last 200. */
+  noteActivity(a: Activity): void {
+    const rest = this.activities.filter((x) => x.id !== a.id);
+    this.activities = [a, ...rest].sort((x, y) => y.started - x.started).slice(0, 200);
+  }
+
+  /** Opens the Repository view, on a repo when given; else on the repo
+   * picked on the map, the one shown last, or the first. */
+  openRepo(repo?: string | null, wt: string | null = null): void {
+    const repos = (this.workspace?.repos ?? []).filter((r) => !r.error);
+    const picked = this.selected ? this.graph.lineage(this.selected).find((n) => n.kind === 'repo')?.id : undefined;
+    const want = repo ?? (picked && repos.some((r) => r.id === picked) ? picked : null) ?? this.repo ?? repos[0]?.id ?? null;
+    if (want !== this.repo || repo !== undefined) this.repoWt = wt;
+    this.repo = want;
+    this.view = 'repo';
+    this.panel = false;
+  }
+
+  /** Back to the map. */
+  openMap(): void {
+    this.view = 'map';
   }
 
   /** Asks for the children of containers not loaded yet. */

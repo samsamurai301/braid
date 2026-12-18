@@ -1,0 +1,670 @@
+<script lang="ts">
+  // Local changes: conflicts first, then unstaged and staged files (stage
+  // and unstage by key, button, double click or drag), the diff of the
+  // file picked with line and hunk staging, and the commit box.
+  import { tick } from 'svelte';
+  import { discard, push, stashPush } from '../actions.ts';
+  import { failure } from '../api.ts';
+  import { listMove } from '../keys.ts';
+  import { changeMenu } from '../menus.ts';
+  import { repo } from '../store.svelte.ts';
+  import {
+    conflicted,
+    joinMessage,
+    plural,
+    recentMessages,
+    rememberMessage,
+    splitMessage,
+    splitPath,
+    staged,
+    statusLetter,
+    statusWord,
+    unstaged,
+  } from '../text.ts';
+  import type { DiffFile, FileStatus } from '../types.ts';
+  import DiffView from './DiffView.svelte';
+
+  type Side = 'work' | 'index';
+
+  let picks = $state<{ work: Set<string>; index: Set<string> }>({ work: new Set(), index: new Set() });
+  let anchor = $state<{ work: string | null; index: string | null }>({ work: null, index: null });
+  let subject = $state('');
+  let body = $state('');
+  let amend = $state(false);
+  let signoff = $state(false);
+  let sign = $state<'config' | 'yes' | 'no'>('config');
+  let noVerify = $state(false);
+  let committing = $state(false);
+  let diff = $state.raw<DiffFile | null>(null);
+  let diffError = $state<string | null>(null);
+  let full = $state(false);
+  let dragFrom = $state<Side | null>(null);
+
+  const work = $derived(unstaged(repo.files));
+  const index = $derived(staged(repo.files));
+  const conflicts = $derived(conflicted(repo.files));
+  const recent = $derived(repo.api ? recentMessages(repo.api.repo) : []);
+  const head = $derived(repo.state?.head);
+  const up = $derived(repo.state?.upstream ?? null);
+  const pushed = $derived(amend && !!up && up.ahead === 0 && !up.gone);
+  const canCommit = $derived(!!subject.trim() && (index.length > 0 || amend) && !committing && !repo.state?.counts.conflicted);
+
+  const sideOf = (f: FileStatus, side: Side): FileStatus['work'] => (side === 'work' ? (f.index === '?' ? '?' : f.work) : f.index);
+  const listOf = (side: Side): FileStatus[] => (side === 'work' ? work : index);
+
+  // Pick the first file when nothing is picked, or the pick went away.
+  $effect(() => {
+    const c = repo.change;
+    const inList = c && listOf(c.from).some((f) => f.path === c.path);
+    if (inList) return;
+    const first = work[0] ? { path: work[0].path, from: 'work' as const } : index[0] ? { path: index[0].path, from: 'index' as const } : null;
+    if (c && !inList) {
+      // Staged or unstaged whole: follow it to the other list.
+      const other: Side = c.from === 'work' ? 'index' : 'work';
+      if (listOf(other).some((f) => f.path === c.path)) {
+        repo.change = { path: c.path, from: other };
+        return;
+      }
+    }
+    repo.change = first;
+  });
+
+  $effect(() => {
+    const api = repo.api;
+    const c = repo.change;
+    const q = { ws: repo.ws, context: repo.context, full };
+    void repo.version;
+    if (!api || !c) {
+      diff = null;
+      return;
+    }
+    let gone = false;
+    diffError = null;
+    api
+      .diff({ from: c.from, path: c.path, ...q })
+      .then((d) => {
+        if (!gone) diff = d.files.find((f) => f.path === c.path) ?? d.files[0] ?? null;
+      })
+      .catch((e: unknown) => {
+        if (!gone) diffError = failure(e).message;
+      });
+    return () => {
+      gone = true;
+    };
+  });
+
+  // Amending starts from the last commit's message.
+  $effect(() => {
+    if (!amend || subject.trim() || !head?.sha || !repo.api) return;
+    void repo.api.commit(head.sha).then((d) => {
+      if (amend && !subject.trim()) {
+        subject = d.subject;
+        body = d.body.trim();
+      }
+    });
+  });
+
+  function select(side: Side, path: string, e?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }): void {
+    const list = listOf(side);
+    const set = new Set(e?.metaKey || e?.ctrlKey ? picks[side] : []);
+    const a = anchor[side];
+    if (e?.shiftKey && a) {
+      const i = list.findIndex((f) => f.path === a);
+      const j = list.findIndex((f) => f.path === path);
+      if (i >= 0 && j >= 0) for (const f of list.slice(Math.min(i, j), Math.max(i, j) + 1)) set.add(f.path);
+    } else if ((e?.metaKey || e?.ctrlKey) && set.has(path)) set.delete(path);
+    else set.add(path);
+    if (!e?.shiftKey) anchor = { ...anchor, [side]: path };
+    picks = { ...picks, [side]: set, [side === 'work' ? 'index' : 'work']: new Set<string>() };
+    full = false;
+    repo.change = { path, from: side };
+  }
+
+  /** The files an action applies to: the picked ones, else the current. */
+  function chosen(side: Side): string[] {
+    const set = picks[side];
+    if (set.size) return [...set];
+    return repo.change?.from === side ? [repo.change.path] : [];
+  }
+
+  async function stage(paths: string[]): Promise<void> {
+    if (!paths.length) return;
+    await repo.write(paths.length === 1 ? 'Stage' : `Stage ${paths.length} files`, 'stage', { paths });
+    picks = { ...picks, work: new Set() };
+  }
+
+  async function unstage(paths: string[]): Promise<void> {
+    if (!paths.length) return;
+    await repo.write(paths.length === 1 ? 'Unstage' : `Unstage ${paths.length} files`, 'unstage', { paths });
+    picks = { ...picks, index: new Set() };
+  }
+
+  function listKey(side: Side, e: KeyboardEvent): void {
+    const list = listOf(side);
+    const at = list.findIndex((f) => f.path === repo.change?.path && repo.change?.from === side);
+    const next = listMove(e.key, at, list.length);
+    if (next !== null && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      const f = list[next];
+      if (f) {
+        select(side, f.path, { shiftKey: e.shiftKey });
+        document.getElementById(`ch-${side}-${CSS.escape(f.path)}`)?.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if ((e.key === 's' || e.key === 'Enter' || e.key === ' ') && side === 'work') {
+      e.preventDefault();
+      e.stopPropagation();
+      void stage(chosen('work'));
+    } else if ((e.key === 'u' || e.key === 'Enter' || e.key === ' ') && side === 'index') {
+      e.preventDefault();
+      e.stopPropagation();
+      void unstage(chosen('index'));
+    } else if (e.key === 'x' && side === 'work') {
+      e.preventDefault();
+      e.stopPropagation();
+      discard(chosen('work'));
+    } else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      e.preventDefault();
+      const c = repo.change;
+      if (!c || c.from !== side) return;
+      const f = list.find((x) => x.path === c.path);
+      const el = document.getElementById(`ch-${side}-${CSS.escape(c.path)}`);
+      if (f && el) repo.openMenu(c.path, changeMenu(c.path, side, f.index === '?'), el);
+    }
+  }
+
+  async function commit(andPush: boolean): Promise<void> {
+    if (!canCommit) return;
+    committing = true;
+    const message = joinMessage(subject, body);
+    try {
+      const r = await repo.write(
+        amend ? 'Amend' : 'Commit',
+        'commit',
+        {
+          message,
+          amend,
+          signoff,
+          sign: sign === 'config' ? null : sign === 'yes',
+          no_verify: noVerify,
+        },
+        amend ? 'Amended the last commit.' : `Committed ${plural(index.length, 'file')}.`,
+      );
+      if (!r) return;
+      if (repo.api) rememberMessage(repo.api.repo, message);
+      subject = '';
+      body = '';
+      amend = false;
+      if (andPush) {
+        const u = repo.state?.upstream;
+        const branch = repo.state?.head.branch;
+        const remote = u ? (repo.refs?.remotes.find((x) => u.name.startsWith(`${x.name}/`))?.name ?? null) : null;
+        if (u && branch && remote) {
+          await repo.write(
+            'Push',
+            'push',
+            { remote, branch, to: u.name.slice(remote.length + 1), force: 'no', tags: false, set_upstream: false },
+            `Pushed to ${u.name}.`,
+          );
+        } else push();
+      }
+    } finally {
+      committing = false;
+    }
+  }
+
+  function messageKey(e: KeyboardEvent): void {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      void commit(e.shiftKey);
+    }
+  }
+
+  function useRecent(m: string): void {
+    const s = splitMessage(m);
+    subject = s.subject;
+    body = s.body;
+    void tick().then(() => document.getElementById('commit-subject')?.focus());
+  }
+
+  function drop(to: Side): void {
+    const from = dragFrom;
+    dragFrom = null;
+    if (!from || from === to) return;
+    if (to === 'index') void stage(chosen('work'));
+    else void unstage(chosen('index'));
+  }
+</script>
+
+{#snippet list(side: Side, files: FileStatus[])}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <ul
+    role="listbox"
+    aria-label={side === 'work' ? 'Unstaged files' : 'Staged files'}
+    aria-multiselectable="true"
+    tabindex="0"
+    class:over={dragFrom && dragFrom !== side}
+    aria-activedescendant={repo.change?.from === side ? `ch-${side}-${repo.change.path}` : undefined}
+    onkeydown={(e) => listKey(side, e)}
+    ondragover={(e) => {
+      if (dragFrom && dragFrom !== side) e.preventDefault();
+    }}
+    ondrop={(e) => {
+      e.preventDefault();
+      drop(side);
+    }}
+  >
+    {#each files as f (f.path)}
+      {@const code = sideOf(f, side)}
+      {@const sp = splitPath(f.path)}
+      {@const cur = repo.change?.from === side && repo.change.path === f.path}
+      <li
+        id="ch-{side}-{f.path}"
+        role="option"
+        tabindex="-1"
+        aria-selected={picks[side].has(f.path) || cur}
+        aria-label="{statusWord(code)}: {f.path}"
+        class:cur
+        class:picked={picks[side].has(f.path)}
+        draggable="true"
+        ondragstart={(e) => {
+          if (!picks[side].has(f.path)) select(side, f.path);
+          dragFrom = side;
+          e.dataTransfer?.setData('text/plain', f.path);
+        }}
+        ondragend={() => (dragFrom = null)}
+        onclick={(e) => select(side, f.path, e)}
+        ondblclick={() => (side === 'work' ? void stage([f.path]) : void unstage([f.path]))}
+        oncontextmenu={(e) => {
+          e.preventDefault();
+          select(side, f.path);
+          repo.openMenu(f.path, changeMenu(f.path, side, f.index === '?'), { x: e.clientX, y: e.clientY });
+        }}
+        onkeydown={() => {}}
+      >
+        <span class="st st-{statusLetter(code)}" aria-hidden="true">{statusLetter(code)}</span>
+        <span class="name" title={f.orig ? `${f.orig} → ${f.path}` : f.path}><span class="dir">{sp.dir}</span>{sp.name}</span>
+        <button
+          class="act bd-btn bd-btn--sm bd-btn--ghost"
+          tabindex="-1"
+          aria-label="{side === 'work' ? 'Stage' : 'Unstage'} {f.path}"
+          onclick={(e) => {
+            e.stopPropagation();
+            if (side === 'work') void stage([f.path]);
+            else void unstage([f.path]);
+          }}>{side === 'work' ? 'Stage' : 'Unstage'}</button
+        >
+      </li>
+    {:else}
+      <li class="none" role="presentation">{side === 'work' ? 'Nothing unstaged.' : 'Nothing staged yet.'}</li>
+    {/each}
+  </ul>
+{/snippet}
+
+<section class="changes" aria-label="Local changes">
+  <div class="left">
+    {#if conflicts.length}
+      <div class="block conflicts">
+        <h3>Conflicts <span class="n">{conflicts.length}</span></h3>
+        <ul class="plain">
+          {#each conflicts as f (f.path)}
+            <li>
+              <span class="st st-U" aria-hidden="true">U</span>
+              <span class="name">{f.path}</span>
+              <button
+                class="bd-btn bd-btn--sm"
+                onclick={() => {
+                  repo.path = f.path;
+                  repo.mode = 'conflict';
+                }}>Resolve</button
+              >
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
+    <div class="block">
+      <h3>
+        Unstaged <span class="n">{work.length}</span>
+        <span class="grow"></span>
+        {#if work.length}
+          <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => stashPush()}>Stash</button>
+          <button class="bd-btn bd-btn--sm" onclick={() => void repo.write('Stage all', 'stage', { paths: [], all: true })}>
+            Stage all
+          </button>
+        {/if}
+      </h3>
+      {@render list('work', work)}
+    </div>
+    <div class="block">
+      <h3>
+        Staged <span class="n">{index.length}</span>
+        <span class="grow"></span>
+        {#if index.length}
+          <button class="bd-btn bd-btn--sm" onclick={() => void repo.write('Unstage all', 'unstage', { paths: [], all: true })}>
+            Unstage all
+          </button>
+        {/if}
+      </h3>
+      {@render list('index', index)}
+    </div>
+
+    <form
+      class="commit"
+      aria-label="Commit"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void commit(false);
+      }}
+    >
+      {#if head?.detached}
+        <p class="warn" role="note">You’re not on a branch: this commit won’t be on any branch until you create one.</p>
+      {/if}
+      {#if pushed}
+        <p class="warn" role="note">The last commit is on {up?.name} already. Amending rewrites it, so you’d need to force push.</p>
+      {/if}
+      <label class="subject">
+        <span class="sr-only">Subject</span>
+        <input
+          id="commit-subject"
+          type="text"
+          placeholder={amend ? 'Subject of the amended commit' : 'Subject: what this commit does'}
+          bind:value={subject}
+          onkeydown={messageKey}
+          spellcheck="true"
+          autocomplete="off"
+          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-describedby="subject-count"
+        />
+        <span id="subject-count" class="count" class:long={subject.length > 72}>
+          {subject.length}<span class="sr-only"> characters{subject.length > 72 ? ', long subjects are cut off in many tools' : ''}</span>
+        </span>
+      </label>
+      <label>
+        <span class="sr-only">Description</span>
+        <textarea rows="3" placeholder="Description (optional)" bind:value={body} onkeydown={messageKey} spellcheck="true"></textarea>
+      </label>
+      <div class="opts">
+        <label><input type="checkbox" bind:checked={amend} /> Amend last commit</label>
+        <label><input type="checkbox" bind:checked={signoff} /> Sign off</label>
+        <label><input type="checkbox" bind:checked={noVerify} /> Skip hooks</label>
+        <label class="sel">
+          <span class="sr-only">Signing</span>
+          <select bind:value={sign}>
+            <option value="config">Sign as configured</option>
+            <option value="yes">Sign this commit</option>
+            <option value="no">Don’t sign</option>
+          </select>
+        </label>
+        {#if recent.length}
+          <label class="sel">
+            <span class="sr-only">Recent messages</span>
+            <select
+              value=""
+              onchange={(e) => {
+                if (e.currentTarget.value) useRecent(e.currentTarget.value);
+                e.currentTarget.value = '';
+              }}
+            >
+              <option value="">Recent messages</option>
+              {#each recent as m (m)}<option value={m}>{m.split('\n')[0]}</option>{/each}
+            </select>
+          </label>
+        {/if}
+      </div>
+      <div class="buttons">
+        <button type="submit" class="bd-btn bd-btn--primary" aria-disabled={canCommit ? undefined : 'true'}>
+          {committing ? 'Committing…' : amend ? 'Amend last commit' : `Commit ${plural(index.length, 'file')}`}
+          <kbd class="bd-kbd">⌘↵</kbd>
+        </button>
+        <button type="button" class="bd-btn" aria-disabled={canCommit ? undefined : 'true'} onclick={() => void commit(true)}>
+          Commit and push
+        </button>
+      </div>
+      {#if !index.length && !amend && subject.trim()}
+        <p class="hint">Stage the changes to commit first.</p>
+      {/if}
+    </form>
+  </div>
+
+  <div class="right">
+    {#if diffError}
+      <p class="msg" role="alert">{diffError}</p>
+    {:else if diff && repo.change}
+      <DiffView
+        file={diff}
+        side={repo.change.from}
+        oldRev={repo.change.from === 'work' ? 'INDEX' : (repo.state?.head.sha ?? null)}
+        newRev={repo.change.from === 'work' ? 'WORK' : 'INDEX'}
+        onLoadAll={() => (full = true)}
+      />
+    {:else if !repo.files.length}
+      <div class="clean">
+        <p class="big">Nothing to commit.</p>
+        <p class="msg">The working tree matches {head?.branch ?? 'HEAD'}.</p>
+      </div>
+    {:else}
+      <p class="msg">Pick a file to see its changes.</p>
+    {/if}
+  </div>
+</section>
+
+<style>
+  .changes {
+    display: grid;
+    grid-template-columns: minmax(260px, 380px) minmax(0, 1fr);
+    min-height: 0;
+    min-width: 0;
+  }
+  .left {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--line);
+    background: var(--surface-raised);
+  }
+  .block {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1 1 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .conflicts {
+    flex: 0 0 auto;
+    max-height: 30%;
+  }
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    font: var(--label);
+    color: var(--ink-muted);
+    text-transform: none;
+  }
+  .grow {
+    flex: 1;
+  }
+  .n {
+    font: var(--code-sm);
+    color: var(--ink-faint);
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 var(--space-1);
+    overflow: auto;
+    flex: 1;
+    min-height: 40px;
+    outline: none;
+    scrollbar-color: var(--line-strong) transparent;
+    scrollbar-width: thin;
+  }
+  ul.over {
+    box-shadow: inset 0 0 0 var(--stroke-strong) var(--accent);
+  }
+  ul:focus-visible li.cur {
+    box-shadow: inset 0 0 0 var(--stroke-strong) var(--accent);
+  }
+  li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 28px;
+    padding: 0 var(--space-2) 0 var(--space-3);
+    font: var(--body-sm);
+  }
+  li[role='option']:hover {
+    background: var(--surface-sunken);
+  }
+  li.picked,
+  li.cur {
+    background: var(--accent-soft);
+  }
+  .plain li {
+    min-height: 32px;
+  }
+  .st {
+    flex: none;
+    width: 14px;
+    text-align: center;
+    font: 600 var(--code-sm-size) / 1 var(--font-mono);
+    color: var(--ink-muted);
+  }
+  .st-A,
+  .st-N {
+    color: var(--ok);
+  }
+  .st-D {
+    color: var(--crit);
+  }
+  .st-U {
+    color: var(--warn);
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+    font: var(--code-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dir {
+    color: var(--ink-muted);
+  }
+  .act {
+    visibility: hidden;
+  }
+  li:hover .act,
+  li.cur .act {
+    visibility: visible;
+  }
+  .none {
+    color: var(--ink-muted);
+    padding: var(--space-2) var(--space-3);
+  }
+  .commit {
+    flex: none;
+    display: grid;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    background: var(--surface);
+  }
+  .subject {
+    position: relative;
+    display: block;
+  }
+  input[type='text'],
+  textarea,
+  select {
+    width: 100%;
+    font: var(--body-sm);
+    color: var(--ink);
+    background: var(--surface-raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    padding: var(--space-2) var(--space-3);
+  }
+  input[type='text'] {
+    padding-right: 44px;
+    font-weight: 600;
+  }
+  textarea {
+    resize: vertical;
+    min-height: 56px;
+    display: block;
+  }
+  select {
+    padding: 0 var(--space-2);
+    height: 26px;
+    width: auto;
+    max-width: 180px;
+  }
+  .count {
+    position: absolute;
+    right: var(--space-3);
+    top: 50%;
+    transform: translateY(-50%);
+    font: var(--code-sm);
+    color: var(--ink-faint);
+  }
+  .count.long {
+    color: var(--warn);
+  }
+  .opts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    font: var(--body-sm);
+  }
+  .opts label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .opts input {
+    accent-color: var(--accent);
+  }
+  .buttons {
+    display: flex;
+    gap: var(--space-2);
+  }
+  .buttons [aria-disabled='true'] {
+    opacity: 0.55;
+    cursor: default;
+  }
+  .warn {
+    margin: 0;
+    font: var(--body-sm);
+    color: var(--warn);
+  }
+  .hint {
+    margin: 0;
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  .right {
+    display: grid;
+    min-height: 0;
+    min-width: 0;
+    background: var(--surface-raised);
+  }
+  .msg {
+    margin: var(--space-4);
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  .clean {
+    align-self: center;
+    justify-self: center;
+    text-align: center;
+  }
+  .big {
+    margin: 0;
+    font: var(--title);
+  }
+</style>

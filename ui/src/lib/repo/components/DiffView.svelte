@@ -1,0 +1,760 @@
+<script lang="ts">
+  // One file's diff: inline or side by side, +/- marks as well as colour,
+  // changed words highlighted, whitespace and context controls, find, and
+  // n / N between hunks. In Local changes, lines and hunks can be picked
+  // and staged, unstaged or discarded.
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronUp from '@lucide/svelte/icons/chevron-up';
+  import { tick } from 'svelte';
+  import { discard as discardFiles } from '../actions.ts';
+  import {
+    countLines,
+    countSelected,
+    findLines,
+    hunkPairs,
+    hunkWords,
+    isImagePath,
+    lineKey,
+    markMatches,
+    rangeKeys,
+    selectable,
+    selectionPairs,
+    sideBySide,
+    stepHunk,
+    type Span,
+  } from '../diff.ts';
+  import { typing } from '../keys.ts';
+  import { repo, savePref } from '../store.svelte.ts';
+  import { linesLabel, plural, statusWord } from '../text.ts';
+  import type { DiffFile, DiffLine, Whitespace } from '../types.ts';
+
+  let {
+    file,
+    side = null,
+    oldRev = null,
+    newRev = null,
+    onLoadAll,
+    label,
+  }: {
+    file: DiffFile;
+    /** Local changes: `work` stages or discards, `index` unstages. */
+    side?: 'work' | 'index' | null;
+    /** Revisions for image diffs (a SHA, `INDEX` or `WORK`). */
+    oldRev?: string | null;
+    newRev?: string | null;
+    onLoadAll?: () => void;
+    /** What this diff is, for screen readers. */
+    label?: string;
+  } = $props();
+
+  let sel = $state<Set<string>>(new Set());
+  let anchor = $state<[number, number] | null>(null);
+  let cursor = $state<[number, number] | null>(null);
+  let hunkAt = $state(-1);
+  let find = $state('');
+  let findAt = $state(0);
+  let body = $state<HTMLElement>();
+  let images = $state<{ old: string | null; new: string | null; error: string | null }>({ old: null, new: null, error: null });
+  let imageMode = $state<'side' | 'swipe' | 'onion'>('side');
+  let swipe = $state(50);
+  let onion = $state(50);
+
+  const words = $derived(file.hunks.map((h) => hunkWords(h)));
+  const counts = $derived(countLines(file));
+  const pairs = $derived(selectionPairs(sel));
+  const picked = $derived(countSelected(file, pairs));
+  const hits = $derived(findLines(file, find.trim()));
+  const showImage = $derived(file.image || (file.binary && isImagePath(file.path)));
+
+  // A different file, or the same file changed: drop the selection.
+  $effect(() => {
+    void file.key;
+    sel = new Set();
+    anchor = null;
+    cursor = null;
+    hunkAt = -1;
+    findAt = 0;
+  });
+
+  // Image diffs fetch both sides' bytes.
+  $effect(() => {
+    if (!showImage || !repo.api) return;
+    const api = repo.api;
+    const oldPath = file.orig ?? file.path;
+    const wantOld = file.status !== 'A' && oldRev;
+    const wantNew = file.status !== 'D' && newRev;
+    let gone = false;
+    const urls: string[] = [];
+    images = { old: null, new: null, error: null };
+    void Promise.all([wantOld ? api.blob(oldRev as string, oldPath) : null, wantNew ? api.blob(newRev as string, file.path) : null])
+      .then(([o, n]) => {
+        if (o) urls.push(o);
+        if (n) urls.push(n);
+        if (!gone) images = { old: o, new: n, error: null };
+      })
+      .catch(() => {
+        if (!gone) images = { old: null, new: null, error: 'Braid couldn’t load this image.' };
+      });
+    return () => {
+      gone = true;
+      for (const u of urls) URL.revokeObjectURL(u);
+    };
+  });
+
+  function setLayout(l: 'inline' | 'split'): void {
+    repo.diffLayout = l;
+    savePref('braid.diff-layout', l);
+  }
+
+  function toggle(h: number, l: number, e?: MouseEvent | KeyboardEvent): void {
+    if (!side) return;
+    const line = file.hunks[h]?.lines[l];
+    if (!selectable(line)) return;
+    const k = lineKey(h, l);
+    const next = new Set(sel);
+    if (e?.shiftKey && anchor) {
+      for (const key of rangeKeys(file, anchor, [h, l])) next.add(key);
+    } else if (next.has(k)) next.delete(k);
+    else next.add(k);
+    sel = next;
+    anchor = [h, l];
+    cursor = [h, l];
+  }
+
+  /** The selected lines, else the hunk under the cursor or picked by n/N. */
+  function target(): { lines: [number, number][]; what: string } | null {
+    if (pairs.length) return { lines: pairs, what: linesLabel('', pairs.length).trim() };
+    const h = cursor?.[0] ?? hunkAt;
+    if (h < 0 || !file.hunks[h]) return null;
+    return { lines: hunkPairs(file, h), what: 'this hunk' };
+  }
+
+  async function apply(action: 'stage' | 'unstage' | 'discard', lines: [number, number][], what: string): Promise<void> {
+    if (!lines.length) return;
+    const run = async (): Promise<void> => {
+      const r = await repo.write(
+        action === 'stage' ? 'Stage lines' : action === 'unstage' ? 'Unstage lines' : 'Discard lines',
+        'lines',
+        { path: file.path, from: side, action, key: file.key, lines, context: repo.context, ws: repo.ws },
+      );
+      if (r) sel = new Set();
+    };
+    if (action === 'discard') {
+      const n = countSelected(file, lines);
+      repo.confirm(
+        'Discard lines',
+        `Discard ${plural(n.added + n.removed, 'changed line')} in ${file.path}? Braid keeps a copy, so you can undo it.`,
+        `Discard ${what}`,
+        run,
+      );
+    } else await run();
+  }
+
+  function hunkAction(h: number, action: 'stage' | 'unstage' | 'discard'): void {
+    void apply(action, hunkPairs(file, h), 'this hunk');
+  }
+
+  async function go(h: number): Promise<void> {
+    hunkAt = h;
+    await tick();
+    body?.querySelector<HTMLElement>(`[data-hunk="${h}"]`)?.scrollIntoView({ block: 'start' });
+  }
+
+  async function findNext(dir: 1 | -1): Promise<void> {
+    if (!hits.length) return;
+    findAt = (findAt + dir + hits.length) % hits.length;
+    const [h, l] = hits[findAt] as [number, number];
+    await tick();
+    body?.querySelector<HTMLElement>(`[data-line="${h}:${l}"]`)?.scrollIntoView({ block: 'center' });
+  }
+
+  function onWindowKey(e: KeyboardEvent): void {
+    if (e.defaultPrevented || typing(e.target) || repo.dialog || repo.menu || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'n' || e.key === 'N') {
+      e.preventDefault();
+      void go(stepHunk(file.hunks.length, hunkAt, e.key === 'n' ? 1 : -1));
+    }
+  }
+
+  function onBodyKey(e: KeyboardEvent): void {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const flat: [number, number][] = [];
+    file.hunks.forEach((h, hi) => h.lines.forEach((l, li) => selectable(l) && flat.push([hi, li])));
+    const at = cursor ? flat.findIndex(([h, l]) => h === cursor?.[0] && l === cursor?.[1]) : -1;
+    if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'ArrowUp' || e.key === 'k') {
+      if (!side || !flat.length) return;
+      e.preventDefault();
+      const down = e.key === 'ArrowDown' || e.key === 'j';
+      const next = flat[Math.max(0, Math.min(flat.length - 1, at < 0 ? 0 : at + (down ? 1 : -1)))] as [number, number];
+      cursor = next;
+      hunkAt = next[0];
+      if (e.shiftKey) toggle(next[0], next[1], e);
+      body?.querySelector<HTMLElement>(`[data-line="${next[0]}:${next[1]}"]`)?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (e.key === ' ' && side && cursor) {
+      e.preventDefault();
+      toggle(cursor[0], cursor[1]);
+      return;
+    }
+    const t = target();
+    if (!t || !side) return;
+    if (e.key === 's' && side === 'work') {
+      e.preventDefault();
+      e.stopPropagation();
+      void apply('stage', t.lines, t.what);
+    } else if (e.key === 'u' && side === 'index') {
+      e.preventDefault();
+      e.stopPropagation();
+      void apply('unstage', t.lines, t.what);
+    } else if (e.key === 'x' && side === 'work') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (file.status === 'A' && !pairs.length && file.hunks.length <= 1) discardFiles([file.path]);
+      else void apply('discard', t.lines, t.what);
+    } else if (e.key === 'Escape' && sel.size) {
+      e.preventDefault();
+      e.stopPropagation();
+      sel = new Set();
+    }
+  }
+
+  function lineClass(l: DiffLine): string {
+    return l.k === '+' ? 'add' : l.k === '-' ? 'del' : l.k === '\\' ? 'note' : 'ctx';
+  }
+
+  const mark = (l: DiffLine): string => (l.k === ' ' ? '' : l.k === '\\' ? '' : l.k);
+
+  function spansOf(h: number, i: number, l: DiffLine): Span[] {
+    return words[h]?.get(i) ?? [{ text: l.t, changed: false }];
+  }
+
+  function lineLabel(l: DiffLine): string {
+    if (l.k === '+') return `added line ${l.n}`;
+    if (l.k === '-') return `removed line ${l.o}`;
+    return '';
+  }
+</script>
+
+<svelte:window onkeydown={onWindowKey} />
+
+<!-- prettier-ignore -->
+{#snippet text(h: number, i: number, l: DiffLine)}{#if find.trim()}{#each markMatches(l.t, find.trim()) as m, k (k)}{#if m.hit}<mark>{m.text}</mark>{:else}{m.text}{/if}{/each}{:else}{#each spansOf(h, i, l) as sp, k (k)}{#if sp.changed}<em>{sp.text}</em>{:else}{sp.text}{/if}{/each}{/if}{/snippet}
+
+{#snippet pick(h: number, i: number, l: DiffLine)}
+  {#if side}
+    {#if selectable(l)}
+      <input
+        class="pick"
+        type="checkbox"
+        tabindex="-1"
+        checked={sel.has(lineKey(h, i))}
+        aria-label="Select {lineLabel(l)}"
+        onclick={(e) => {
+          e.preventDefault();
+          toggle(h, i, e);
+        }}
+      />
+    {:else}
+      <span class="pick"></span>
+    {/if}
+  {/if}
+{/snippet}
+
+<section class="diff" aria-label={label ?? `Changes in ${file.path}`}>
+  <header class="bar">
+    <span class="what">
+      <span class="status">{statusWord(file.status)}</span>
+      <span class="path" title={file.path}>{#if file.orig && file.orig !== file.path}{file.orig} → {/if}{file.path}</span>
+      {#if !file.binary}
+        <span class="bd-add">+{counts.added}</span>
+        <span class="bd-del">−{counts.removed}</span>
+      {/if}
+    </span>
+    <span class="tools">
+      <span class="seg" role="group" aria-label="Layout">
+        <button class="bd-btn bd-btn--sm bd-btn--ghost" aria-pressed={repo.diffLayout === 'inline'} onclick={() => setLayout('inline')}>
+          Inline
+        </button>
+        <button class="bd-btn bd-btn--sm bd-btn--ghost" aria-pressed={repo.diffLayout === 'split'} onclick={() => setLayout('split')}>
+          Side by side
+        </button>
+      </span>
+      <select aria-label="Whitespace" value={repo.ws} onchange={(e) => (repo.ws = e.currentTarget.value as Whitespace)}>
+        <option value="none">Show whitespace changes</option>
+        <option value="change">Ignore changes in amount</option>
+        <option value="eol">Ignore at line ends</option>
+        <option value="all">Ignore all whitespace</option>
+      </select>
+      <select aria-label="Context lines" value={String(repo.context)} onchange={(e) => (repo.context = Number(e.currentTarget.value))}>
+        {#each [0, 1, 3, 5, 10, 25] as n (n)}<option value={String(n)}>{plural(n, 'line')} of context</option>{/each}
+      </select>
+      <label class="find">
+        <span class="sr-only">Find in diff</span>
+        <input
+          type="search"
+          placeholder="Find"
+          bind:value={find}
+          autocomplete="off"
+          spellcheck="false"
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void findNext(e.shiftKey ? -1 : 1);
+            }
+          }}
+        />
+        {#if find.trim()}<span class="hits" aria-live="polite">{hits.length ? `${findAt + 1} of ${hits.length}` : 'None'}</span>{/if}
+      </label>
+      <button
+        class="bd-btn bd-btn--sm bd-btn--ghost icon"
+        aria-label="Previous hunk"
+        title="Previous hunk (N)"
+        aria-keyshortcuts="Shift+N"
+        onclick={() => void go(stepHunk(file.hunks.length, hunkAt, -1))}
+      >
+        <ChevronUp size={16} strokeWidth={1.5} aria-hidden="true" />
+      </button>
+      <button
+        class="bd-btn bd-btn--sm bd-btn--ghost icon"
+        aria-label="Next hunk"
+        title="Next hunk (n)"
+        aria-keyshortcuts="n"
+        onclick={() => void go(stepHunk(file.hunks.length, hunkAt, 1))}
+      >
+        <ChevronDown size={16} strokeWidth={1.5} aria-hidden="true" />
+      </button>
+    </span>
+  </header>
+
+  {#if side && pairs.length}
+    <div class="selbar" role="toolbar" aria-label="Selected lines">
+      <span>{plural(pairs.length, 'line')} selected</span>
+      {#if side === 'work'}
+        <button class="bd-btn bd-btn--sm bd-btn--primary" onclick={() => void apply('stage', pairs, linesLabel('', pairs.length).trim())}>
+          {linesLabel('Stage', pairs.length)}
+          <kbd class="bd-kbd">S</kbd>
+        </button>
+        <button class="bd-btn bd-btn--sm bd-btn--danger" onclick={() => void apply('discard', pairs, linesLabel('', pairs.length).trim())}>
+          {linesLabel('Discard', pairs.length)}
+          <kbd class="bd-kbd">X</kbd>
+        </button>
+      {:else}
+        <button class="bd-btn bd-btn--sm bd-btn--primary" onclick={() => void apply('unstage', pairs, linesLabel('', pairs.length).trim())}>
+          {linesLabel('Unstage', pairs.length)}
+          <kbd class="bd-kbd">U</kbd>
+        </button>
+      {/if}
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (sel = new Set())}>Clear</button>
+      <span class="sr-only" aria-live="polite">{picked.added} added and {picked.removed} removed lines selected</span>
+    </div>
+  {/if}
+
+  {#if file.old_mode && file.new_mode && file.old_mode !== file.new_mode}
+    <p class="info">File mode {file.old_mode} → {file.new_mode}</p>
+  {/if}
+
+  <!-- A scrollable region takes focus so it scrolls and takes its keys. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div
+    class="body"
+    class:split={repo.diffLayout === 'split'}
+    bind:this={body}
+    tabindex="0"
+    role="region"
+    aria-label="Diff of {file.path}{side ? ': arrows move, Space selects a line, S stages, X discards, U unstages' : ''}"
+    onkeydown={onBodyKey}
+  >
+    {#if showImage}
+      <div class="images">
+        {#if images.error}
+          <p class="info">{images.error}</p>
+        {:else}
+          <span class="seg" role="group" aria-label="Image comparison">
+            {#each [['side', 'Side by side'], ['swipe', 'Swipe'], ['onion', 'Onion skin']] as [id, name] (id)}
+              <button
+                class="bd-btn bd-btn--sm bd-btn--ghost"
+                aria-pressed={imageMode === id}
+                onclick={() => (imageMode = id as 'side' | 'swipe' | 'onion')}>{name}</button
+              >
+            {/each}
+          </span>
+          {#if imageMode === 'side' || !images.old || !images.new}
+            <div class="pair">
+              <figure>
+                <figcaption>Before</figcaption>
+                {#if images.old}<img src={images.old} alt="{file.orig ?? file.path} before" />{:else}<p class="info">No file</p>{/if}
+              </figure>
+              <figure>
+                <figcaption>After</figcaption>
+                {#if images.new}<img src={images.new} alt="{file.path} after" />{:else}<p class="info">Deleted</p>{/if}
+              </figure>
+            </div>
+          {:else if imageMode === 'swipe'}
+            <div class="stack">
+              <img src={images.old} alt="{file.path} before" />
+              <img src={images.new} alt="{file.path} after" class="top" style:clip-path="inset(0 0 0 {swipe}%)" />
+            </div>
+            <label class="slider">Before ↔ after <input type="range" min="0" max="100" bind:value={swipe} /></label>
+          {:else}
+            <div class="stack">
+              <img src={images.old} alt="{file.path} before" />
+              <img src={images.new} alt="{file.path} after" class="top" style:opacity={onion / 100} />
+            </div>
+            <label class="slider">Before ↔ after <input type="range" min="0" max="100" bind:value={onion} /></label>
+          {/if}
+        {/if}
+      </div>
+    {:else if file.binary}
+      <p class="info">Binary file: no text to compare.</p>
+    {:else if !file.hunks.length}
+      <p class="info">
+        {file.status === 'R' ? 'Renamed, with no change to its content.' : 'No changes to show with these settings.'}
+      </p>
+    {:else}
+      {#each file.hunks as hunk, h (h)}
+        <div class="hunk" data-hunk={h} class:current={h === hunkAt}>
+          <div class="hhead">
+            <code>{hunk.header}</code>
+            {#if side === 'work'}
+              <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'stage')}>Stage hunk</button>
+              <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => hunkAction(h, 'discard')}>Discard hunk</button>
+            {:else if side === 'index'}
+              <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'unstage')}>Unstage hunk</button>
+            {/if}
+          </div>
+          {#if repo.diffLayout === 'split'}
+            {#each sideBySide(hunk) as row, r (r)}
+              <div class="srow">
+                {#each [row.left, row.right] as s, half (half)}
+                  {#if s}
+                    {@const isCur = cursor?.[0] === h && cursor?.[1] === s.i}
+                    <div
+                      class="half {lineClass(s.line)}"
+                      class:sel={sel.has(lineKey(h, s.i))}
+                      class:cur={isCur}
+                      data-line="{h}:{s.i}"
+                    >
+                      {@render pick(h, s.i, s.line)}
+                      <span class="no">{half === 0 ? (s.line.o ?? '') : (s.line.n ?? '')}</span>
+                      <span class="mk" aria-hidden="true">{mark(s.line)}</span>
+                      <span class="t">{@render text(h, s.i, s.line)}</span>
+                    </div>
+                  {:else}
+                    <div class="half empty"></div>
+                  {/if}
+                {/each}
+              </div>
+            {/each}
+          {:else}
+            {#each hunk.lines as l, i (i)}
+              <div
+                class="line {lineClass(l)}"
+                class:sel={sel.has(lineKey(h, i))}
+                class:cur={cursor?.[0] === h && cursor?.[1] === i}
+                data-line="{h}:{i}"
+              >
+                {@render pick(h, i, l)}
+                <span class="no">{l.o ?? ''}</span>
+                <span class="no">{l.n ?? ''}</span>
+                <span class="mk" aria-hidden="true">{mark(l)}</span>
+                <span class="t">{@render text(h, i, l)}</span>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      {/each}
+    {/if}
+    {#if file.truncated}
+      <div class="more">
+        <p>This diff is long, so only the start is shown.</p>
+        {#if onLoadAll}<button class="bd-btn bd-btn--sm" onclick={onLoadAll}>Load the whole diff</button>{/if}
+      </div>
+    {/if}
+  </div>
+</section>
+
+<style>
+  .diff {
+    display: grid;
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    min-height: 0;
+    min-width: 0;
+    background: var(--surface-raised);
+  }
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--line);
+  }
+  .what {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    font: var(--body-sm);
+  }
+  .status {
+    font: var(--label);
+    color: var(--ink-muted);
+  }
+  .path {
+    font: var(--code-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .what .bd-add,
+  .what .bd-del {
+    font: var(--code-sm);
+  }
+  .tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-md);
+    background: var(--surface-sunken);
+  }
+  .seg .bd-btn[aria-pressed='true'] {
+    background: var(--surface-raised);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+  select,
+  .find input {
+    font: var(--body-sm);
+    color: var(--ink);
+    background: var(--surface-sunken);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    height: 26px;
+    padding: 0 var(--space-2);
+  }
+  .find {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .find input {
+    width: 120px;
+  }
+  .hits {
+    font: var(--code-sm);
+    color: var(--ink-muted);
+  }
+  .icon {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+  .selbar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--accent-soft);
+    font: var(--body-sm);
+  }
+  .info {
+    margin: var(--space-3);
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  .body {
+    overflow: auto;
+    min-height: 0;
+    font: var(--code-sm);
+    outline: none;
+    scrollbar-color: var(--line-strong) transparent;
+    scrollbar-width: thin;
+  }
+  .body:focus-visible {
+    box-shadow: inset 0 0 0 var(--stroke-strong) var(--accent);
+  }
+  .hunk {
+    border-bottom: 1px solid var(--line);
+  }
+  .hhead {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-3);
+    background: var(--surface-sunken);
+    color: var(--ink-muted);
+  }
+  .hunk.current .hhead {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .hhead code {
+    flex: 1;
+    font: var(--code-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hhead .danger {
+    color: var(--crit);
+  }
+  .line,
+  .half {
+    display: grid;
+    grid-template-columns: auto 44px 44px 16px minmax(0, 1fr);
+    min-height: 20px;
+    line-height: 20px;
+  }
+  .half {
+    grid-template-columns: auto 44px 16px minmax(0, 1fr);
+    border-right: 1px solid var(--line);
+  }
+  .srow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .no {
+    padding: 0 var(--space-2);
+    text-align: right;
+    color: var(--ink-faint);
+    user-select: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .mk {
+    text-align: center;
+    color: var(--ink-muted);
+    user-select: none;
+  }
+  .t {
+    white-space: pre;
+    padding-right: var(--space-3);
+    tab-size: 4;
+  }
+  .add {
+    background: color-mix(in srgb, var(--ok) 12%, transparent);
+  }
+  .add .mk {
+    color: var(--ok);
+  }
+  .del {
+    background: color-mix(in srgb, var(--crit) 11%, transparent);
+  }
+  .del .mk {
+    color: var(--crit);
+  }
+  .add em {
+    font-style: normal;
+    background: color-mix(in srgb, var(--ok) 30%, transparent);
+    border-radius: 2px;
+  }
+  .del em {
+    font-style: normal;
+    background: color-mix(in srgb, var(--crit) 28%, transparent);
+    border-radius: 2px;
+  }
+  .note {
+    color: var(--ink-muted);
+    font-style: italic;
+  }
+  .empty {
+    background: var(--surface-sunken);
+  }
+  mark {
+    background: color-mix(in srgb, var(--warn) 35%, transparent);
+    color: inherit;
+    border-radius: 2px;
+  }
+  .sel {
+    box-shadow: inset 3px 0 0 var(--accent);
+    background: color-mix(in srgb, var(--accent-soft) 70%, transparent);
+  }
+  .cur {
+    outline: 1px dashed var(--accent);
+    outline-offset: -1px;
+  }
+  .pick {
+    width: 22px;
+    margin: 0 0 0 var(--space-1);
+    accent-color: var(--accent);
+    align-self: center;
+  }
+  span.pick {
+    display: inline-block;
+  }
+  .more {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  .more p {
+    margin: 0;
+  }
+  .images {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    justify-items: start;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-3);
+    width: 100%;
+  }
+  figure {
+    margin: 0;
+    display: grid;
+    gap: var(--space-1);
+  }
+  figcaption {
+    font: var(--label);
+    color: var(--ink-muted);
+  }
+  img {
+    max-width: 100%;
+    max-height: 420px;
+    object-fit: contain;
+    background-color: var(--surface-sunken);
+    background-image:
+      linear-gradient(45deg, var(--line) 25%, transparent 25%),
+      linear-gradient(-45deg, var(--line) 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, var(--line) 75%),
+      linear-gradient(-45deg, transparent 75%, var(--line) 75%);
+    background-size: 12px 12px;
+    background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+  }
+  .stack {
+    position: relative;
+    display: inline-grid;
+  }
+  .stack img {
+    grid-area: 1 / 1;
+  }
+  .slider {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  .slider input {
+    accent-color: var(--accent);
+    width: 240px;
+  }
+  .bd-btn[aria-pressed] {
+    font-weight: 500;
+  }
+</style>

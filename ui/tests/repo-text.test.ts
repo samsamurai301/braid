@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest';
+import { diffParams, logParams, query } from '../src/lib/repo/api.ts';
+import { listMove, repoKey, Sequence } from '../src/lib/repo/keys.ts';
+import {
+  badRefName,
+  joinMessage,
+  monogram,
+  opSentence,
+  pushLabel,
+  refName,
+  splitMessage,
+  staged,
+  statusLetter,
+  unstaged,
+} from '../src/lib/repo/text.ts';
+import type { FileStatus, RepoState } from '../src/lib/repo/types.ts';
+
+function state(over: Partial<RepoState> = {}): RepoState {
+  return {
+    root: '/w/web',
+    head: { branch: 'main', sha: 'abcdef1234', detached: false, unborn: false },
+    upstream: null,
+    op: null,
+    counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0 },
+    stashes: 0,
+    ...over,
+  };
+}
+
+const fs = (path: string, index: FileStatus['index'], work: FileStatus['work'], conflict: string | null = null): FileStatus => ({
+  path,
+  orig: null,
+  index,
+  work,
+  conflict,
+  submodule: false,
+});
+
+describe('words', () => {
+  it('puts numbers and places in push labels', () => {
+    expect(pushLabel(3, 'origin/main')).toBe('Push 3 commits to origin/main');
+    expect(pushLabel(1, 'origin/main')).toBe('Push 1 commit to origin/main');
+    expect(pushLabel(0, null)).toBe('Push');
+  });
+
+  it('names branches in the operation banner, never ours and theirs', () => {
+    const merging = state({
+      op: { kind: 'merge', step: null, total: null, head_name: null, onto: 'f00', label: 'feat/cart', message: null },
+      counts: { staged: 0, unstaged: 0, untracked: 0, conflicted: 2 },
+    });
+    expect(opSentence(merging)).toBe('Merging feat/cart into main: 2 files have conflicts.');
+    const rebasing = state({
+      op: { kind: 'rebase', step: 3, total: 7, head_name: 'feat/x', onto: 'abc1234', label: 'main', message: null },
+    });
+    expect(opSentence(rebasing)).toBe('Rebasing feat/x onto main, step 3 of 7.');
+    expect(opSentence(state())).toBe('');
+  });
+
+  it('checks branch names before braidd does', () => {
+    expect(badRefName('feat/cart')).toBeNull();
+    expect(badRefName('')).toBe('Name it.');
+    expect(badRefName('a b')).toMatch(/spaces/);
+    expect(badRefName('-x')).toMatch(/dash/);
+    expect(badRefName('a..b')).toMatch(/doesn’t allow/);
+    expect(badRefName('a.lock')).toMatch(/doesn’t allow/);
+    expect(refName('  fix the cart ')).toBe('fix-the-cart');
+  });
+
+  it('splits files into unstaged and staged', () => {
+    const files = [fs('a', 'M', '.'), fs('b', '.', 'M'), fs('c', 'M', 'M'), fs('d', '?', '?'), fs('e', 'U', 'U', 'UU')];
+    expect(unstaged(files).map((f) => f.path)).toEqual(['b', 'c', 'd']);
+    expect(staged(files).map((f) => f.path)).toEqual(['a', 'c']);
+    expect(statusLetter('?')).toBe('N');
+  });
+
+  it('joins and splits commit messages', () => {
+    expect(joinMessage(' Subject ', '')).toBe('Subject');
+    expect(joinMessage('Subject', 'Body\n')).toBe('Subject\n\nBody');
+    expect(splitMessage('Subject\n\nBody\nmore')).toEqual({ subject: 'Subject', body: 'Body\nmore' });
+  });
+
+  it('makes monograms, no pictures', () => {
+    expect(monogram('Ana Lima')).toBe('AL');
+    expect(monogram('sam')).toBe('SA');
+    expect(monogram('')).toBe('?');
+  });
+});
+
+describe('query strings', () => {
+  it('leaves out empty and false values', () => {
+    expect(query({ a: 1, b: '', c: false, d: null, e: true })).toBe('?a=1&e=1');
+    expect(query({})).toBe('');
+  });
+
+  it('sends the log query braidd reads', () => {
+    const p = logParams({
+      limit: 500,
+      order: 'topo',
+      scope: 'refs',
+      refs: ['main', 'feat/x'],
+      first_parent: false,
+      reflog: true,
+      q: ' fix ',
+      author: '',
+      path: '',
+      content: '',
+    });
+    expect(query(p)).toBe('?limit=500&order=topo&scope=refs&refs=main%2Cfeat%2Fx&reflog=1&q=fix');
+  });
+
+  it('leaves whitespace out when it is shown as is', () => {
+    expect(query(diffParams({ from: 'work', path: 'a b.ts', ws: 'none', context: 3 }))).toBe('?from=work&path=a+b.ts&context=3');
+    expect(query(diffParams({ from: 'commit', sha: 'abc', ws: 'all', full: true }))).toBe('?from=commit&sha=abc&ws=all&full=1');
+  });
+});
+
+describe('keys', () => {
+  it('completes two-key sequences in time only', () => {
+    const s = new Sequence(['g'], 1000);
+    expect(s.feed('g', 0)).toBe('pending');
+    expect(s.feed('r', 500)).toBe('g r');
+    expect(s.feed('g', 1000)).toBe('pending');
+    expect(s.feed('r', 3000)).toBeNull();
+    expect(s.feed('x', 3100)).toBeNull();
+  });
+
+  it('maps single keys and leaves modified ones alone', () => {
+    const k = (key: string, mods: Partial<KeyboardEvent> = {}) =>
+      repoKey({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
+    expect(k('p')).toBe('push');
+    expect(k('N')).toBe('prev-hunk');
+    expect(k('z', { metaKey: true })).toBe('undo');
+    expect(k('p', { ctrlKey: true })).toBeNull();
+    expect(k('q')).toBeNull();
+  });
+
+  it('moves list cursors and stays in range', () => {
+    expect(listMove('ArrowDown', 0, 3)).toBe(1);
+    expect(listMove('j', 2, 3)).toBe(2);
+    expect(listMove('k', 0, 3)).toBe(0);
+    expect(listMove('End', 0, 3)).toBe(2);
+    expect(listMove('PageDown', 0, 30, 10)).toBe(10);
+    expect(listMove('x', 0, 3)).toBeNull();
+    expect(listMove('ArrowDown', 0, 0)).toBeNull();
+  });
+});

@@ -1,0 +1,255 @@
+<script lang="ts">
+  // Every git dialog: fields from a spec, the primary button named by its
+  // verb with numbers, Escape to close, focus trapped by the native dialog.
+  import { tick } from 'svelte';
+  import { initialValues, invalid, type DialogSpec, type Values } from '../dialogs.ts';
+  import { repo } from '../store.svelte.ts';
+
+  let { spec }: { spec: DialogSpec } = $props();
+
+  let dialog = $state<HTMLDialogElement>();
+  let values = $state<Values>({});
+  let running = $state(false);
+  let tried = $state(false);
+  let from: HTMLElement | null = null;
+
+  $effect(() => {
+    // A new spec: fresh values, opened as a modal.
+    values = initialValues(spec.fields);
+    tried = false;
+    running = false;
+    from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    void tick().then(() => {
+      if (dialog && !dialog.open) dialog.showModal();
+      const first = dialog?.querySelector<HTMLElement>('input:not([type="checkbox"]), textarea, select, input');
+      if (first) first.focus();
+      else dialog?.querySelector<HTMLElement>('.go')?.focus();
+    });
+  });
+
+  const why = $derived(invalid(spec.fields, values));
+  const label = $derived(spec.submit(values));
+
+  function close(): void {
+    if (dialog?.open) dialog.close();
+    if (repo.dialog === spec) repo.dialog = null;
+    queueMicrotask(() => {
+      if (from?.isConnected) from.focus();
+    });
+  }
+
+  async function submit(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    tried = true;
+    if (why || running) return;
+    running = true;
+    const mine = spec;
+    try {
+      const keep = await mine.run(values);
+      if (keep === false) return;
+      // The action may have opened another dialog in this one's place.
+      if (repo.dialog === mine) close();
+    } finally {
+      running = false;
+    }
+  }
+
+  function str(id: string): string {
+    const v = values[id];
+    return typeof v === 'string' ? v : '';
+  }
+</script>
+
+<dialog
+  bind:this={dialog}
+  aria-labelledby="dlg-title"
+  onclose={() => {
+    if (repo.dialog === spec) repo.dialog = null;
+  }}
+  oncancel={(e) => {
+    e.preventDefault();
+    close();
+  }}
+>
+  <form onsubmit={submit}>
+    <h2 id="dlg-title">{spec.title}</h2>
+    {#each spec.fields as f (f.id)}
+      {#if f.kind === 'note'}
+        {@const text = typeof f.text === 'function' ? f.text(values) : f.text}
+        {#if text}
+          <p class="note" class:warn={f.tone === 'warn'} class:crit={f.tone === 'crit'} role={f.tone ? 'alert' : undefined}>
+            {text}
+          </p>
+        {/if}
+      {:else if f.kind === 'check'}
+        {#if !f.show || f.show(values)}
+          <label class="check">
+            <input type="checkbox" checked={values[f.id] === true} onchange={(e) => (values[f.id] = e.currentTarget.checked)} />
+            <span>{f.label}</span>
+          </label>
+          {#if f.help}<p class="help">{f.help}</p>{/if}
+        {/if}
+      {:else if f.kind === 'select'}
+        <label class="field">
+          <span class="lab">{f.label}</span>
+          <select value={str(f.id)} onchange={(e) => (values[f.id] = e.currentTarget.value)}>
+            {#each f.options as o (o.value)}
+              <option value={o.value}>{o.label}</option>
+            {/each}
+          </select>
+        </label>
+        {#if f.help}<p class="help">{f.help}</p>{/if}
+      {:else if f.kind === 'textarea'}
+        <label class="field">
+          <span class="lab">{f.label}</span>
+          <textarea
+            rows={f.rows ?? 3}
+            class:mono={f.mono}
+            value={str(f.id)}
+            spellcheck="true"
+            oninput={(e) => (values[f.id] = e.currentTarget.value)}
+          ></textarea>
+        </label>
+        {#if f.help}<p class="help">{f.help}</p>{/if}
+      {:else}
+        {@const err = tried && f.validate ? f.validate(str(f.id), values) : null}
+        <label class="field">
+          <span class="lab">{f.label}</span>
+          <input
+            type="text"
+            class:mono={f.mono}
+            value={str(f.id)}
+            placeholder={f.placeholder}
+            list={f.list?.length ? `dl-${f.id}` : undefined}
+            aria-invalid={err ? 'true' : undefined}
+            aria-describedby={err ? `err-${f.id}` : f.help ? `help-${f.id}` : undefined}
+            autocomplete="off"
+            spellcheck="false"
+            oninput={(e) => {
+              const raw = e.currentTarget.value;
+              const v = f.transform ? f.transform(raw) : raw;
+              if (v !== raw) e.currentTarget.value = v;
+              values[f.id] = v;
+            }}
+          />
+        </label>
+        {#if f.list?.length}
+          <datalist id="dl-{f.id}">
+            {#each f.list as o (o)}<option value={o}></option>{/each}
+          </datalist>
+        {/if}
+        {#if err}
+          <p class="error" id="err-{f.id}">{err}</p>
+        {:else if f.help}
+          <p class="help" id="help-{f.id}">{f.help}</p>
+        {/if}
+      {/if}
+    {/each}
+    <div class="actions">
+      <button type="button" class="bd-btn bd-btn--ghost" onclick={close}>Cancel</button>
+      <button
+        type="submit"
+        class="go bd-btn"
+        class:bd-btn--primary={!spec.danger}
+        class:bd-btn--danger={spec.danger}
+        aria-disabled={(tried && !!why) || running ? 'true' : undefined}
+      >
+        {running ? 'Working…' : label}
+      </button>
+    </div>
+  </form>
+</dialog>
+
+<style>
+  dialog {
+    width: min(480px, calc(100vw - 2 * var(--space-4)));
+    max-height: calc(100vh - 2 * var(--space-6));
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface-raised);
+    color: var(--ink);
+    box-shadow: var(--shadow-pop);
+  }
+  dialog::backdrop {
+    background: color-mix(in srgb, var(--surface-sunken) 60%, transparent);
+  }
+  form {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-5);
+  }
+  h2 {
+    margin: 0 0 var(--space-1);
+    font: var(--heading);
+  }
+  .field {
+    display: grid;
+    gap: var(--space-1);
+  }
+  .lab {
+    font: var(--label);
+    color: var(--ink-muted);
+  }
+  input[type='text'],
+  select,
+  textarea {
+    font: var(--body-sm);
+    color: var(--ink);
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    padding: var(--space-2) var(--space-3);
+    min-height: 34px;
+  }
+  textarea {
+    resize: vertical;
+  }
+  .mono {
+    font: var(--code-sm);
+  }
+  input[aria-invalid='true'] {
+    border-color: var(--crit);
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font: var(--body-sm);
+    cursor: pointer;
+  }
+  .check input {
+    accent-color: var(--accent);
+    width: 16px;
+    height: 16px;
+    margin: 0;
+  }
+  .help,
+  .note {
+    margin: 0;
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  .note {
+    color: var(--ink);
+  }
+  .note.warn {
+    color: var(--warn);
+  }
+  .note.crit,
+  .error {
+    margin: 0;
+    font: var(--body-sm);
+    color: var(--crit);
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+  .go[aria-disabled='true'] {
+    opacity: 0.6;
+    cursor: default;
+  }
+</style>

@@ -1,0 +1,318 @@
+// The Repository view's state: which repo, what braidd last said about it,
+// what the person is looking at, and the write helper every action uses.
+
+import { app } from '../app.svelte.ts';
+import { failure, RepoApi } from './api.ts';
+import type { Values } from './dialogs.ts';
+import type { DialogSpec } from './dialogs.ts';
+import { plural, short } from './text.ts';
+import type {
+  Whitespace,
+  FileStatus,
+  Log,
+  LogQuery,
+  Refs,
+  RepoState,
+  UndoEntry,
+  WriteResult,
+} from './types.ts';
+
+export type MenuItem =
+  | { label: string; run: () => void; danger?: boolean; disabled?: boolean; hint?: string }
+  | { separator: true };
+
+export type Mode = 'changes' | 'history' | 'blame' | 'file' | 'reflog' | 'conflict' | 'stash';
+
+export const defaultQuery = (): LogQuery => ({
+  limit: 500,
+  order: 'topo',
+  scope: 'all',
+  refs: [],
+  first_parent: false,
+  reflog: false,
+  q: '',
+  author: '',
+  path: '',
+  content: '',
+});
+
+function loadPref(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function savePref(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Not remembered.
+  }
+}
+
+const PAGE = 500;
+const MAX = 5000;
+
+export interface Problem {
+  message: string;
+  output: string | null;
+}
+
+class RepoStore {
+  api = $state<RepoApi | null>(null);
+  key = $state('');
+  state = $state.raw<RepoState | null>(null);
+  files = $state.raw<FileStatus[]>([]);
+  refs = $state.raw<Refs | null>(null);
+  log = $state.raw<Log | null>(null);
+  logLoading = $state(false);
+  query = $state<LogQuery>(defaultQuery());
+  mode = $state<Mode>('history');
+  /** The commit picked in the list. */
+  selected = $state<string | null>(null);
+  /** Commits picked together (shift or ⌘ click): two compare, more
+   * cherry-pick or revert together. Always includes `selected`. */
+  picked = $state<string[]>([]);
+  /** The open context menu. */
+  menu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
+  /** The file blame or file history shows, and blame's revision. */
+  path = $state<string | null>(null);
+  rev = $state<string | null>(null);
+  /** The file picked in Local changes, and which side of it. */
+  change = $state<{ path: string; from: 'work' | 'index' } | null>(null);
+  stash = $state<number | null>(null);
+  /** The title of the write running now. */
+  busy = $state<string | null>(null);
+  problem = $state<Problem | null>(null);
+  notice = $state<string | null>(null);
+  dialog = $state<DialogSpec | null>(null);
+  /** Interactive rebase onto this revision, with a label for it. */
+  rebase = $state<{ onto: string; label: string } | null>(null);
+  activityOpen = $state(false);
+  /** Commit shown in the quick-look popover. */
+  quickLook = $state<string | null>(null);
+  /** Bumps whenever braidd may have changed something: views that load
+   * their own data (details, diffs, blame) read it to fetch again. */
+  version = $state(0);
+  loadError = $state<string | null>(null);
+  /** How diffs are shown, remembered. */
+  diffLayout = $state<'inline' | 'split'>(loadPref('braid.diff-layout') === 'split' ? 'split' : 'inline');
+  ws = $state<Whitespace>('none');
+  context = $state(3);
+
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private pulseTimer: ReturnType<typeof setTimeout> | null = null;
+  private seq = 0;
+
+  get repoName(): string {
+    return app.workspace?.repos.find((r) => r.id === this.api?.repo)?.name ?? 'repo';
+  }
+
+  /** Shows a repo (or one of its worktrees); keeps everything when it's
+   * the one already shown. */
+  open(ws: string, repo: string, wt: string | null): void {
+    const key = `${ws}/${repo}/${wt ?? ''}`;
+    if (key === this.key) return;
+    this.key = key;
+    this.api = new RepoApi(ws, repo, wt);
+    this.state = null;
+    this.files = [];
+    this.refs = null;
+    this.log = null;
+    this.query = defaultQuery();
+    this.selected = null;
+    this.picked = [];
+    this.menu = null;
+    this.path = null;
+    this.rev = null;
+    this.change = null;
+    this.stash = null;
+    this.problem = null;
+    this.dialog = null;
+    this.rebase = null;
+    this.quickLook = null;
+    this.loadError = null;
+    this.mode = 'history';
+    void this.refresh();
+  }
+
+  close(): void {
+    this.key = '';
+    this.api = null;
+  }
+
+  /** Fetches state, status, refs and the log again. */
+  async refresh(parts: ('state' | 'status' | 'refs' | 'log')[] = ['state', 'status', 'refs', 'log']): Promise<void> {
+    const api = this.api;
+    if (!api) return;
+    const key = this.key;
+    const jobs: Promise<void>[] = [];
+    if (parts.includes('state'))
+      jobs.push(
+        api.state().then((s) => {
+          if (this.key === key) this.state = s;
+        }),
+      );
+    if (parts.includes('status'))
+      jobs.push(
+        api.status().then((s) => {
+          if (this.key === key) this.files = s.files;
+        }),
+      );
+    if (parts.includes('refs'))
+      jobs.push(
+        api.refs().then((r) => {
+          if (this.key === key) this.refs = r;
+        }),
+      );
+    if (parts.includes('log')) jobs.push(this.loadLog());
+    const results = await Promise.allSettled(jobs);
+    const bad = results.find((r) => r.status === 'rejected');
+    if (this.key !== key) return;
+    this.loadError = bad && bad.status === 'rejected' ? failure(bad.reason).message : null;
+    this.version++;
+  }
+
+  /** A `repo` frame or a regained focus: fetch again, once per burst. */
+  pulse(parts?: ('state' | 'status' | 'refs' | 'log')[]): void {
+    if (this.pulseTimer) clearTimeout(this.pulseTimer);
+    this.pulseTimer = setTimeout(() => void this.refresh(parts), 150);
+  }
+
+  async loadLog(more = false): Promise<void> {
+    const api = this.api;
+    if (!api) return;
+    if (more) {
+      if (!this.log?.more || this.query.limit >= MAX) return;
+      this.query = { ...this.query, limit: Math.min(MAX, this.query.limit + PAGE) };
+    }
+    const mine = ++this.seq;
+    const key = this.key;
+    this.logLoading = true;
+    try {
+      const log = await api.log(this.query);
+      if (mine === this.seq && key === this.key) this.log = log;
+    } finally {
+      if (mine === this.seq) this.logLoading = false;
+    }
+  }
+
+  setQuery(q: Partial<LogQuery>): void {
+    this.query = { ...this.query, ...q, limit: PAGE };
+    void this.loadLog().catch((e: unknown) => (this.loadError = failure(e).message));
+  }
+
+  say(text: string): void {
+    this.notice = text;
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => (this.notice = null), 8000);
+  }
+
+  /** Runs one write: braidd records it as an activity and answers when
+   * git is done. Says what happened, then fetches everything again. */
+  async write(title: string, path: string, body: object = {}, done?: string): Promise<WriteResult | null> {
+    const api = this.api;
+    if (!api) return null;
+    this.busy = title;
+    this.problem = null;
+    try {
+      const r = await api.post<WriteResult>(path, body);
+      if (!r.ok && r.conflicts?.length) {
+        this.say(
+          `${title} stopped: ${plural(r.conflicts.length, 'file has', 'files have')} conflicts. Resolve them, then continue.`,
+        );
+        this.mode = 'changes';
+      } else if (done) {
+        this.say(done);
+      }
+      return r;
+    } catch (e) {
+      this.problem = failure(e);
+      return null;
+    } finally {
+      this.busy = null;
+      await this.refresh();
+    }
+  }
+
+  /** Opens a dialog; one at a time. */
+  ask(spec: DialogSpec): void {
+    this.dialog = spec;
+  }
+
+  /** A yes-or-no question before something that loses work. */
+  confirm(title: string, text: string, verb: string, run: () => Promise<unknown>, danger = true): void {
+    this.ask({
+      title,
+      fields: [{ kind: 'note', id: 'why', text }],
+      submit: () => verb,
+      danger,
+      run: async () => {
+        await run();
+      },
+    });
+  }
+
+  /** The newest action braidd can undo, asked about first. */
+  async undo(): Promise<void> {
+    const api = this.api;
+    if (!api) return;
+    let list: UndoEntry[];
+    try {
+      list = await api.undoList();
+    } catch (e) {
+      this.problem = failure(e);
+      return;
+    }
+    const last = list.find((u) => u.available);
+    if (!last) {
+      this.say(list.length ? 'Something changed since the last action, so it can’t be undone.' : 'Nothing to undo.');
+      return;
+    }
+    this.confirm(
+      'Undo',
+      `Undo “${last.title}”? Branches and files go back to how they were before it.`,
+      'Undo',
+      () => this.write('Undo', 'undo', { id: last.id }, `Undid “${last.title}”.`),
+      false,
+    );
+  }
+
+  /** Shows a commit in history, selected. */
+  showCommit(sha: string): void {
+    this.mode = 'history';
+    this.selected = sha;
+    this.picked = [sha];
+  }
+
+  /** Opens a context menu at a point, or under an element. */
+  openMenu(label: string, items: MenuItem[], at: { x: number; y: number } | HTMLElement): void {
+    if (at instanceof HTMLElement) {
+      const r = at.getBoundingClientRect();
+      this.menu = { x: r.left, y: r.bottom + 2, label, items };
+    } else this.menu = { x: at.x, y: at.y, label, items };
+  }
+
+  /** The commit an action applies to when none is named: the selection,
+   * else HEAD. */
+  get target(): string | null {
+    return this.selected ?? this.state?.head.sha ?? null;
+  }
+
+  /** A short name for a commit: its branch or tag if it has one. */
+  nameOf(sha: string): string {
+    const c = this.log?.commits.find((x) => x.sha === sha);
+    const label = c?.refs.find((l) => l.kind === 'branch') ?? c?.refs.find((l) => l.kind === 'tag');
+    return label?.name ?? short(sha);
+  }
+
+  /** Values helper for dialogs. */
+  str(v: Values, id: string): string {
+    const x = v[id];
+    return typeof x === 'string' ? x : '';
+  }
+}
+
+export const repo = new RepoStore();

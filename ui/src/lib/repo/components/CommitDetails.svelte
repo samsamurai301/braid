@@ -1,0 +1,320 @@
+<script lang="ts">
+  // One commit: its message, people, parents and children, signature and
+  // the authorship its sealed note records; then its files and the diff of
+  // the one picked.
+  import Copy from '@lucide/svelte/icons/copy';
+  import { ago } from '../../format.ts';
+  import { failure } from '../api.ts';
+  import { fileMenu } from '../menus.ts';
+  import { repo } from '../store.svelte.ts';
+  import { dateTime, plural, refWords, short } from '../text.ts';
+  import type { CommitDetail, DiffFile } from '../types.ts';
+  import DiffView from './DiffView.svelte';
+  import FileList from './FileList.svelte';
+
+  let { sha }: { sha: string } = $props();
+
+  let detail = $state.raw<CommitDetail | null>(null);
+  let error = $state<string | null>(null);
+  let path = $state<string | null>(null);
+  let parent = $state(1);
+  let diff = $state.raw<DiffFile | null>(null);
+  let diffError = $state<string | null>(null);
+  let full = $state(false);
+  let open = $state(true);
+
+  // The commit, again whenever braidd may have changed something.
+  $effect(() => {
+    const api = repo.api;
+    const want = sha;
+    void repo.version;
+    if (!api) return;
+    let gone = false;
+    error = null;
+    api
+      .commit(want)
+      .then((d) => {
+        if (gone) return;
+        if (detail?.sha !== d.sha) {
+          parent = 1;
+          full = false;
+          path = d.files[0]?.path ?? null;
+        } else if (!d.files.some((f) => f.path === path)) path = d.files[0]?.path ?? null;
+        detail = d;
+      })
+      .catch((e: unknown) => {
+        if (!gone) error = failure(e).message;
+      });
+    return () => {
+      gone = true;
+    };
+  });
+
+  // The picked file's diff.
+  $effect(() => {
+    const api = repo.api;
+    const p = path;
+    const d = detail;
+    const q = { ws: repo.ws, context: repo.context, parent, full };
+    void repo.version;
+    if (!api || !p || !d || d.sha !== sha) {
+      diff = null;
+      return;
+    }
+    let gone = false;
+    diffError = null;
+    api
+      .diff({ from: 'commit', sha: d.sha, path: p, ...q })
+      .then((r) => {
+        if (!gone) diff = r.files.find((f) => f.path === p) ?? r.files[0] ?? null;
+      })
+      .catch((e: unknown) => {
+        if (!gone) diffError = failure(e).message;
+      });
+    return () => {
+      gone = true;
+    };
+  });
+
+  async function copy(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      repo.say('Copied the SHA.');
+    } catch {
+      repo.say('The browser didn’t allow copying here.');
+    }
+  }
+
+  const sig = $derived.by(() => {
+    const s = detail?.signature;
+    if (!s || s.status === 'none') return null;
+    if (s.status === 'good') return { tone: 'ok', text: `Signed by ${s.signer ?? s.key ?? 'a known key'}` };
+    if (s.status === 'bad') return { tone: 'crit', text: 'Bad signature' };
+    const words = { unknown: 'Signed with a key git can’t check', expired: 'Signed with an expired key', revoked: 'Signed with a revoked key', error: 'Signature can’t be checked' };
+    return { tone: 'warn', text: words[s.status] };
+  });
+</script>
+
+<section class="details" id="commit-details" tabindex="-1" aria-label="Commit {short(sha)}">
+  {#if error}
+    <p class="msg" role="alert">{error}</p>
+  {:else if !detail}
+    <p class="msg">Loading {short(sha)}…</p>
+  {:else}
+    <header class="meta">
+      <div class="title">
+        <h2>{detail.subject}</h2>
+        <button class="bd-btn bd-btn--sm bd-btn--ghost" aria-expanded={open} onclick={() => (open = !open)}>
+          {open ? 'Less' : 'More'}
+        </button>
+      </div>
+      {#if open}
+        {#if detail.body.trim()}<pre class="body">{detail.body.trim()}</pre>{/if}
+        <dl>
+          <dt>Author</dt>
+          <dd>{detail.author} <span class="faint">&lt;{detail.email}&gt;</span> · <span title={dateTime(detail.time)}>{ago(detail.time)}</span></dd>
+          {#if detail.committer !== detail.author || detail.commit_time !== detail.time}
+            <dt>Committer</dt>
+            <dd>
+              {detail.committer} <span class="faint">&lt;{detail.committer_email}&gt;</span> ·
+              <span title={dateTime(detail.commit_time)}>{ago(detail.commit_time)}</span>
+            </dd>
+          {/if}
+          <dt>SHA</dt>
+          <dd class="mono">
+            {detail.sha}
+            <button class="bd-btn bd-btn--sm bd-btn--ghost icon" aria-label="Copy SHA" title="Copy SHA" onclick={() => void copy(detail?.sha ?? '')}>
+              <Copy size={16} strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </dd>
+          {#if detail.parents.length}
+            <dt>{detail.parents.length === 1 ? 'Parent' : 'Parents'}</dt>
+            <dd class="links">
+              {#each detail.parents as p (p)}<button class="link mono" onclick={() => repo.showCommit(p)}>{short(p)}</button>{/each}
+            </dd>
+          {/if}
+          {#if detail.children.length}
+            <dt>{detail.children.length === 1 ? 'Child' : 'Children'}</dt>
+            <dd class="links">
+              {#each detail.children as c (c)}<button class="link mono" onclick={() => repo.showCommit(c)}>{short(c)}</button>{/each}
+            </dd>
+          {/if}
+          {#if detail.refs.length}
+            <dt>Refs</dt>
+            <dd class="links">
+              {#each detail.refs as l (l.kind + l.name)}<span class="ref" title={refWords(l)}>{l.name}</span>{/each}
+            </dd>
+          {/if}
+          {#if sig}
+            <dt>Signature</dt>
+            <dd><span class="bd-badge bd-badge--{sig.tone}">{sig.text}</span></dd>
+          {/if}
+          {#if detail.ai}
+            <dt>Authorship</dt>
+            <dd class="ai">
+              <span class="bd-auth bd-auth--ai" aria-hidden="true"></span>
+              <span>
+                {plural(detail.ai.ai_lines, 'line')} written by {detail.ai.agents.length ? detail.ai.agents.join(' and ') : 'an agent'}{detail.ai.sessions
+                  ? ` in ${plural(detail.ai.sessions, 'session')}`
+                  : ''}, from the note sealed with this commit.
+              </span>
+            </dd>
+          {/if}
+        </dl>
+      {/if}
+      {#if detail.parents.length > 1}
+        <label class="parent">
+          <span>Changes against</span>
+          <select value={String(parent)} onchange={(e) => (parent = Number(e.currentTarget.value))}>
+            {#each detail.parents as p, i (p)}<option value={String(i + 1)}>parent {i + 1} ({short(p)})</option>{/each}
+          </select>
+        </label>
+      {/if}
+    </header>
+    <div class="split">
+      <FileList
+        files={detail.files}
+        selected={path}
+        label="Files changed in {short(detail.sha)}"
+        onselect={(p) => {
+          path = p;
+          full = false;
+        }}
+        onmenu={(p, at) => repo.openMenu(p, fileMenu(p, detail?.sha ?? null), at)}
+      />
+      {#if diffError}
+        <p class="msg" role="alert">{diffError}</p>
+      {:else if diff}
+        <DiffView
+          file={diff}
+          oldRev={detail.parents[parent - 1] ?? null}
+          newRev={detail.sha}
+          onLoadAll={() => (full = true)}
+        />
+      {:else if detail.files.length}
+        <p class="msg">Loading the diff…</p>
+      {:else}
+        <p class="msg">This commit changes no files.</p>
+      {/if}
+    </div>
+  {/if}
+</section>
+
+<style>
+  .details {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+    min-width: 0;
+    background: var(--surface-raised);
+    outline: none;
+  }
+  .details:focus-visible {
+    box-shadow: inset 0 0 0 var(--stroke-strong) var(--accent);
+  }
+  .meta {
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--line);
+    display: grid;
+    gap: var(--space-2);
+    max-height: 40vh;
+    overflow: auto;
+  }
+  .title {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+  h2 {
+    flex: 1;
+    margin: 0;
+    font: var(--heading);
+  }
+  .body {
+    margin: 0;
+    font: var(--body-sm);
+    white-space: pre-wrap;
+    color: var(--ink);
+  }
+  dl {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--space-1) var(--space-3);
+    margin: 0;
+    font: var(--body-sm);
+  }
+  dt {
+    color: var(--ink-muted);
+  }
+  dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .mono {
+    font: var(--code-sm);
+  }
+  .faint {
+    color: var(--ink-muted);
+  }
+  .links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .link {
+    border: 0;
+    background: none;
+    padding: 0 2px;
+    color: var(--ink);
+    text-decoration: underline;
+    text-decoration-color: var(--line-strong);
+    cursor: pointer;
+  }
+  .link:hover {
+    text-decoration-color: var(--ink);
+  }
+  .ref {
+    font: var(--code-sm);
+    padding: 0 var(--space-1);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+  }
+  .ai {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .icon {
+    width: 24px;
+    height: 22px;
+    padding: 0;
+    justify-content: center;
+    vertical-align: middle;
+  }
+  .parent {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  select {
+    font: var(--body-sm);
+    color: var(--ink);
+    background: var(--surface-sunken);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    height: 26px;
+  }
+  .split {
+    display: grid;
+    grid-template-columns: minmax(180px, 280px) minmax(0, 1fr);
+    min-height: 0;
+  }
+  .msg {
+    margin: var(--space-4);
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+</style>

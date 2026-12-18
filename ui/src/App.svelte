@@ -11,10 +11,19 @@
   import TopBar from './lib/components/TopBar.svelte';
   import ZoomControls from './lib/components/ZoomControls.svelte';
   import { neighbor, type Dir } from './lib/map/nav.ts';
+  import { Sequence } from './lib/repo/keys.ts';
   import type { MapNode } from './lib/types.ts';
 
   onMount(() => {
     void app.start();
+  });
+
+  /** `g r`, `g m`, `g c`, `g h`: the Repository view and the map. */
+  const seq = new Sequence(['g']);
+  /** The git client loads the first time it's opened. */
+  let repoView: Promise<typeof import('./lib/repo/RepoView.svelte')> | null = $state(null);
+  $effect(() => {
+    if (app.view === 'repo' && !repoView) repoView = import('./lib/repo/RepoView.svelte');
   });
 
   $effect(() => {
@@ -99,12 +108,33 @@
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       if (app.phase !== 'ready') return;
-      app.paletteMode = 'search';
+      app.paletteMode = app.view === 'repo' ? 'repo' : 'search';
       app.palette = !app.palette;
       return;
     }
     if (app.palette || app.adding || typing(e.target) || app.phase !== 'ready') return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    // Open dialogs and menus keep their own keys.
+    if (document.querySelector('dialog[open]') || document.querySelector('[role="menu"]')) return;
+    const s = seq.feed(e.key);
+    if (s === 'pending') {
+      e.preventDefault();
+      return;
+    }
+    if (s === 'g r' || s === 'g c' || s === 'g h') {
+      e.preventDefault();
+      if (s !== 'g r') app.repoIntent = s === 'g c' ? 'changes' : 'history';
+      app.openRepo();
+      return;
+    }
+    if (s === 'g m') {
+      e.preventDefault();
+      app.openMap();
+      void tick().then(() => document.querySelector<HTMLElement>('.map')?.focus());
+      return;
+    }
+    // The Repository view handles its own keys.
+    if (app.view === 'repo') return;
     const target = e.target as HTMLElement | null;
     // Buttons on the map (agent markers) keep their own Enter and Space.
     const onMap =
@@ -192,14 +222,25 @@
   <TopBar />
   <main class="stage">
     {#if app.phase === 'ready'}
-      <MapView />
-      <Legend />
-      <ZoomControls />
-      {#if app.panel}
-        <DetailsPanel />
-      {/if}
-      {#if app.agents}
-        <AgentsPanel />
+      <div class="layer" inert={app.view === 'repo'}>
+        <MapView />
+        <Legend />
+        <ZoomControls />
+        {#if app.panel && app.view === 'map'}
+          <DetailsPanel />
+        {/if}
+        {#if app.agents && app.view === 'map'}
+          <AgentsPanel />
+        {/if}
+      </div>
+      {#if app.view === 'repo' && repoView}
+        {#await repoView}
+          <p class="loading" role="status">Opening the repository view…</p>
+        {:then m}
+          <m.default />
+        {:catch}
+          <p class="loading" role="alert">Braid couldn’t load the repository view. Reload the page to try again.</p>
+        {/await}
       {/if}
     {/if}
     <StatusLayer />
@@ -220,5 +261,20 @@
     position: relative;
     min-height: 0;
     overflow: hidden;
+  }
+  .layer {
+    position: absolute;
+    inset: 0;
+  }
+  .loading {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    margin: 0;
+    display: grid;
+    place-items: center;
+    background: var(--surface);
+    font: var(--body-sm);
+    color: var(--ink-muted);
   }
 </style>

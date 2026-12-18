@@ -40,11 +40,17 @@
   const live = $derived(app.sessions.filter((s) => s.state !== 'ended').length);
 
   function toggleAgents(): void {
+    // The agents panel lives on the map.
+    if (app.view === 'repo') {
+      app.openMap();
+      app.openAgents(waiting > 0 ? 'inbox' : app.agentsTab);
+      return;
+    }
     if (app.agents) app.agents = false;
     else app.openAgents(waiting > 0 ? 'inbox' : app.agentsTab);
   }
 
-  function openPalette(mode: 'search' | 'workspaces'): void {
+  function openPalette(mode: 'search' | 'workspaces' | 'repo'): void {
     app.paletteMode = mode;
     app.palette = true;
   }
@@ -68,7 +74,22 @@
     </button>
   {/if}
 
-  <nav class="crumbs" aria-label="Location">
+  {#if app.phase === 'ready'}
+    <div class="bd-lensbar views" role="group" aria-label="View">
+      <button class="bd-lens" aria-pressed={app.view === 'map'} aria-keyshortcuts="g m" title="Map (g m)" onclick={() => app.openMap()}>
+        Map
+      </button>
+      <button
+        class="bd-lens"
+        aria-pressed={app.view === 'repo'}
+        aria-keyshortcuts="g r"
+        title="Repository: the git client (g r)"
+        onclick={() => app.openRepo()}>Repository</button
+      >
+    </div>
+  {/if}
+
+  <nav class="crumbs" aria-label="Location" class:gone={app.view === 'repo'}>
     {#each shown as c, i (c?.id ?? 'more')}
       <span class="sep" aria-hidden="true">/</span>
       {#if c}
@@ -86,16 +107,16 @@
 
   <button
     class="search bd-btn"
-    onclick={() => openPalette('search')}
+    onclick={() => openPalette(app.view === 'repo' ? 'repo' : 'search')}
     aria-keyshortcuts="Meta+K Control+K /"
     disabled={app.phase !== 'ready'}
   >
     <Search size={16} strokeWidth={1.5} aria-hidden="true" />
-    <span class="search-text">Fly to a file or folder</span>
+    <span class="search-text">{app.view === 'repo' ? 'Run a git action' : 'Fly to a file or folder'}</span>
     <kbd class="bd-kbd">{shortcut}</kbd>
   </button>
 
-  <div class="bd-lensbar" role="group" aria-label="Lens">
+  <div class="bd-lensbar lenses" role="group" aria-label="Lens" class:gone={app.view === 'repo'}>
     {#each LENSES as lens, i (lens.id)}
       <button
         class="bd-lens"
@@ -140,6 +161,7 @@
     {/if}
     <button
       class="panel-toggle bd-btn bd-btn--ghost"
+      class:gone={app.view === 'repo'}
       aria-pressed={app.panel}
       aria-label="Details"
       title="Details (I)"
@@ -250,6 +272,15 @@
   }
   .bd-lensbar {
     flex: none;
+  }
+  .views .bd-lens:not([aria-pressed='true']):hover {
+    color: var(--ink);
+  }
+  .gone {
+    display: none !important;
+  }
+  .crumbs.gone + .search {
+    margin-left: auto;
   }
   .bd-lens[aria-disabled='true'] {
     cursor: not-allowed;

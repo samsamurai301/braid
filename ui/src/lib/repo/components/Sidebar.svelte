@@ -1,0 +1,426 @@
+<script lang="ts">
+  // The sidebar: Local changes, All commits, then branches (in folders by
+  // `/`), remotes, tags, stashes, worktrees and submodules. A tree: arrows
+  // move and open, Enter acts (checks out a branch, shows a tag), the menu
+  // key or a right click shows everything else.
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import { app } from '../../app.svelte.ts';
+  import { checkoutBranch, checkoutRemote } from '../actions.ts';
+  import {
+    branchMenu,
+    remoteBranchMenu,
+    remoteMenu,
+    showStash,
+    stashMenu,
+    submoduleMenu,
+    tagMenu,
+    worktreeMenu,
+  } from '../menus.ts';
+  import { repo, type MenuItem } from '../store.svelte.ts';
+  import { plural } from '../text.ts';
+  import { parentOf, sidebar, visible, type TreeNode } from '../tree.ts';
+
+  function loadOpen(): Set<string> {
+    try {
+      const raw = localStorage.getItem('braid.sidebar-open');
+      if (raw) return new Set(JSON.parse(raw) as string[]);
+    } catch {
+      // Defaults below.
+    }
+    return new Set(['sec:branches', 'sec:remotes', 'sec:stashes', 'sec:worktrees']);
+  }
+
+  let open = $state(loadOpen());
+  let filter = $state('');
+  let active = $state<string>('history');
+  let tree = $state<HTMLElement>();
+
+  const changes = $derived(repo.files.length);
+  const nodes = $derived(repo.refs ? sidebar({ refs: repo.refs, changes, filter }) : []);
+  const rows = $derived(visible(nodes, open, !!filter.trim()));
+
+  // Follow the view: Local changes or All commits light up.
+  $effect(() => {
+    if (repo.mode === 'changes' || repo.mode === 'conflict') active = 'changes';
+    else if (repo.mode === 'history' && (active === 'changes' || !rows.some((r) => r.id === active))) active = 'history';
+  });
+
+  function save(): void {
+    try {
+      localStorage.setItem('braid.sidebar-open', JSON.stringify([...open]));
+    } catch {
+      // Not remembered.
+    }
+  }
+
+  function toggle(n: TreeNode, to?: boolean): void {
+    const next = new Set(open);
+    const want = to ?? !next.has(n.id);
+    if (want) next.add(n.id);
+    else next.delete(n.id);
+    open = next;
+    save();
+  }
+
+  /** A click or Enter: the row's main action. */
+  function activate(n: TreeNode, primary: boolean): void {
+    active = n.id;
+    const d = n.data;
+    switch (n.kind) {
+      case 'changes':
+        repo.mode = 'changes';
+        return;
+      case 'history':
+        repo.mode = 'history';
+        if (repo.query.scope !== 'all') repo.setQuery({ scope: 'all', refs: [] });
+        return;
+      case 'section':
+      case 'folder':
+      case 'remote':
+        toggle(n);
+        return;
+    }
+    if (d.kind === 'branch') {
+      if (primary) checkoutBranch(d.branch.name);
+      else repo.showCommit(d.branch.sha);
+    } else if (d.kind === 'remote-branch') {
+      if (primary) checkoutRemote(d.branch);
+      else repo.showCommit(d.branch.sha);
+    } else if (d.kind === 'tag') repo.showCommit(d.tag.sha);
+    else if (d.kind === 'stash') showStash(d.stash.index);
+    else if (d.kind === 'worktree') {
+      if (primary && !d.worktree.current) app.openRepo(app.repo, d.worktree.main ? null : d.worktree.path);
+      else if (d.worktree.sha) repo.showCommit(d.worktree.sha);
+    }
+  }
+
+  function menuFor(n: TreeNode): MenuItem[] | null {
+    const d = n.data;
+    switch (d.kind) {
+      case 'branch':
+        return branchMenu(d.branch);
+      case 'remote':
+        return remoteMenu(d.name);
+      case 'remote-branch':
+        return remoteBranchMenu(d.branch);
+      case 'tag':
+        return tagMenu(d.tag);
+      case 'stash':
+        return stashMenu(d.stash);
+      case 'worktree':
+        return worktreeMenu(d.worktree);
+      case 'submodule':
+        return submoduleMenu(d.submodule);
+      default:
+        return null;
+    }
+  }
+
+  function showMenu(n: TreeNode, at: { x: number; y: number } | HTMLElement): void {
+    const items = menuFor(n);
+    if (items) repo.openMenu(n.label, items, at);
+  }
+
+  function onKey(e: KeyboardEvent): void {
+    const i = rows.findIndex((r) => r.id === active);
+    const n = rows[i];
+    let next = -1;
+    switch (e.key) {
+      case 'ArrowDown':
+      case 'j':
+        next = Math.min(rows.length - 1, i + 1);
+        break;
+      case 'ArrowUp':
+      case 'k':
+        next = Math.max(0, i - 1);
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = rows.length - 1;
+        break;
+      case 'ArrowRight':
+        if (n?.children.length) {
+          if (!open.has(n.id) && !filter.trim()) toggle(n, true);
+          else next = i + 1;
+        }
+        break;
+      case 'ArrowLeft':
+        if (n?.children.length && open.has(n.id) && !filter.trim()) toggle(n, false);
+        else next = parentOf(rows, i);
+        break;
+      case 'Enter':
+        if (n) activate(n, true);
+        e.preventDefault();
+        return;
+      case ' ':
+        if (n) activate(n, false);
+        e.preventDefault();
+        return;
+      case 'ContextMenu':
+      case 'F10':
+        if (e.key === 'F10' && !e.shiftKey) return;
+        e.preventDefault();
+        if (n) {
+          const el = document.getElementById(`sb-${n.id}`);
+          if (el) showMenu(n, el);
+        }
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    const target = rows[next];
+    if (target) {
+      active = target.id;
+      document.getElementById(`sb-${target.id}`)?.scrollIntoView({ block: 'nearest' });
+      // Moving onto a ref shows its commit, as Fork does.
+      const d = target.data;
+      if (d.kind === 'branch') repo.showCommit(d.branch.sha);
+      else if (d.kind === 'remote-branch') repo.showCommit(d.branch.sha);
+      else if (d.kind === 'tag') repo.showCommit(d.tag.sha);
+    }
+  }
+
+  function aheadBehind(n: TreeNode): string {
+    if (n.data.kind !== 'branch') return '';
+    const b = n.data.branch;
+    const parts: string[] = [];
+    if (b.ahead) parts.push(`↑${b.ahead}`);
+    if (b.behind) parts.push(`↓${b.behind}`);
+    return parts.join(' ');
+  }
+
+  function label(n: TreeNode): string {
+    const d = n.data;
+    if (d.kind === 'branch') {
+      const b = d.branch;
+      const bits = [b.current ? `${b.name}, current branch` : b.name];
+      if (b.ahead) bits.push(`${plural(b.ahead, 'commit')} to push`);
+      if (b.behind) bits.push(`${plural(b.behind, 'commit')} to pull`);
+      if (b.gone) bits.push('its upstream is gone');
+      if (b.worktree) bits.push(`checked out in ${b.worktree}`);
+      return bits.join(', ');
+    }
+    if (n.kind === 'changes') return `Local changes, ${plural(changes, 'file')}`;
+    if (n.count !== undefined && n.kind !== 'history') return `${n.label}, ${n.count}`;
+    return n.label;
+  }
+</script>
+
+<nav class="side" aria-label="Repository">
+  <input
+    class="filter"
+    type="search"
+    placeholder="Filter branches and tags"
+    aria-label="Filter branches and tags"
+    bind:value={filter}
+    autocomplete="off"
+    spellcheck="false"
+    onkeydown={(e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        tree?.focus();
+      }
+    }}
+  />
+  <ul
+    class="tree"
+    role="tree"
+    aria-label="Branches, remotes, tags and more"
+    tabindex="0"
+    bind:this={tree}
+    aria-activedescendant={rows.some((r) => r.id === active) ? `sb-${active}` : undefined}
+    onkeydown={onKey}
+  >
+    {#each rows as n (n.id)}
+      {@const d = n.data}
+      {@const hasKids = n.children.length > 0}
+      {@const ab = aheadBehind(n)}
+      <li
+        id="sb-{n.id}"
+        role="treeitem"
+        tabindex="-1"
+        aria-level={n.level}
+        aria-expanded={hasKids ? open.has(n.id) || !!filter.trim() : undefined}
+        aria-selected={n.id === active}
+        aria-label={label(n)}
+        class="row {n.kind}"
+        class:active={n.id === active}
+        class:current={d.kind === 'branch' && d.branch.current}
+        style:padding-left="calc({n.level - 1} * var(--space-3) + var(--space-2))"
+        onclick={() => activate(n, false)}
+        ondblclick={() => activate(n, true)}
+        oncontextmenu={(e) => {
+          const items = menuFor(n);
+          if (!items) return;
+          e.preventDefault();
+          active = n.id;
+          showMenu(n, { x: e.clientX, y: e.clientY });
+        }}
+        onkeydown={() => {}}
+      >
+        <span class="twist" aria-hidden="true">
+          {#if hasKids}
+            {#if open.has(n.id) || filter.trim()}<ChevronDown size={14} strokeWidth={1.5} />{:else}<ChevronRight size={14} strokeWidth={1.5} />{/if}
+          {/if}
+        </span>
+        {#if d.kind === 'branch' && d.branch.current}<span class="dot" aria-hidden="true"></span>{/if}
+        <span class="label" title={n.label}>{n.label}</span>
+        {#if d.kind === 'branch' && d.branch.gone}<span class="gone">gone</span>{/if}
+        {#if d.kind === 'branch' && d.branch.worktree}<span class="wt" title="Checked out in {d.branch.worktree}">wt</span>{/if}
+        {#if ab}<span class="ab" aria-hidden="true">{ab}</span>{/if}
+        {#if n.count !== undefined && n.kind !== 'history' && (n.kind !== 'changes' || n.count > 0)}
+          <span class="count" aria-hidden="true">{n.count}</span>
+        {/if}
+        {#if menuFor(n)}
+          <button
+            class="more"
+            tabindex="-1"
+            aria-label="Actions for {n.label}"
+            onclick={(e) => {
+              e.stopPropagation();
+              active = n.id;
+              showMenu(n, e.currentTarget);
+            }}
+          >
+            <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+</nav>
+
+<style>
+  .side {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+  }
+  .filter {
+    margin: var(--space-2);
+    font: var(--body-sm);
+    color: var(--ink);
+    background: var(--surface-sunken);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    height: 28px;
+    padding: 0 var(--space-2);
+  }
+  .tree {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 var(--space-3);
+    overflow: auto;
+    outline: none;
+    scrollbar-color: var(--line-strong) transparent;
+    scrollbar-width: thin;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-height: 26px;
+    padding-right: var(--space-1);
+    font: var(--body-sm);
+    color: var(--ink);
+    cursor: default;
+    user-select: none;
+  }
+  .row:hover {
+    background: var(--surface-sunken);
+  }
+  .row.active {
+    background: var(--accent-soft);
+  }
+  .tree:focus-visible .row.active {
+    box-shadow: inset 0 0 0 var(--stroke-strong) var(--accent);
+  }
+  .row.section {
+    margin-top: var(--space-2);
+    font: var(--label);
+    color: var(--ink-muted);
+  }
+  .row.changes,
+  .row.history {
+    font-weight: 600;
+    min-height: 30px;
+  }
+  .twist {
+    flex: none;
+    width: 14px;
+    display: grid;
+    place-items: center;
+    color: var(--ink-muted);
+  }
+  .dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: var(--radius-pill);
+    background: var(--ink);
+  }
+  .label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .branch .label,
+  .remote-branch .label,
+  .tag .label,
+  .folder .label,
+  .worktree .label,
+  .submodule .label {
+    font: var(--code-sm);
+  }
+  .current .label {
+    font-weight: 600;
+  }
+  .count,
+  .ab {
+    flex: none;
+    font: var(--code-sm);
+    color: var(--ink-muted);
+  }
+  .gone,
+  .wt {
+    flex: none;
+    font: var(--eyebrow);
+    color: var(--warn);
+    border: 1px solid currentColor;
+    border-radius: var(--radius-sm);
+    padding: 0 3px;
+  }
+  .wt {
+    color: var(--ink-muted);
+  }
+  .more {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink-muted);
+    cursor: pointer;
+    visibility: hidden;
+  }
+  .row:hover .more,
+  .row.active .more {
+    visibility: visible;
+  }
+  .more:hover {
+    background: var(--surface-raised);
+    color: var(--ink);
+  }
+</style>
