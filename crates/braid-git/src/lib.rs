@@ -2,8 +2,9 @@
 //! client built on them (ADR-013).
 //!
 //! Every read uses `-z` output where git has it, so paths with spaces,
-//! quotes or newlines parse correctly, and `GIT_OPTIONAL_LOCKS=0`, so the
-//! daemon never takes the index lock from under a person or an agent.
+//! quotes or newlines parse correctly, and `GIT_OPTIONAL_LOCKS=0` with
+//! `diff.autoRefreshIndex` off, so the daemon never takes the index lock
+//! from under a person or an agent.
 //! Writes run through [`run::Live`] so their output can be shown as it
 //! arrives and they can be cancelled.
 
@@ -332,19 +333,22 @@ impl Repo {
 
     /// A write: git as the person's shell starts it, for the hooks it runs.
     fn command(&self, args: &[&str]) -> Command {
-        self.command_of(Path::new("git"), args)
+        self.command_of(Path::new("git"), &[], args)
     }
 
-    /// A read, which runs no hooks.
+    /// A read, which runs no hooks. `git diff` writes the index whatever
+    /// `GIT_OPTIONAL_LOCKS` says, unless told not to; a write isn't told,
+    /// as its hooks would be too.
     fn read_command(&self, args: &[&str]) -> Command {
-        self.command_of(program(), args)
+        self.command_of(program(), &["-c", "diff.autoRefreshIndex=false"], args)
     }
 
-    fn command_of(&self, git: &Path, args: &[&str]) -> Command {
+    fn command_of(&self, git: &Path, config: &[&str], args: &[&str]) -> Command {
         COMMANDS.fetch_add(1, Ordering::Relaxed);
         let mut cmd = Command::new(git);
         cmd.arg("-C")
             .arg(&self.root)
+            .args(config)
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")

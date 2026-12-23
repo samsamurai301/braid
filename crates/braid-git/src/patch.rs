@@ -114,6 +114,14 @@ impl Repo {
 
     /// How many lines `spec` changes in each file.
     pub fn changed_lines(&self, spec: &DiffSpec) -> Result<Vec<NumstatEntry>> {
+        self.changed_lines_in(spec, &[])
+    }
+
+    pub(crate) fn changed_lines_in(
+        &self,
+        spec: &DiffSpec,
+        paths: &[String],
+    ) -> Result<Vec<NumstatEntry>> {
         let args = [
             "diff",
             "--numstat",
@@ -124,7 +132,7 @@ impl Repo {
             "--submodule=short",
             "--no-relative",
         ];
-        parse_numstat(&self.raw_diff(&args, spec, &[])?)
+        parse_numstat(&self.raw_diff(&args, spec, paths)?)
     }
 
     /// Whether a patch fits the files on disk, and which it changes.

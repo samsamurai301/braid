@@ -93,6 +93,77 @@ fn index_text(dir: &Path, path: &str) -> String {
     git(dir, &["show", &format!(":{path}")])
 }
 
+/// `git diff` takes the index lock to note which files are the same after
+/// all, and a person or an agent who commits just then is told that
+/// `index.lock` exists.
+#[test]
+fn reading_leaves_the_index_alone() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    for f in ["same.txt", "spaced.txt", "changed.txt"] {
+        write(d, f, "one\ntwo\n");
+    }
+    let head = commit_all(d, "start");
+    write(d, "spaced.txt", "one\n  two\n");
+    write(d, "changed.txt", "one\n2\n");
+    write(d, "new.txt", "new\n");
+    // Saved again as it was: git has to read it to know.
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(d.join("same.txt"))
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let index = || std::fs::read(d.join(".git/index")).unwrap();
+    let before = index();
+    let alone = |what: &str| assert!(index() == before, "{what} wrote the index");
+
+    let base = DiffSpec::Tree { base: head.clone() };
+    let files = |spec: &DiffSpec, whitespace, path: Option<&str>| {
+        let opts = DiffOpts {
+            whitespace,
+            paths: path.map(str::to_string).into_iter().collect(),
+            ..DiffOpts::default()
+        };
+        let files = repo.diff(spec, &opts).unwrap();
+        // Some versions of git list a file with nothing to show, some don't.
+        let of = files.into_iter().map(|f| (f.path, f.hunks.len()));
+        of.filter(|(p, n)| p != "spaced.txt" || *n > 0)
+            .collect::<Vec<_>>()
+    };
+    let named = |of: &[(&str, usize)]| -> Vec<(String, usize)> {
+        of.iter().map(|(p, n)| (p.to_string(), *n)).collect()
+    };
+    // The file that is the same is never listed.
+    let (all, cut) = (Whitespace::None, Whitespace::All);
+    let real = [("changed.txt", 1), ("spaced.txt", 1)];
+    assert_eq!(files(&DiffSpec::Work, all, None), named(&real));
+    alone("the diff");
+    let shown = [("changed.txt", 1)];
+    assert_eq!(files(&DiffSpec::Work, cut, None), named(&shown));
+    assert_eq!(files(&DiffSpec::Work, all, Some("same.txt")), []);
+    let shown = [("changed.txt", 1), ("new.txt", 1)];
+    assert_eq!(files(&base, cut, None), named(&shown));
+    alone("the diff of some files");
+
+    let counts = repo.changes_since("2.days").unwrap();
+    assert!(counts.contains_key("changed.txt"));
+    alone("the Changes lens");
+    assert_eq!(repo.footprint(&head).unwrap().files.len(), 3);
+    alone("the overlap check");
+    assert_eq!(repo.changed_lines(&DiffSpec::Work).unwrap().len(), 3);
+    repo.patch(&DiffSpec::Work, &[]).unwrap();
+    alone("a patch");
+    repo.status().unwrap();
+    repo.blame(None, "changed.txt").unwrap();
+    alone("status or blame");
+
+    // As it is in a terminal, for contrast.
+    git(d, &["diff", "--stat"]);
+    assert!(index() != before);
+}
+
 #[test]
 fn status_reads_every_kind_of_change() {
     let (tmp, repo) = new_repo();

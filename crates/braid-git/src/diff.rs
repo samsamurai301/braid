@@ -6,7 +6,7 @@
 //! patches that follow are matched to them by path: a file can have none
 //! (only whitespace changed and it's ignored) or two (its type changed).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -202,6 +202,14 @@ impl Repo {
             }
         }
         let on_disk = matches!(spec, DiffSpec::Work | DiffSpec::Tree { .. });
+        if on_disk && files.iter().any(maybe_unchanged) {
+            let real: HashSet<String> = self
+                .changed_lines_in(spec, &opts.paths)?
+                .into_iter()
+                .map(|e| e.path)
+                .collect();
+            files.retain(|f| !maybe_unchanged(f) || real.contains(&f.path));
+        }
         self.fill_sizes(&mut files, on_disk)?;
         for f in &mut files {
             f.submodule = self.submodule_move(f)?;
@@ -323,6 +331,17 @@ impl Repo {
         let out = self.run_with_input(&argv, &[], &[0, 1])?;
         parse_diff(&out)
     }
+}
+
+/// Listed, with nothing to show for it: only its whitespace changed, which
+/// this diff leaves out, or it was saved again as it was. Git lists that
+/// one too, as it isn't let to note in the index that it looked.
+fn maybe_unchanged(f: &DiffFile) -> bool {
+    f.status == 'M'
+        && f.hunks.is_empty()
+        && !f.binary
+        && f.blobs[1].is_none()
+        && f.old_mode == f.new_mode
 }
 
 /// Cuts a file's diff to its first [`MAX_LINES`] lines, in the middle of a
