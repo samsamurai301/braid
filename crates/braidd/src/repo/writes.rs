@@ -713,7 +713,7 @@ pub async fn rebase(
     run_write(
         app,
         t,
-        w(title, "git rebase", moves_head()),
+        w(title, "git rebase", Plan::Rebase),
         move |r, live| r.rebase(&opts, live),
     )
     .await
@@ -931,15 +931,10 @@ pub async fn op(
         OpAction::Skip => "Skip this commit",
         OpAction::Abort => "Abort",
     };
-    let plan = if action == OpAction::Continue {
-        moves_head()
-    } else {
-        Plan::None
-    };
     run_write(
         app,
         t,
-        w(title, format!("git … --{}", b.action), plan),
+        w(title, format!("git … --{}", b.action), Plan::None),
         move |r, live| r.op_control(action, b.message.as_deref(), live),
     )
     .await
@@ -1145,7 +1140,7 @@ pub async fn pull(
     run_write(
         app,
         t,
-        w(title, "git pull", moves_head()),
+        w(title, "git pull", Plan::Rebase),
         move |r, live| {
             r.pull(
                 b.remote.as_deref().filter(|r| !r.trim().is_empty()),

@@ -3,6 +3,11 @@
 //! and new values. Undo puts them back only if nothing has moved since,
 //! so it never overwrites work done in the meantime.
 //!
+//! A merge, rebase, cherry-pick or revert that stops is one action from
+//! where it began, whoever began it: while it's going there is nothing to
+//! undo (aborting is the way back), and the write that ends it records the
+//! whole of it.
+//!
 //! Entries are kept per checkout under `~/.braid/undo/`, newest first.
 
 use std::collections::HashMap;
@@ -11,6 +16,7 @@ use std::sync::Mutex;
 
 use braid_git::Repo;
 use braid_git::run::Live;
+use braid_git::status::OpStart;
 use serde::{Deserialize, Serialize};
 
 use crate::state::lock;
@@ -30,6 +36,8 @@ pub enum Plan {
         soft: bool,
         snapshot: bool,
     },
+    /// The checked-out branch moves, and other branches may move with it.
+    Rebase,
     /// These full refs move, are made or are deleted.
     Refs(Vec<String>),
     /// A branch is renamed.
@@ -69,6 +77,9 @@ pub enum Action {
         to: String,
         soft: bool,
         snapshot: Option<String>,
+        /// Other branches that moved with it: (full ref, before, after).
+        #[serde(default)]
+        refs: Vec<(String, Option<String>, Option<String>)>,
     },
     Refs {
         /// (full ref, before, after)
@@ -130,6 +141,14 @@ pub fn before(repo: &Repo, plan: &Plan) -> Before {
                 let _ = repo.update_ref(&name, Some(s), None, "braid undo snapshot");
             }
         }
+        Plan::Rebase => {
+            b.refs = repo
+                .branches_in_head()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(r, sha)| (r, Some(sha)))
+                .collect();
+        }
         Plan::Refs(refs) => {
             b.refs = refs
                 .iter()
@@ -157,31 +176,136 @@ pub fn before(repo: &Repo, plan: &Plan) -> Before {
     b
 }
 
+/// What a write left to undo, with its title when that isn't the write's
+/// own: the operation in progress it ended, else what its plan moved.
+pub fn record(
+    repo: &Repo,
+    plan: &Plan,
+    before: Before,
+    start: Option<&OpStart>,
+) -> Option<(Option<String>, Action)> {
+    let going = repo.op_start().ok()?.is_some();
+    match (start, going) {
+        (Some(s), false) => {
+            if let Some((title, action)) = finished(repo, s) {
+                return Some((Some(title), action));
+            }
+        }
+        // It stopped part-way: abort is the way back.
+        (None, true) => return None,
+        _ => {}
+    }
+    after(repo, plan, before).map(|a| (None, a))
+}
+
+/// The operation that began at `start` and has just ended, as one action.
+/// None when it didn't end the way such an operation does (aborted, quit
+/// or reset away), since going back to its start would then be a guess.
+fn finished(repo: &Repo, start: &OpStart) -> Option<(String, Action)> {
+    let head = repo.head().ok()?;
+    let to = head.sha?;
+    let from = start.sha.clone();
+    let ended = head.branch == start.branch
+        && match start.kind.as_str() {
+            "rebase" => true,
+            "merge" => {
+                let parent = |n: u8| repo.commit_sha(&format!("{to}^{n}")).ok();
+                parent(1).as_deref() == Some(from.as_str()) && parent(2).is_some()
+            }
+            _ => repo.is_ancestor(&from, &to).unwrap_or(false),
+        };
+    if !ended {
+        return None;
+    }
+    let refs = moved(
+        repo,
+        start
+            .refs
+            .iter()
+            .map(|(r, sha)| (r.clone(), Some(sha.clone())))
+            .collect(),
+    );
+    if from == to && refs.is_empty() {
+        return None;
+    }
+    let incoming = start.incoming.as_ref().map(|i| {
+        repo.branch_at(i)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| short(i).to_string())
+    });
+    let count = || {
+        let n = repo.ahead_behind(&from, &to).map_or(1, |(ahead, _)| ahead);
+        if n == 1 {
+            "1 commit".to_string()
+        } else {
+            format!("{n} commits")
+        }
+    };
+    let title = match (start.kind.as_str(), &start.branch, incoming) {
+        ("rebase", Some(b), Some(i)) => format!("Rebase {b} onto {i}"),
+        ("rebase", None, Some(i)) => format!("Rebase onto {i}"),
+        ("rebase", _, None) => "Rebase".to_string(),
+        ("merge", _, Some(i)) => format!("Merge {i}"),
+        ("merge", _, None) => "Merge".to_string(),
+        ("revert", ..) => format!("Revert {}", count()),
+        _ => format!("Cherry-pick {}", count()),
+    };
+    Some((
+        title,
+        Action::Head {
+            branch: head.branch,
+            from,
+            to,
+            soft: false,
+            snapshot: None,
+            refs,
+        },
+    ))
+}
+
+/// A SHA cut to seven characters; a name as it is.
+fn short(rev: &str) -> &str {
+    if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        &rev[..7]
+    } else {
+        rev
+    }
+}
+
+/// The refs that aren't where they were, with where they are now.
+fn moved(
+    repo: &Repo,
+    refs: Vec<(String, Option<String>)>,
+) -> Vec<(String, Option<String>, Option<String>)> {
+    refs.into_iter()
+        .map(|(r, old)| {
+            let new = repo.ref_object(&r).ok().flatten();
+            (r, old, new)
+        })
+        .filter(|(_, old, new)| old != new)
+        .collect()
+}
+
 /// What the write moved, as an undo action, or None when nothing moved.
-pub fn after(repo: &Repo, plan: &Plan, b: Before) -> Option<Action> {
+fn after(repo: &Repo, plan: &Plan, b: Before) -> Option<Action> {
     let head = repo.head().ok()?;
     match plan {
         Plan::None => None,
-        Plan::Head { soft, .. } => {
+        Plan::Head { .. } | Plan::Rebase => {
             let (from, to) = (b.sha?, head.sha?);
-            (from != to || b.snapshot.is_some()).then_some(Action::Head {
+            let refs = moved(repo, b.refs);
+            (from != to || b.snapshot.is_some() || !refs.is_empty()).then_some(Action::Head {
                 branch: head.branch,
                 from,
                 to,
-                soft: *soft,
+                soft: matches!(plan, Plan::Head { soft: true, .. }),
                 snapshot: b.snapshot,
+                refs,
             })
         }
         Plan::Refs(_) => {
-            let refs: Vec<(String, Option<String>, Option<String>)> = b
-                .refs
-                .into_iter()
-                .map(|(r, old)| {
-                    let new = repo.ref_object(&r).ok().flatten();
-                    (r, old, new)
-                })
-                .filter(|(_, old, new)| old != new)
-                .collect();
+            let refs = moved(repo, b.refs);
             (!refs.is_empty()).then_some(Action::Refs { refs })
         }
         Plan::Rename { from, to } => Some(Action::Rename {
@@ -228,17 +352,36 @@ fn content_hash(repo: &Repo, path: &str) -> Option<String> {
     Some(braid_git::diff::fnv(&String::from_utf8_lossy(&bytes)))
 }
 
+/// The operation in progress that undoing would cut across: moving HEAD in
+/// the middle of a merge, cherry-pick or revert loses what it had done.
+fn in_the_way(repo: &Repo, action: &Action) -> Option<String> {
+    if !matches!(action, Action::Head { .. } | Action::Checkout { .. }) {
+        return None;
+    }
+    repo.op_state()
+        .ok()
+        .flatten()
+        .map(|o| o.kind)
+        .filter(|k| matches!(k.as_str(), "merge" | "cherry-pick" | "revert"))
+}
+
 /// Whether the action can still be undone: everything it moved is where
-/// it left it.
+/// it left it, and no operation is in the way.
 pub fn available(repo: &Repo, action: &Action) -> bool {
+    in_the_way(repo, action).is_none() && unmoved(repo, action)
+}
+
+fn unmoved(repo: &Repo, action: &Action) -> bool {
     let head = repo.head().unwrap_or_default();
+    let still = |refs: &[(String, Option<String>, Option<String>)]| {
+        refs.iter()
+            .all(|(r, _, new)| repo.ref_object(r).ok().flatten() == *new)
+    };
     match action {
-        Action::Head { branch, to, .. } => {
-            head.branch == *branch && head.sha.as_deref() == Some(to)
-        }
-        Action::Refs { refs } => refs
-            .iter()
-            .all(|(r, _, new)| repo.ref_object(r).ok().flatten() == *new),
+        Action::Head {
+            branch, to, refs, ..
+        } => head.branch == *branch && head.sha.as_deref() == Some(to) && still(refs),
+        Action::Refs { refs } => still(refs),
         Action::Rename { from, to } => {
             repo.local_branch_exists(to).unwrap_or(false)
                 && !repo.local_branch_exists(from).unwrap_or(true)
@@ -255,7 +398,10 @@ pub fn available(repo: &Repo, action: &Action) -> bool {
 
 /// Puts things back. Refuses when something has moved since.
 pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> {
-    if !available(repo, action) {
+    if let Some(kind) = in_the_way(repo, action) {
+        return Err(format!("Finish or abort the {kind} first, then undo this."));
+    }
+    if !unmoved(repo, action) {
         return Err(
             "Something has changed since, so Braid won't undo this: it would overwrite newer work."
                 .into(),
@@ -267,6 +413,7 @@ pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> 
             from,
             soft,
             snapshot,
+            refs,
             ..
         } => {
             if *soft {
@@ -280,13 +427,9 @@ pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> 
                 let name = format!("refs/braid/undo/{}", &s[..s.len().min(12)]);
                 let _ = repo.update_ref(&name, None, None, "braid undo used");
             }
+            put_back(repo, refs)?;
         }
-        Action::Refs { refs } => {
-            for (r, old, new) in refs {
-                repo.update_ref(r, old.as_deref(), new.as_deref(), "braid undo")
-                    .map_err(fail)?;
-            }
-        }
+        Action::Refs { refs } => put_back(repo, refs)?,
         Action::Rename { from, to } => {
             repo.branch_rename(to, from, live).map_err(fail)?;
         }
@@ -330,6 +473,14 @@ pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> 
                 repo.stash_store(sha, message, live).map_err(fail)?;
             }
         }
+    }
+    Ok(())
+}
+
+fn put_back(repo: &Repo, refs: &[(String, Option<String>, Option<String>)]) -> Result<(), String> {
+    for (r, old, new) in refs {
+        repo.update_ref(r, old.as_deref(), new.as_deref(), "braid undo")
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }

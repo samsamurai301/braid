@@ -420,27 +420,34 @@ where
     let plan = w.plan.clone();
     let done = tokio::task::spawn_blocking(move || {
         let repo = Repo::open(&at)?;
+        let start = repo.op_start().ok().flatten();
         let before = undo::before(&repo, &plan);
         let line = |l: &str| worker.line(l);
         let live = Live {
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        let out = f(&repo, live)?;
-        let action = if out.ok {
-            undo::after(&repo, &plan, before)
-        } else {
-            None
-        };
-        Ok::<_, braid_git::Error>((out, action))
+        let out = f(&repo, live);
+        // Even when it failed: some of it may have happened.
+        let left = undo::record(&repo, &plan, before, start.as_ref());
+        Ok::<_, braid_git::Error>((out, left))
     })
     .await;
+    let done = done.map(|r| {
+        r.and_then(|(out, left)| {
+            let undo = left.map(|(title, action)| {
+                app.repos
+                    .undo
+                    .push(&t.at, title.as_deref().unwrap_or(&w.title), action)
+            });
+            out.map(|o| (o, undo))
+        })
+    });
     app.repos.changed(&t.ws, &t.repo);
     let id = act.id();
     match done {
-        Ok(Ok((out, action))) => {
+        Ok(Ok((out, undo))) => {
             act.finish(if out.ok { "ok" } else { "failed" }, Some(&out.output));
-            let undo = action.map(|a| app.repos.undo.push(&t.at, &w.title, a));
             Json(WriteOut {
                 ok: out.ok,
                 activity: id,

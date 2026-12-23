@@ -82,6 +82,7 @@ pub async fn state(
         let mut op = r.op_state()?;
         if let Some(o) = op.as_mut()
             && o.label.is_none()
+            && o.kind != "rebase"
         {
             o.label = o.head_name.clone();
         }

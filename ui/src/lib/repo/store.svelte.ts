@@ -6,7 +6,7 @@ import { aiAgents, failure, RepoApi } from './api.ts';
 import { collapseKey, collapseParam, NO_COLLAPSE, parseCollapse, toggleCollapse, type Collapse } from './collapse.ts';
 import type { Values } from './dialogs.ts';
 import type { DialogSpec } from './dialogs.ts';
-import { plural, short } from './text.ts';
+import { short, stopText } from './text.ts';
 import type {
   AiAgent,
   Commands,
@@ -296,10 +296,8 @@ class RepoStore {
     this.problem = null;
     try {
       const r = await api.post<WriteResult>(path, body);
-      if (!r.ok && r.conflicts?.length) {
-        this.say(
-          `${title} stopped: ${plural(r.conflicts.length, 'file has', 'files have')} conflicts. Resolve them, then continue.`,
-        );
+      if (!r.ok) {
+        this.say(stopText(title, r.conflicts?.length ?? 0));
         this.mode = 'changes';
       } else if (done) {
         this.say(done);

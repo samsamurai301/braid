@@ -80,6 +80,22 @@ export function opSentence(state: RepoState): string {
   }
 }
 
+/** What to say when a write stopped part-way: on conflicts, or at a commit
+ * the person chose to edit. */
+export function stopText(title: string, conflicts: number): string {
+  return conflicts
+    ? `${title} stopped: ${plural(conflicts, 'file has', 'files have')} conflicts. Resolve them, then continue.`
+    : `${title} stopped part-way. Change what you need to, then continue or abort.`;
+}
+
+/** What aborting does, naming the branch it puts back (a rebase works on a
+ * detached HEAD, so HEAD has no name then). */
+export function abortText(state: RepoState): string {
+  const kind = state.op?.kind ?? 'operation';
+  const what = state.op?.head_name ?? state.head.branch ?? 'HEAD';
+  return `Abort the ${kind}? ${what} goes back to where it was before it started, and what you’ve resolved or changed since is lost.`;
+}
+
 /** Two letters for an author, as an avatar. No pictures are fetched. */
 export function monogram(name: string): string {
   const words = name

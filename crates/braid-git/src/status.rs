@@ -64,10 +64,27 @@ pub struct OpState {
     /// Rebase: the commit it replays onto; merge, cherry-pick, revert: the
     /// incoming commit.
     pub onto: Option<String>,
-    /// The incoming side's name, when git recorded one.
+    /// The name of what comes in, or what a rebase replays onto, when a
+    /// branch is there or git recorded one.
     pub label: Option<String>,
     /// The prepared commit message.
     pub message: Option<String>,
+}
+
+/// Where the operation in progress began, from the files git keeps for it,
+/// so it's right whoever started it and however many times it has stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpStart {
+    /// `merge`, `rebase`, `cherry-pick` or `revert`.
+    pub kind: String,
+    /// The branch it moves; None when HEAD was detached.
+    pub branch: Option<String>,
+    /// Where that branch was.
+    pub sha: String,
+    /// What it merges or replays onto, by name when a branch is there.
+    pub incoming: Option<String>,
+    /// The other branches a rebase moves when it ends, and where they were.
+    pub refs: Vec<(String, String)>,
 }
 
 impl Repo {
@@ -112,13 +129,17 @@ impl Repo {
                 (get("next"), get("last"))
             };
             let head_name = get("head-name").map(|h| short_ref(&h));
+            let label = match get("onto") {
+                Some(onto) => self.branch_at(&onto)?,
+                None => None,
+            };
             return Ok(Some(OpState {
                 kind: "rebase".into(),
                 step: step.and_then(|s| s.parse().ok()),
                 total: total.and_then(|s| s.parse().ok()),
                 head_name,
                 onto: get("onto"),
-                label: None,
+                label,
                 message,
             }));
         }
@@ -150,6 +171,24 @@ impl Repo {
         if let Some(op) = incoming("revert", "REVERT_HEAD") {
             return Ok(Some(op));
         }
+        // Several commits, with the one it stopped at committed by hand:
+        // only the list of what's left says more are to come.
+        let kind = match read("sequencer/todo").as_deref().and_then(first_word) {
+            Some("pick" | "p") => Some("cherry-pick"),
+            Some("revert") => Some("revert"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return Ok(Some(OpState {
+                kind: kind.into(),
+                step: None,
+                total: None,
+                head_name: None,
+                onto: None,
+                label: None,
+                message: None,
+            }));
+        }
         if dir_has(&dir, "BISECT_LOG") {
             return Ok(Some(OpState {
                 kind: "bisect".into(),
@@ -166,8 +205,83 @@ impl Repo {
 }
 
 impl Repo {
+    /// Where the merge, rebase, cherry-pick or revert in progress began.
+    pub fn op_start(&self) -> Result<Option<OpStart>> {
+        let Some(op) = self.op_state()? else {
+            return Ok(None);
+        };
+        let dir = self.git_dir()?;
+        let read = |name: &str| -> Option<String> {
+            std::fs::read_to_string(dir.join(name))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let start = match op.kind.as_str() {
+            "rebase" => {
+                let at = |f: &str| {
+                    read(&format!("rebase-merge/{f}"))
+                        .or_else(|| read(&format!("rebase-apply/{f}")))
+                };
+                let Some(sha) = at("orig-head") else {
+                    return Ok(None);
+                };
+                OpStart {
+                    kind: op.kind,
+                    branch: at("head-name")
+                        .and_then(|h| h.strip_prefix("refs/heads/").map(str::to_string)),
+                    sha,
+                    incoming: op.onto,
+                    refs: at("update-refs").map_or_else(Vec::new, |t| moved_refs(&t)),
+                }
+            }
+            "merge" | "cherry-pick" | "revert" => {
+                let head = self.head()?;
+                let many = (op.kind != "merge")
+                    .then(|| read("sequencer/head"))
+                    .flatten();
+                let Some(sha) = many.or(head.sha) else {
+                    return Ok(None);
+                };
+                OpStart {
+                    kind: op.kind,
+                    branch: head.branch,
+                    sha,
+                    incoming: op.label.or(op.onto),
+                    refs: Vec::new(),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(start))
+    }
+
+    /// Local branches HEAD contains that no worktree has checked out: the
+    /// ones a rebase may move along, as (full ref, SHA).
+    pub fn branches_in_head(&self) -> Result<Vec<(String, String)>> {
+        if self.head()?.sha.is_none() {
+            return Ok(Vec::new());
+        }
+        let out = self.run(&[
+            "for-each-ref",
+            "--merged=HEAD",
+            "--format=%(refname)%00%(objectname)%00%(worktreepath)",
+            "refs/heads",
+        ])?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split('\0');
+                let (name, sha, worktree) = (f.next()?, f.next()?, f.next()?);
+                worktree
+                    .is_empty()
+                    .then(|| (name.to_string(), sha.to_string()))
+            })
+            .collect())
+    }
+
     /// A local branch, else a remote branch, whose tip is `sha`.
-    fn branch_at(&self, sha: &str) -> Result<Option<String>> {
+    pub fn branch_at(&self, sha: &str) -> Result<Option<String>> {
         if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(None);
         }
@@ -188,6 +302,25 @@ impl Repo {
 
 fn dir_has(dir: &Path, name: &str) -> bool {
     dir.join(name).exists()
+}
+
+fn first_word(text: &str) -> Option<&str> {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))?
+        .split(' ')
+        .next()
+}
+
+/// `rebase-merge/update-refs`: a ref, its SHA before and its SHA after, a
+/// line each.
+fn moved_refs(text: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines
+        .chunks_exact(3)
+        .filter(|c| c[0].starts_with("refs/heads/") && c[1].bytes().any(|b| b != b'0'))
+        .map(|c| (c[0].to_string(), c[1].to_string()))
+        .collect()
 }
 
 fn short_ref(r: &str) -> String {

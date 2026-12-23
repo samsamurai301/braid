@@ -8,7 +8,7 @@ What the audit found sound: the graph and lanes, partial staging, discard with u
 
 Faults first. A1 can lose work.
 
-- [ ] **A1** Undo after a stopped rebase drops commits. A rebase, cherry-pick or revert that stops on a conflict records no undo entry, and "Continue" records its start from the detached HEAD in the middle, so undo can move the branch to the `onto` commit. Record the start when the operation begins, keep it through continue, skip and abort, and undo the whole operation in one step.
+- [x] **A1** Undo after a stopped rebase drops commits. A rebase, cherry-pick or revert that stops on a conflict records no undo entry, and "Continue" records its start from the detached HEAD in the middle, so undo can move the branch to the `onto` commit. Record the start when the operation begins, keep it through continue, skip and abort, and undo the whole operation in one step. (tests in `crates/braidd/tests/undo.rs`: `a_rebase_that_stops_on_its_first_commit_is_undone_whole`, `cherry_picks_and_reverts_that_stop_are_undone_whole`, `skipping_through_a_rebase_is_undone_whole_and_aborting_needs_no_undo`, `operations_shared_with_a_terminal_are_undone_right_or_not_offered`)
 - [ ] **A2** Binary conflicts can't be resolved: the person is told to keep one side and gets no button.
 - [ ] **A3** "Move other branches along" does nothing in an interactive rebase: Braid's own todo has no `update-ref` lines.
 - [ ] **A4** "Review <branch> with <agent>" reviews the checked-out branch under the other branch's name.

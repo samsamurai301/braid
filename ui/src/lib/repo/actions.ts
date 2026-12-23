@@ -11,7 +11,7 @@ import type { Field, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
 import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
-import { badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
+import { abortText, badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
 import type { WorkspaceInfo } from '../types.ts';
 import type { Branch as RepoBranch, LogCommit, RemoteBranch as RepoRemoteBranch } from './types.ts';
 
@@ -725,13 +725,13 @@ export function ignore(path: string): void {
 // Operations ------------------------------------------------------------
 
 export function op(action: 'continue' | 'skip' | 'abort'): void {
-  const kind = repo.state?.op?.kind;
-  if (!kind) return;
-  const name = kind === 'cherry-pick' ? 'cherry-pick' : kind;
+  const st = repo.state;
+  const name = st?.op?.kind;
+  if (!st || !name) return;
   if (action === 'abort') {
     repo.confirm(
       `Abort the ${name}`,
-      `Abort the ${name}? ${repo.state?.head.branch ?? 'HEAD'} goes back to where it was before it started, and conflict resolutions so far are lost.`,
+      abortText(st),
       `Abort the ${name}`,
       () => repo.write('Abort', 'op', { action }, `Aborted the ${name}.`),
     );

@@ -822,7 +822,10 @@ impl Repo {
             let out = out.check(self, &args)?;
             return self.done(out);
         }
-        self.settle(out, &args)
+        // Git exits 0 when it stops at the next `edit` step: not done yet.
+        let mut end = self.settle(out, &args)?;
+        end.ok = end.ok && self.op_state()?.is_none();
+        Ok(end)
     }
 
     // Conflicts ----------------------------------------------------------
