@@ -1,6 +1,6 @@
 <script lang="ts">
   import X from '@lucide/svelte/icons/x';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     context,
     duration,
@@ -54,11 +54,14 @@
     });
   });
 
-  // An overlap picked on the map or on a card: bring it into view.
+  // An overlap picked on the map or on a card: bring it into view. Only the
+  // pick does that: dismissing the picked one puts it away for good.
   $effect(() => {
     const id = app.overlap;
     if (!id || app.agentsTab !== 'inbox' || app.opened) return;
-    if (clashes.every((o) => o.id !== id) && dismissed.some((o) => o.id === id)) showDismissed = true;
+    untrack(() => {
+      if (clashes.every((o) => o.id !== id) && dismissed.some((o) => o.id === id)) showDismissed = true;
+    });
     void tick().then(() => panel?.querySelector(`[data-overlap="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
   });
 
