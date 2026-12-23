@@ -93,7 +93,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
     const palette = page.getByRole('dialog', { name: 'Git actions', exact: true });
     await expect(palette).toBeVisible();
-    await expect(palette.getByRole('option', { name: /^Fetch/ })).toBeVisible();
+    await expect(palette.getByRole('option', { name: /^Fetch/ }).first()).toBeVisible();
     // Merges can be collapsed from here (nothing is collapsed on a fresh run).
     const field = palette.getByRole('combobox');
     await expect(field).toBeFocused();

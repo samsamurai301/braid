@@ -113,7 +113,7 @@ for (const [name, row] of [
     console.log(`${name}: first rows ${at.first} ms, all ${LINES} ${at.all} ms, longest frame ${at.longest} ms; scrolling: median frame ${at.frame} ms, p95 ${at.p95} ms`);
     // A runner without a graphics card shares its few cores with the daemon
     // and the browser: there this only finds what got a lot slower.
-    expect(at.first).toBeLessThan(process.env.CI ? 600 : 200);
+    expect(at.first).toBeLessThan(process.env.CI ? 400 : 200);
     // 60 frames a second, give or take the clock.
     expect(at.frame).toBeLessThan(18);
   });

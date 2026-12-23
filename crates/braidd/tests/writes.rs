@@ -1077,16 +1077,18 @@ async fn a_conflict_comes_with_what_was_there_before() {
 
     let c = d.get("conflict?path=list.txt").await;
     assert!(!c["merged"].as_str().unwrap().contains("|||||||"), "{c}");
+    // Some versions of git put a space after a marker without a name.
+    let diff3 = |c: &Value| c["diff3"].as_str().unwrap().replace(" \n", "\n");
     assert_eq!(
-        c["diff3"],
-        "top\n<<<<<<< \nONE\n||||||| \none\n=======\nuno\n>>>>>>> \na\nb\nc\nd\ne\n\
-         <<<<<<< \nFIVE\n||||||| \nfive\n=======\ncinq\n>>>>>>> \nend\n"
+        diff3(&c),
+        "top\n<<<<<<<\nONE\n|||||||\none\n=======\nuno\n>>>>>>>\na\nb\nc\nd\ne\n\
+         <<<<<<<\nFIVE\n|||||||\nfive\n=======\ncinq\n>>>>>>>\nend\n"
     );
     // Both made the file: there was nothing before.
     let c = d.get("conflict?path=new.txt").await;
     assert_eq!(c["kind"], "AA");
-    let whole = "<<<<<<< \nsame\nmain\n||||||| \n=======\nsame\nfeat\n>>>>>>> \n";
-    assert_eq!(c["diff3"], whole);
+    let whole = "<<<<<<<\nsame\nmain\n|||||||\n=======\nsame\nfeat\n>>>>>>>\n";
+    assert_eq!(diff3(&c), whole);
     // One deleted it: there are no lines to compare.
     let c = d.get("conflict?path=src/cart.ts").await;
     assert_eq!((&c["kind"], &c["diff3"]), (&json!("UD"), &Value::Null));
