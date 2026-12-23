@@ -135,7 +135,8 @@ test('branch, commit there, and merge it back', async ({ page }) => {
 
   await page.getByRole('tree').getByRole('treeitem', { name: /^main\b/ }).dblclick();
   await expect.poll(() => lab.git('merging', 'branch', '--show-current')).toBe('main');
-  await page.getByRole('listbox', { name: 'Unstaged files' }).focus();
+  // Clicking a branch shows its commits.
+  await page.getByRole('listbox', { name: 'Commits', exact: true }).focus();
   await page.keyboard.press('m');
   const dialog = page.getByRole('dialog', { name: 'Merge into main' });
   await dialog.getByLabel('Merge', { exact: true }).fill('feature');
@@ -200,7 +201,8 @@ test('discarding asks first, and can be undone', async ({ page }) => {
   await page.keyboard.press('x');
   await expect(page.getByRole('dialog')).toContainText('Braid keeps a copy, so you can undo it.');
   await submit(page).click();
-  await expect.poll(() => lab.read('discarding/notes.txt')).toBe(notes());
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect(lab.read('discarding/notes.txt')).toBe(notes());
   await undo(page, work);
   await expect.poll(() => lab.read('discarding/notes.txt')).toBe(notes({ 3: 'third' }));
 });
@@ -213,6 +215,9 @@ test('stage one line, commit it, then amend with the rest', async ({ page }) => 
   // One hunk changes two lines: only the first change is picked.
   await diff.getByRole('checkbox', { name: 'Select removed line 2', exact: true }).click();
   await diff.getByRole('checkbox', { name: 'Select added line 2', exact: true }).click();
+  // An agent writes another file meanwhile: what is picked stays picked.
+  lab.write('lines/other.txt', 'from an agent\n');
+  await expect(work.getByRole('option', { name: /other\.txt/ })).toHaveCount(1, { timeout: 10_000 });
   await diff.getByRole('toolbar', { name: 'Selected lines' }).getByRole('button', { name: /^Stage 2 lines/ }).click();
   await expect(index.getByRole('option', { name: /notes\.txt/ })).toHaveCount(1);
   expect(lab.git('lines', 'show', ':notes.txt')).toBe(notes({ 2: 'second' }).trimEnd());
