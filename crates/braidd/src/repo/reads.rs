@@ -943,6 +943,9 @@ fn short(sha: &str) -> String {
     sha.chars().take(7).collect()
 }
 
+/// A side nothing says more about.
+const INCOMING: &str = "incoming";
+
 /// Names for the two sides of a conflict, from the operation in progress.
 fn conflict_labels(r: &Repo) -> (String, String) {
     let head = r
@@ -971,16 +974,16 @@ fn conflict_labels(r: &Repo) -> (String, String) {
             head,
             o.label
                 .or_else(|| o.onto.as_deref().map(short))
-                .unwrap_or_else(|| "incoming".into()),
+                .unwrap_or_else(|| INCOMING.into()),
         ),
         Some(o) => (
             head,
             o.onto
                 .as_deref()
                 .map(short)
-                .unwrap_or_else(|| "incoming".into()),
+                .unwrap_or_else(|| INCOMING.into()),
         ),
-        None => (head, "incoming".into()),
+        None => (head, INCOMING.into()),
     }
 }
 
@@ -998,7 +1001,13 @@ pub async fn conflict(
     };
     read(&t, move |r| {
         let sides = r.conflict(&path)?;
-        let (ours, theirs) = conflict_labels(r);
+        let (ours, mut theirs) = conflict_labels(r);
+        // No operation is in progress after a stash that didn't fit: only
+        // git's marker says what came in.
+        let from_stash = |text: &String| text.contains("\n>>>>>>> Stashed changes");
+        if theirs == INCOMING && sides.merged.as_ref().is_some_and(from_stash) {
+            theirs = "the stash".into();
+        }
         Ok(json!({
             "path": sides.path,
             "kind": sides.kind,
