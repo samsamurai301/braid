@@ -505,3 +505,64 @@ async fn a_remote_is_added_edited_and_removed() {
     let left = d.git(&["for-each-ref", "refs/remotes"]);
     assert_eq!(left, "", "its remote branches go with it");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_brings_their_commits_and_is_undone() {
+    let d = Daemon::start().await;
+    let bare = d.origin();
+    d.git(&["push", "-qu", "origin", "main"]);
+    let old = d.tip("main");
+    someone_pushes(&d, &bare, "main");
+    let theirs = git(&bare, &["rev-parse", "main"]);
+    let ask = |rebase: bool, autostash: bool| json!({ "remote": "origin", "branch": "main", "rebase": rebase, "autostash": autostash });
+
+    // Nothing of ours: the branch moves up, and local changes stay.
+    d.write("src/cart.ts", "mine\n");
+    d.ok("pull", ask(false, true)).await;
+    assert_eq!(
+        (d.tip("main"), d.read("theirs.ts")),
+        (theirs.clone(), "x\n".into())
+    );
+    assert_eq!(d.dirt(), "M src/cart.ts");
+    d.undo("Pull").await;
+    assert_eq!((d.tip("main"), d.dirt()), (old, "M src/cart.ts".into()));
+    assert_eq!(d.read("src/cart.ts"), "mine\n");
+    d.git(&["checkout", "-q", "src/cart.ts"]);
+
+    // Both sides have a commit: a merge, or ours on top of theirs.
+    let ours = d.commit("ours.ts", "o\n", "ours");
+    for rebase in [false, true] {
+        d.ok("pull", ask(rebase, false)).await;
+        let (first, second) = (d.tip("HEAD^1"), d.git(&["rev-parse", "-q", "HEAD^@"]));
+        if rebase {
+            assert_eq!(first, theirs);
+            assert_eq!(second.lines().count(), 1);
+        } else {
+            assert_eq!(second, format!("{ours}\n{theirs}"));
+        }
+        assert_eq!(d.read("theirs.ts"), "x\n");
+        d.undo(if rebase { "Pull with rebase" } else { "Pull" })
+            .await;
+        assert_eq!((d.tip("main"), d.dirt()), (ours.clone(), String::new()));
+    }
+
+    // The same file on both sides: it stops with the conflict, and can be
+    // given up.
+    let clash = d.commit("theirs.ts", "ours\n", "clash");
+    for rebase in [false, true] {
+        let v = d.stops("pull", ask(rebase, false)).await;
+        assert_eq!(v["conflicts"], json!(["theirs.ts"]), "{v}");
+        let op = d.get("state").await["op"]["kind"].clone();
+        assert_eq!(op, if rebase { "rebase" } else { "merge" });
+        d.ok("op", json!({ "action": "abort" })).await;
+        assert_eq!((d.tip("main"), d.dirt()), (clash.clone(), String::new()));
+    }
+
+    let (status, _) = d
+        .post(
+            "pull",
+            json!({ "remote": "--all", "rebase": false, "autostash": false }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

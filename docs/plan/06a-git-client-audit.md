@@ -82,7 +82,7 @@ Missing:
 
 - [ ] **T1** Browser tests that write: stage a file, a hunk and a line; commit; amend; branch, merge with a conflict, resolve and continue; undo; stash; push to a local remote. In a throwaway workspace, in CI.
 - [ ] **T2** Layout measured in the browser (`ui/e2e/layout.spec.ts`), and the screenshots looked at by a person.
-- [ ] **T3** Every write route has a test against real git (rebase, cherry-pick, revert, tags, stash drop, bisect, submodules, fast-forward, upstream, reset file, remote edit, remove and test had none).
+- [x] **T3** Every write route has a test against real git (rebase, cherry-pick, revert, tags, stash drop, bisect, submodules, fast-forward, upstream, reset file, remote edit, remove and test had none). (tests: `every_write_route_is_called_by_a_test` fails when a route has none; the last ones were `a_reset_keeps_what_its_kind_keeps_and_is_undone`, `a_pull_brings_their_commits_and_is_undone`, `a_pull_request_is_opened_and_checked_out_through_the_cli`, `git_lfs_gets_what_was_asked` and `a_message_is_written_from_what_is_staged`. `gh`, `glab`, `git-lfs`, Claude Code and Codex are stand-ins there: none was run for real)
 
 ## Decided, not missing
 

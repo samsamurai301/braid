@@ -1226,3 +1226,34 @@ async fn a_reset_keeps_what_its_kind_keeps_and_is_undone() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+/// Every write the daemon offers has to be called by a test here. What each
+/// call proves is up to that test.
+#[test]
+fn every_write_route_is_called_by_a_test() {
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut calls = String::new();
+    for f in std::fs::read_dir(tests).unwrap() {
+        let path = f.unwrap().path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let text = std::fs::read_to_string(path).unwrap();
+            calls.extend(text.split_whitespace());
+        }
+    }
+    let routes = include_str!("../src/repo/mod.rs").split(".route(").skip(1);
+    let mut count = 0;
+    for r in routes.filter(|r| r.contains("post(")) {
+        let path = r.split('"').nth(1).unwrap();
+        let named = match path.strip_prefix("{r}/") {
+            // `ok("stage", …)`, or `post_as("an-id", "stage", …)`.
+            Some(rest) => ["(\"", ",\""]
+                .iter()
+                .any(|before| calls.contains(&format!("{before}{rest}\","))),
+            // An ID in the middle: the end says which one it is.
+            None => calls.contains(&format!("{}\"", path.rsplit('}').next().unwrap())),
+        };
+        assert!(named, "no test calls {path}");
+        count += 1;
+    }
+    assert!(count > 50, "{count} routes");
+}

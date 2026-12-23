@@ -57,6 +57,50 @@ async fn a_review_reads_the_branch_it_names() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_written_from_what_is_staged() {
+    let test = "a_message_is_written_from_what_is_staged";
+    // Codex answers in a fence, which isn't part of the message.
+    let codex = "cat > \"$SAID/codex.input\"; printf '```\\nSell hats\\n\\nThey sell.\\n```\\n'";
+    let claude = "cat > \"$SAID/claude.input\"; echo 'Sell more'";
+    if !with_programs(test, &[("claude", claude), ("codex", codex)]) {
+        return;
+    }
+    let d = Daemon::start().await;
+    let tip = d.commit("hats.ts", "last one\n", "Add hats");
+    d.write("hats.ts", "last one\nstaged\n");
+    d.git(&["add", "hats.ts"]);
+    d.write("hats.ts", "last one\nstaged\nloose\n");
+    let (_, v) = d
+        .post("ai/message", json!({ "agent": "codex", "amend": false }))
+        .await;
+    assert_eq!(v["message"], "Sell hats\n\nThey sell.");
+    let prompt = said("codex", "input");
+    assert!(
+        prompt.contains("+staged") && prompt.contains("- Add hats"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("loose") && !prompt.contains("+last one"),
+        "{prompt}"
+    );
+    // An amend's message is about the last commit as well.
+    let (_, v) = d
+        .post("ai/message", json!({ "agent": "claude", "amend": true }))
+        .await;
+    assert_eq!(v["message"], "Sell more");
+    let prompt = said("claude", "input");
+    assert!(
+        prompt.contains("+last one") && prompt.contains("+staged"),
+        "{prompt}"
+    );
+    assert_eq!(
+        (d.tip("HEAD"), d.dirt().as_str()),
+        (tip, "MM hats.ts"),
+        "nothing is committed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_worktree_opens_in_the_file_manager_and_a_terminal() {
     let programs = [("open", ""), ("xdg-open", ""), ("gnome-terminal", "")];
     if !with_programs(
@@ -232,4 +276,106 @@ PATH="${PATH#*:}" exec git "$@"
     std::fs::write(said_file("git", "updated"), "").unwrap();
     let (_, v) = d.call("GET", "/v1/git", None).await;
     assert_eq!(v["problem"], serde_json::Value::Null, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_is_opened_and_checked_out_through_the_cli() {
+    let test = "a_pull_request_is_opened_and_checked_out_through_the_cli";
+    let gh = r#"
+case "$1 $2" in
+  "pr create") echo "Creating pull request" >&2; echo "https://github.com/ada/shop/pull/8" ;;
+  "pr checkout") git fetch -q origin "pull/$3/head:theirs" && git switch -q theirs ;;
+  *) exit 1 ;;
+esac
+"#;
+    let glab = "echo 'https://gitlab.com/ada/shop/-/merge_requests/3'";
+    if !with_programs(test, &[("gh", gh), ("glab", glab)]) {
+        return;
+    }
+    let d = Daemon::start().await;
+    let bare = d.origin();
+    d.git(&["switch", "-qc", "theirs-here"]);
+    let theirs = d.commit("t.ts", "t\n", "theirs");
+    d.git(&["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
+    d.git(&["switch", "-q", "main"]);
+    d.git(&["branch", "-qD", "theirs-here"]);
+    // The forge is known by the remote's address; fetches go to the folder.
+    let real = bare.display().to_string();
+    let on = |d: &Daemon, url: &str| {
+        d.git(&["remote", "set-url", "origin", url]);
+        d.git(&["config", &format!("url.{real}.insteadOf"), url]);
+    };
+    on(&d, "https://github.com/ada/shop.git");
+
+    let body = json!({ "title": " Sell it ", "body": "Two\nlines", "base": "main", "head": "feat", "draft": true });
+    let v = d.ok("pr/create", body.clone()).await;
+    assert_eq!(v["url"], "https://github.com/ada/shop/pull/8");
+    let args =
+        "pr\ncreate\n--title\nSell it\n--body\nTwo\nlines\n--base\nmain\n--head\nfeat\n--draft";
+    assert_eq!(said("gh", "args").trim(), args);
+    let blank = json!({ "title": " ", "base": "main", "head": "feat" });
+    let sly = json!({ "title": "x", "base": "--web", "head": "feat" });
+    for bad in [blank, sly] {
+        let (status, _) = d.post("pr/create", bad).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    d.ok("pr/checkout", json!({ "number": 7 })).await;
+    assert_eq!((d.branch().as_str(), d.tip("HEAD")), ("theirs", theirs));
+    d.undo("Check out pull request #7").await;
+    assert_eq!((d.branch().as_str(), d.at("theirs")), ("main", None));
+
+    on(&d, "https://gitlab.com/ada/shop.git");
+    let v = d.ok("pr/create", body).await;
+    assert_eq!(v["url"], "https://gitlab.com/ada/shop/-/merge_requests/3");
+    assert!(said("glab", "args").starts_with("mr\ncreate\n--title\nSell it\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_lfs_gets_what_was_asked() {
+    // Git starts `git-lfs` for `git lfs`; this one writes what `track` does.
+    let lfs = r#"
+case "$1" in
+  version) echo "git-lfs/3.5.1" ;;
+  track) echo "$2 filter=lfs diff=lfs merge=lfs -text" >> .gitattributes ;;
+  untrack) grep -vF "$2 " .gitattributes > left; mv left .gitattributes ;;
+  unlock) [ "$2" = --force ] || { echo "Lock is owned by ada" >&2; exit 2; } ;;
+esac
+"#;
+    if !with_programs("git_lfs_gets_what_was_asked", &[("git-lfs", lfs)]) {
+        return;
+    }
+    let d = Daemon::start().await;
+    let ask = async |body: serde_json::Value| {
+        d.ok("lfs", body).await;
+        said("git-lfs", "args").trim().replace('\n', " ")
+    };
+    let (psd, art) = (json!("*.psd"), json!("art/my file.psd"));
+    let track = json!({ "action": "track", "pattern": psd });
+    assert_eq!(ask(json!({ "action": "install" })).await, "install --local");
+    assert_eq!(ask(track.clone()).await, "track *.psd");
+    assert_eq!(d.get("lfs").await["patterns"], json!(["*.psd"]));
+    d.undo("Track *.psd with Git LFS").await;
+    assert_eq!(d.get("lfs").await["patterns"], json!([]));
+    ask(track).await;
+    let untrack = json!({ "action": "untrack", "pattern": psd });
+    assert_eq!(ask(untrack).await, "untrack *.psd");
+    assert_eq!(d.get("lfs").await["patterns"], json!([]));
+    let lock = json!({ "action": "lock", "path": art });
+    assert_eq!(ask(lock).await, "lock art/my file.psd");
+    let (status, v) = d
+        .post("lfs", json!({ "action": "unlock", "path": art }))
+        .await;
+    let output = v["output"].as_str().unwrap_or_default();
+    assert!(status.is_server_error() && output.contains("ada"), "{v}");
+    let force = json!({ "action": "unlock", "path": art, "force": true });
+    assert_eq!(ask(force).await, "unlock --force art/my file.psd");
+    assert_eq!(ask(json!({ "action": "pull" })).await, "pull");
+    assert_eq!(ask(json!({ "action": "prune" })).await, "prune");
+    for bad in [json!("--all"), json!("")] {
+        let (status, _) = d
+            .post("lfs", json!({ "action": "track", "pattern": bad }))
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
 }
