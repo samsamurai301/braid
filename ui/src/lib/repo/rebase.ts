@@ -88,6 +88,12 @@ export function goTo(p: Plan, i: number): Plan {
   return { ...p, at, picked: [], anchor: p.rows[at]?.sha ?? null };
 }
 
+/** Picks row `i` alone, as a click on it does. */
+export function pickOnly(p: Plan, i: number): Plan {
+  const next = goTo(p, i);
+  return { ...next, picked: next.anchor ? [next.anchor] : [] };
+}
+
 export function setActions(p: Plan, shas: string[], action: StepAction): Plan {
   return { ...p, rows: p.rows.reduce((rows, r, i) => (shas.includes(r.sha) ? setAction(rows, i, action) : rows), p.rows) };
 }

@@ -15,9 +15,9 @@
     acted,
     dropAt,
     foreseen,
-    goTo,
     initialRows,
     nudge,
+    pickOnly,
     pickTo,
     pickToo,
     planBody,
@@ -113,7 +113,7 @@
 
   function onRowClick(e: MouseEvent, i: number): void {
     if (onControl(e)) return;
-    plan = e.shiftKey ? pickTo(plan, i) : e.metaKey || e.ctrlKey ? pickToo(plan, i) : goTo(plan, i);
+    plan = e.shiftKey ? pickTo(plan, i) : e.metaKey || e.ctrlKey ? pickToo(plan, i) : pickOnly(plan, i);
   }
 
   function onRowKey(e: KeyboardEvent): void {

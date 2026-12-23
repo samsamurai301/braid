@@ -8,6 +8,7 @@ import {
   goTo,
   initialRows,
   nudge,
+  pickOnly,
   pickToo,
   planBody,
   planKey,
@@ -140,6 +141,9 @@ describe('several commits of a plan at once', () => {
     const p = pickToo(pickToo(goTo(start, 0), 0), 2);
     expect(p.picked).toEqual(['a', 'c']);
     expect(press(p, 'Space').picked).toEqual(['a']);
+    // A click picks its row, so one with ⌘ after it makes two.
+    expect(pickToo(pickOnly(start, 1), 3).picked).toEqual(['b', 'd']);
+    expect(pickOnly(p, 4)).toMatchObject({ at: 4, picked: ['e'], anchor: 'e' });
     expect(press(p, 'Escape').picked).toEqual([]);
     expect(planKey(start, { key: 'Escape', shiftKey: false, altKey: false, metaKey: false, ctrlKey: false })).toBeNull();
   });
