@@ -23,7 +23,7 @@
     lineKey,
     markMatches,
     rangeKeys,
-    rowsDrawn,
+    rowBlocks,
     selectable,
     selectionPairs,
     sideBySide,
@@ -72,6 +72,8 @@
   let find = $state('');
   let findAt = $state(0);
   let body = $state<HTMLElement>();
+  /** What is in view of the lines, without the scrollbar. */
+  let view = $state(0);
   let images = $state<{ old: string | null; new: string | null; loading: boolean; error: string | null }>({
     old: null,
     new: null,
@@ -95,7 +97,8 @@
 
   // A long diff takes a while to draw whole: the first rows show at once
   // and the rest follow a step per frame, with their room kept.
-  const STEP = 300;
+  const STEP = 400;
+  const BLOCK = 100;
   /** A row's height, as the styles below set it. */
   const ROW = 20;
   const split = $derived(repo.diffLayout === 'split' ? file.hunks.map((h) => sideBySide(h)) : null);
@@ -105,7 +108,7 @@
   const drawing = $derived([oldRev, newRev, file.path].join('\n'));
   let progress = $state.raw({ of: '', rows: STEP });
   const drawn = $derived(progress.of === drawing ? progress.rows : STEP);
-  const shown = $derived(rowsDrawn(sizes, drawn));
+  const blocks = $derived(rowBlocks(sizes, BLOCK));
 
   $effect(() => {
     if (drawn >= total) return;
@@ -501,6 +504,8 @@
     class:split={repo.diffLayout === 'split'}
     class:picks={!!picks}
     bind:this={body}
+    bind:clientWidth={view}
+    style:--view={view ? `${view}px` : undefined}
     tabindex="0"
     role="region"
     aria-busy={drawn < total}
@@ -558,67 +563,75 @@
     {:else if !file.hunks.length}
       <EmptyDiff {file} />
     {:else}
-      {#each file.hunks as hunk, h (h)}
-        <div class="hunk" data-hunk={h} class:current={h === hunkAt}>
-          <div class="hhead">
-            <code>{hunk.header}</code>
-            {#if picks}
-              {@const what = isCut(hunk) ? 'the lines shown' : 'hunk'}
-              {@const name = `${what}${isCut(hunk) ? ' of hunk' : ''} ${hunkName(file, h)}`}
-              {#if side === 'work'}
-                <button class="bd-btn bd-btn--sm" aria-label="Stage {name}" onclick={() => hunkAction(h, 'stage')}>Stage {what}</button>
-                <button class="bd-btn bd-btn--sm bd-btn--ghost danger" aria-label="Discard {name}" onclick={() => hunkAction(h, 'discard')}>
-                  Discard {what}
-                </button>
-              {:else}
-                <button class="bd-btn bd-btn--sm" aria-label="Unstage {name}" onclick={() => hunkAction(h, 'unstage')}>Unstage {what}</button>
+      <div class="hunks">
+        {#each file.hunks as hunk, h (h)}
+          <div class="hunk" data-hunk={h} class:current={h === hunkAt}>
+            <div class="hhead">
+              <code>{hunk.header}</code>
+              {#if picks}
+                {@const what = isCut(hunk) ? 'the lines shown' : 'hunk'}
+                {@const name = `${what}${isCut(hunk) ? ' of hunk' : ''} ${hunkName(file, h)}`}
+                {#if side === 'work'}
+                  <button class="bd-btn bd-btn--sm" aria-label="Stage {name}" onclick={() => hunkAction(h, 'stage')}>Stage {what}</button>
+                  <button class="bd-btn bd-btn--sm bd-btn--ghost danger" aria-label="Discard {name}" onclick={() => hunkAction(h, 'discard')}>
+                    Discard {what}
+                  </button>
+                {:else}
+                  <button class="bd-btn bd-btn--sm" aria-label="Unstage {name}" onclick={() => hunkAction(h, 'unstage')}>Unstage {what}</button>
+                {/if}
               {/if}
-            {/if}
-          </div>
-          {#if split}
-            {#each (split[h] ?? []).slice(0, shown[h]) as row, r (r)}
-              <div class="srow">
-                {#each [row.left, row.right] as s, half (half)}
-                  {#if s}
-                    {@const isCur = cursor?.[0] === h && cursor?.[1] === s.i}
-                    <div
-                      class="half {lineClass(s.line)}"
-                      class:sel={sel.has(lineKey(h, s.i))}
-                      class:cur={isCur}
-                      data-line="{h}:{s.i}"
-                    >
-                      {@render pick(h, s.i, s.line)}
-                      <span class="no">{half === 0 ? (s.line.o ?? '') : (s.line.n ?? '')}</span>
-                      <span class="mk" aria-hidden="true">{mark(s.line)}</span>
-                      <span class="t">{@render text(h, s.i, s.line)}</span>
+            </div>
+            {#each blocks[h] ?? [] as b (b.from)}
+              {@const here = b.at < drawn}
+              {@const room = `${(b.to - b.from) * ROW}px`}
+              <div class="block" style:contain-intrinsic-block-size="auto {room}" style:min-height={here ? undefined : room}>
+                {#if !here}
+                  <!-- Its rows come in a moment. -->
+                {:else if split}
+                  {#each (split[h] ?? []).slice(b.from, b.to) as row, r (r)}
+                    <div class="srow">
+                      {#each [row.left, row.right] as s, half (half)}
+                        {#if s}
+                          {@const isCur = cursor?.[0] === h && cursor?.[1] === s.i}
+                          <div
+                            class="half {lineClass(s.line)}"
+                            class:sel={sel.has(lineKey(h, s.i))}
+                            class:cur={isCur}
+                            data-line="{h}:{s.i}"
+                          >
+                            {@render pick(h, s.i, s.line)}
+                            <span class="no">{half === 0 ? (s.line.o ?? '') : (s.line.n ?? '')}</span>
+                            <span class="mk" aria-hidden="true">{mark(s.line)}</span>
+                            <span class="t">{@render text(h, s.i, s.line)}</span>
+                          </div>
+                        {:else}
+                          <div class="half empty"></div>
+                        {/if}
+                      {/each}
                     </div>
-                  {:else}
-                    <div class="half empty"></div>
-                  {/if}
-                {/each}
+                  {/each}
+                {:else}
+                  {#each hunk.lines.slice(b.from, b.to) as l, j (j)}
+                    {@const i = b.from + j}
+                    <div
+                      class="line {lineClass(l)}"
+                      class:sel={sel.has(lineKey(h, i))}
+                      class:cur={cursor?.[0] === h && cursor?.[1] === i}
+                      data-line="{h}:{i}"
+                    >
+                      {@render pick(h, i, l)}
+                      <span class="no">{l.o ?? ''}</span>
+                      <span class="no">{l.n ?? ''}</span>
+                      <span class="mk" aria-hidden="true">{mark(l)}</span>
+                      <span class="t">{@render text(h, i, l)}</span>
+                    </div>
+                  {/each}
+                {/if}
               </div>
             {/each}
-          {:else}
-            {#each hunk.lines.slice(0, shown[h]) as l, i (i)}
-              <div
-                class="line {lineClass(l)}"
-                class:sel={sel.has(lineKey(h, i))}
-                class:cur={cursor?.[0] === h && cursor?.[1] === i}
-                data-line="{h}:{i}"
-              >
-                {@render pick(h, i, l)}
-                <span class="no">{l.o ?? ''}</span>
-                <span class="no">{l.n ?? ''}</span>
-                <span class="mk" aria-hidden="true">{mark(l)}</span>
-                <span class="t">{@render text(h, i, l)}</span>
-              </div>
-            {/each}
-          {/if}
-          {#if (shown[h] ?? 0) < (sizes[h] ?? 0)}
-            <div class="rest" style:height="{((sizes[h] ?? 0) - (shown[h] ?? 0)) * ROW}px"></div>
-          {/if}
-        </div>
-      {/each}
+          </div>
+        {/each}
+      </div>
     {/if}
     {#if file.truncated}
       <div class="more">
@@ -740,13 +753,26 @@
   .body:focus-visible {
     box-shadow: inset 0 0 0 var(--stroke-strong) var(--accent);
   }
+  /* As wide as the longest line, so that every row's colour reaches as far
+     as any text; the headers stay in view whichever way it scrolls. */
+  .hunks {
+    width: max-content;
+    min-width: 100%;
+  }
   .hunk {
     border-bottom: 1px solid var(--line);
+  }
+  /* The browser lays out and paints only the blocks near what is in view. */
+  .block {
+    content-visibility: auto;
   }
   .hhead {
     position: sticky;
     top: 0;
+    left: 0;
     z-index: 1;
+    box-sizing: border-box;
+    width: var(--view, 100%);
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -776,6 +802,18 @@
     grid-template-columns: 44px 44px 16px minmax(0, 1fr);
     min-height: 20px;
     line-height: 20px;
+  }
+  /* Two sides next to each other have no room to scroll: lines wrap. */
+  .split .hunks {
+    width: 100%;
+  }
+  .half .pick {
+    align-self: start;
+    height: 20px;
+  }
+  .half .t {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .half {
     grid-template-columns: 44px 16px minmax(0, 1fr);
