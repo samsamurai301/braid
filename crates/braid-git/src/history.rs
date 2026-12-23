@@ -60,15 +60,47 @@ pub struct LiveCommit {
 impl Repo {
     /// The absolute `.git` directory of this checkout (a worktree has its own).
     pub fn git_dir(&self) -> Result<PathBuf> {
+        if let Some(dir) = self.git_dir_on_disk() {
+            return Ok(dir);
+        }
         let out = self.run(&["rev-parse", "--absolute-git-dir"])?;
         Ok(PathBuf::from(String::from_utf8_lossy(&out).trim()))
     }
 
     /// The directory shared by every worktree of the repo.
     pub fn common_dir(&self) -> Result<PathBuf> {
+        if let Some(dir) = self.git_dir_on_disk() {
+            match std::fs::read_to_string(dir.join("commondir")) {
+                Ok(rel) => {
+                    if let Ok(common) = dir.join(rel.trim_end_matches('\n')).canonicalize() {
+                        return Ok(common);
+                    }
+                }
+                Err(_) if dir.join("objects").is_dir() => return Ok(dir),
+                Err(_) => {}
+            }
+        }
         let out = self.run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
         let path = PathBuf::from(String::from_utf8_lossy(&out).trim());
         Ok(path.canonicalize().unwrap_or(path))
+    }
+
+    /// The git directory as `.git` in the checkout says (gitrepository-layout),
+    /// without starting git: a folder, or a file naming one. None for
+    /// anything else, or anything that doesn't look like one.
+    fn git_dir_on_disk(&self) -> Option<PathBuf> {
+        let dot = self.root().join(".git");
+        let dir = if dot.is_dir() {
+            dot
+        } else {
+            let text = std::fs::read_to_string(&dot).ok()?;
+            let target = text
+                .strip_prefix("gitdir: ")?
+                .trim_end_matches(['\r', '\n']);
+            self.root().join(target)
+        };
+        let dir = dir.canonicalize().ok()?;
+        dir.join("HEAD").is_file().then_some(dir)
     }
 
     /// Where git looks for hooks, honouring `core.hooksPath`.
