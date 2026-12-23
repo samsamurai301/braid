@@ -11,7 +11,7 @@
   import X from '@lucide/svelte/icons/x';
   import { tick } from 'svelte';
   import { ago } from '../../format.ts';
-  import { graphLabel, graphWidth, laneColour, laneX, nodeShape, NODE_R, pushPull, rowPaths } from '../graph.ts';
+  import { graphLabel, graphWidth, laneColour, laneX, nodeShape, NODE_R, rowPaths } from '../graph.ts';
   import { sideCount } from '../collapse.ts';
   import { listMove } from '../keys.ts';
   import { commitMenu } from '../menus.ts';
@@ -68,14 +68,8 @@
     return (c.collapsed ?? 0) > 0 ? `Show the ${plural(n, 'commit')} merged here` : `Collapse the ${plural(n, 'commit')} merged here`;
   }
 
-  /** The upstream's tip, for marking commits to push and to pull. */
-  const upstreamSha = $derived.by(() => {
-    const name = repo.state?.upstream?.name;
-    if (!name) return null;
-    for (const r of repo.refs?.remotes ?? []) for (const b of r.branches) if (b.full === name) return b.sha;
-    return null;
-  });
-  const marks = $derived(pushPull(commits, head, upstreamSha));
+  /** Commits to push and to pull, as braidd worked them out. */
+  const marks = $derived({ push: new Set(repo.log?.push ?? []), pull: new Set(repo.log?.pull ?? []) });
 
   const first = $derived(Math.max(0, Math.floor(top / ROW) - OVERSCAN));
   const last = $derived(Math.min(commits.length, Math.ceil((top + height) / ROW) + OVERSCAN));

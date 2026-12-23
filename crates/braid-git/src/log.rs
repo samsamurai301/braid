@@ -163,6 +163,26 @@ impl Repo {
         Ok((commits, more))
     }
 
+    /// The commits HEAD has and its upstream doesn't (to push), and the
+    /// ones only the upstream has (to pull), newest first, at most `limit`
+    /// in all. Both are empty without an upstream.
+    pub fn unsynced(&self, limit: usize) -> Result<(Vec<String>, Vec<String>)> {
+        let max = format!("--max-count={limit}");
+        let mut push = Vec::new();
+        let mut pull = Vec::new();
+        let out = self
+            .run_ok(&["rev-list", "--left-right", &max, "HEAD...@{upstream}", "--"])?
+            .unwrap_or_default();
+        for line in String::from_utf8_lossy(&out).lines() {
+            match line.split_at_checked(1) {
+                Some(("<", sha)) => push.push(sha.to_string()),
+                Some((">", sha)) => pull.push(sha.to_string()),
+                _ => {}
+            }
+        }
+        Ok((push, pull))
+    }
+
     /// The commits that touched `path`, following renames, with its path
     /// at each one.
     pub fn file_history(&self, path: &str, limit: usize) -> Result<Vec<FileCommit>> {

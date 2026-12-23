@@ -20,6 +20,8 @@ use crate::state::AppState;
 
 /// Log windows are at most this long.
 const LOG_MAX: usize = 5_000;
+/// Commits to push and to pull, looked at for the marks in the log.
+const UNSYNCED_MAX: usize = 20_000;
 /// Blobs larger than this aren't sent.
 const BLOB_MAX: u64 = 20 << 20;
 
@@ -290,7 +292,18 @@ pub async fn log(
             }));
             (Some(rows), width)
         };
-        Ok(json!({ "commits": commits, "graph": graph, "width": width, "more": more }))
+        let (mut push, mut pull) = r.unsynced(UNSYNCED_MAX)?;
+        let listed: HashSet<&str> = commits.iter().map(|c| c.sha.as_str()).collect();
+        push.retain(|s| listed.contains(s.as_str()));
+        pull.retain(|s| listed.contains(s.as_str()));
+        Ok(json!({
+            "commits": commits,
+            "graph": graph,
+            "width": width,
+            "more": more,
+            "push": push,
+            "pull": pull,
+        }))
     })
     .await
 }

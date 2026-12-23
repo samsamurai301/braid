@@ -546,7 +546,10 @@ interface LogCommit {
 // 1 = into the node (top of from_lane to the node), 2 = out of the node (node to bottom of to_lane).
 type Line = [0 | 1 | 2, number, number, number];
 interface GraphRow { lane: number; color: number; lines: Line[] }
-interface Log { commits: LogCommit[]; graph: GraphRow[] | null; width: number; more: boolean }
+interface Log {
+  commits: LogCommit[]; graph: GraphRow[] | null; width: number; more: boolean;
+  push: string[]; pull: string[];     // listed commits only HEAD has, and only its upstream has
+}
 
 // GET commit/{sha}
 interface ChangedFile { path: string; orig: string | null; status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T'; added: number | null; removed: number | null; binary: boolean }

@@ -163,6 +163,10 @@ export interface Log {
   graph: GraphRow[] | null;
   width: number;
   more: boolean;
+  /** Listed commits HEAD has and its upstream doesn't, and the other way
+   * round. */
+  push: string[];
+  pull: string[];
 }
 
 export type ChangeStatus = 'A' | 'M' | 'D' | 'R' | 'C' | 'T';

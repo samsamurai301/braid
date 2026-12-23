@@ -780,3 +780,51 @@ async fn merges_collapse_and_templates_add_through_the_routes() {
                 .contains("target/")
     );
 }
+
+/// Strings of a JSON array.
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_says_exactly_which_commits_are_to_push_and_to_pull() {
+    let d = Daemon::start().await;
+    let log = d.get("log").await;
+    assert_eq!(
+        (&log["push"], &log["pull"]),
+        (&json!([]), &json!([])),
+        "nothing to compare with without an upstream"
+    );
+
+    let bare = tempfile::tempdir().unwrap();
+    git(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
+    let url = bare.path().display().to_string();
+    git(&d.web, &["remote", "add", "origin", &url]);
+    // Upstream gets a commit HEAD lacks; HEAD gets one upstream lacks.
+    std::fs::write(d.web.join("theirs.ts"), "t\n").unwrap();
+    git(&d.web, &["add", "-A"]);
+    git(&d.web, &["commit", "-qm", "theirs"]);
+    let theirs = git(&d.web, &["rev-parse", "HEAD"]);
+    git(&d.web, &["push", "-q", "-u", "origin", "main"]);
+    git(&d.web, &["reset", "-q", "--hard", "HEAD~1"]);
+    std::fs::write(d.web.join("ours.ts"), "o\n").unwrap();
+    git(&d.web, &["add", "-A"]);
+    git(&d.web, &["commit", "-qm", "ours"]);
+    let ours = git(&d.web, &["rev-parse", "HEAD"]);
+
+    let log = d.get("log").await;
+    assert_eq!(strings(&log["push"]), std::slice::from_ref(&ours));
+    assert_eq!(strings(&log["pull"]), std::slice::from_ref(&theirs));
+    // The upstream's tip isn't in this list, yet the two older commits it
+    // holds are still not "to push".
+    let head = d.get("log?scope=head").await;
+    assert_eq!(head["commits"].as_array().unwrap().len(), 3);
+    assert_eq!(strings(&head["push"]), std::slice::from_ref(&ours));
+    assert_eq!(head["pull"], json!([]));
+    let found = d.get("log?q=second").await;
+    assert_eq!(found["push"], json!([]), "an old commit found by search");
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { graphWidth, LANE, LANE_COLOURS, laneColour, laneX, nodeShape, pushPull, rowPaths } from '../src/lib/repo/graph.ts';
+import { graphWidth, LANE, LANE_COLOURS, laneColour, laneX, nodeShape, rowPaths } from '../src/lib/repo/graph.ts';
 import type { GraphRow, LogCommit } from '../src/lib/repo/types.ts';
 
 function commit(sha: string, parents: string[], over: Partial<LogCommit> = {}): LogCommit {
@@ -56,23 +56,5 @@ describe('nodeShape', () => {
     expect(nodeShape(commit('a', ['b', 'c']), null)).toBe('merge');
     expect(nodeShape(commit('a', ['b'], { refs: [{ kind: 'stash', name: 'stash@{0}', current: false }] }), 'a')).toBe('stash');
     expect(nodeShape(commit('a', ['b']), 'z')).toBe('commit');
-  });
-});
-
-describe('pushPull', () => {
-  // o---a---b (HEAD)
-  //      \
-  //       c (upstream)
-  const commits = [commit('b', ['a']), commit('c', ['a']), commit('a', ['o']), commit('o', [])];
-
-  it('marks commits only on HEAD to push and only upstream to pull', () => {
-    const { push, pull } = pushPull(commits, 'b', 'c');
-    expect([...push]).toEqual(['b']);
-    expect([...pull]).toEqual(['c']);
-  });
-
-  it('marks nothing when up to date or without an upstream', () => {
-    expect(pushPull(commits, 'b', 'b').push.size).toBe(0);
-    expect(pushPull(commits, 'b', null).pull.size).toBe(0);
   });
 });
