@@ -67,7 +67,7 @@ async function changes(page: Page): Promise<{ work: Locator; index: Locator; for
   await expect(form).toBeVisible();
   return {
     work: page.getByRole('listbox', { name: 'Unstaged files' }),
-    index: page.getByRole('listbox', { name: 'Staged files' }),
+    index: page.getByRole('listbox', { name: 'Staged files', exact: true }),
     form,
   };
 }
