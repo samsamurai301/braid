@@ -267,28 +267,30 @@
 <svelte:window onkeydown={onKey} onfocus={() => repo.pulse(['state', 'status'])} />
 
 <div class="repo-view">
-  <div class="tabs" role="tablist" aria-label="Repos in this workspace">
-    {#each repos as r, i (r.id)}
-      {@const on = r.id === app.repo}
-      {@const tab = tabInfo(on && st ? { state: st, files: repo.files.length } : null, tabs.briefs[r.id], r.branch)}
-      <button
-        id="tab-{r.id}"
-        role="tab"
-        aria-selected={on}
-        tabindex={on ? 0 : -1}
-        class:on
-        onclick={() => app.openRepo(r.id)}
-        onkeydown={(e) => tabKey(e, i)}
-      >
-        <span class="tname">{r.name}</span>
-        {#if tab.branch}<span class="tbranch">{tab.branch}</span>{/if}
-        {#if on && app.repoWt}<span class="twt">worktree</span>{/if}
-        {#if tab.changed}
-          <span class="tdot" title={plural(tab.changed, 'uncommitted change')}></span>
-          <span class="sr-only">, {plural(tab.changed, 'uncommitted change')}</span>
-        {/if}
-      </button>
-    {/each}
+  <div class="tabs">
+    <div class="list" role="tablist" aria-label="Repos in this workspace">
+      {#each repos as r, i (r.id)}
+        {@const on = r.id === app.repo}
+        {@const tab = tabInfo(on && st ? { state: st, files: repo.files.length } : null, tabs.briefs[r.id], r.branch)}
+        <button
+          id="tab-{r.id}"
+          role="tab"
+          aria-selected={on}
+          tabindex={on ? 0 : -1}
+          class:on
+          onclick={() => app.openRepo(r.id)}
+          onkeydown={(e) => tabKey(e, i)}
+        >
+          <span class="tname">{r.name}</span>
+          {#if tab.branch}<span class="tbranch">{tab.branch}</span>{/if}
+          {#if on && app.repoWt}<span class="twt">worktree</span>{/if}
+          {#if tab.changed}
+            <span class="tdot" title={plural(tab.changed, 'uncommitted change')}></span>
+            <span class="sr-only">, {plural(tab.changed, 'uncommitted change')}</span>
+          {/if}
+        </button>
+      {/each}
+    </div>
     <button
       class="bd-btn bd-btn--sm bd-btn--ghost add"
       aria-label="Add a repo"
@@ -555,6 +557,11 @@
     border-bottom: 1px solid var(--line);
     overflow-x: auto;
     scrollbar-width: none;
+  }
+  .list {
+    flex: none;
+    display: flex;
+    gap: 1px;
   }
   [role='tab'] {
     flex: none;

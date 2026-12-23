@@ -204,6 +204,10 @@ describe('repo tabs', () => {
     const tab = body.slice(body.indexOf('id="tab-api"'), body.indexOf('</button>', body.indexOf('id="tab-api"')));
     expect(text(tab)).toContain('feat/x , 3 uncommitted changes');
     expect(tab).toContain('title="3 uncommitted changes"');
+    // A tab list holds tabs only: a screen reader counts what is in it.
+    const list = body.slice(body.indexOf('role="tablist"'), body.indexOf('</div>', body.indexOf('role="tablist"')));
+    expect(list.match(/<button/g)).toHaveLength(2);
+    expect(list.match(/role="tab"/g)).toHaveLength(2);
   });
 });
 
