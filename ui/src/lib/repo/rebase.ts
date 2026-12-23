@@ -42,14 +42,116 @@ export function initialRows(plan: RebasePlan | LogCommit[], branches: Branch[] =
   }));
 }
 
-/** Moves the row at `from` to `to`. */
-export function move(rows: PlanRow[], from: number, to: number): PlanRow[] {
-  if (from === to || from < 0 || from >= rows.length) return rows;
-  const out = [...rows];
-  const [it] = out.splice(from, 1);
-  if (!it) return rows;
-  out.splice(Math.max(0, Math.min(out.length, to)), 0, it);
-  return out;
+/** The plan as it's being edited: its rows, the one with the focus, and the
+ * commits picked to act on together, from `anchor` on for a range. */
+export interface Plan {
+  rows: PlanRow[];
+  at: number;
+  picked: string[];
+  anchor: string | null;
+}
+
+export function startPlan(rows: PlanRow[]): Plan {
+  const at = Math.max(0, rows.length - 1);
+  return { rows, at, picked: [], anchor: rows[at]?.sha ?? null };
+}
+
+/** The commits an action on row `i` is for: every picked one when it's
+ * among them, else that one alone. In the plan's order. */
+export function acted(p: Plan, i: number): string[] {
+  const sha = p.rows[i]?.sha;
+  if (!sha) return [];
+  return p.picked.includes(sha) ? p.rows.filter((r) => p.picked.includes(r.sha)).map((r) => r.sha) : [sha];
+}
+
+const focusOn = (p: Plan, rows: PlanRow[], sha: string | undefined): Plan => ({ ...p, rows, at: Math.max(0, rows.findIndex((r) => r.sha === sha)) });
+
+/** Picks from the anchor to row `to`. */
+export function pickTo(p: Plan, to: number): Plan {
+  const a = p.rows.findIndex((r) => r.sha === p.anchor);
+  const from = a < 0 ? p.at : a;
+  const picked = p.rows.slice(Math.min(from, to), Math.max(from, to) + 1).map((r) => r.sha);
+  return { ...p, at: to, picked, anchor: p.rows[from]?.sha ?? null };
+}
+
+/** Picks row `i` too, or no longer. */
+export function pickToo(p: Plan, i: number): Plan {
+  const sha = p.rows[i]?.sha;
+  if (!sha) return p;
+  const picked = p.picked.includes(sha) ? p.picked.filter((s) => s !== sha) : [...p.picked, sha];
+  return { ...p, at: i, picked, anchor: sha };
+}
+
+/** Goes to row `i` and picks nothing. */
+export function goTo(p: Plan, i: number): Plan {
+  const at = Math.max(0, Math.min(p.rows.length - 1, i));
+  return { ...p, at, picked: [], anchor: p.rows[at]?.sha ?? null };
+}
+
+export function setActions(p: Plan, shas: string[], action: StepAction): Plan {
+  return { ...p, rows: p.rows.reduce((rows, r, i) => (shas.includes(r.sha) ? setAction(rows, i, action) : rows), p.rows) };
+}
+
+/** Moves commits one row up or down, past the ones that stay; those that
+ * have nowhere to go wait for the others. */
+export function nudge(p: Plan, shas: string[], by: 1 | -1): Plan {
+  const rows = [...p.rows];
+  const order = rows.map((_, i) => i);
+  for (const i of by < 0 ? order : order.reverse()) {
+    const [here, there] = [rows[i], rows[i + by]];
+    if (here && there && shas.includes(here.sha) && !shas.includes(there.sha)) [rows[i], rows[i + by]] = [there, here];
+  }
+  return focusOn(p, rows, p.rows[p.at]?.sha);
+}
+
+/** Drops commits, dragged by row `from`, where row `to` is; they end up
+ * next to each other. */
+export function dropAt(p: Plan, from: number, to: number): Plan {
+  const shas = acted(p, from);
+  const onto = p.rows[to]?.sha;
+  if (!onto || shas.includes(onto)) return p;
+  const rest = p.rows.filter((r) => !shas.includes(r.sha));
+  const at = rest.findIndex((r) => r.sha === onto) + (from < to ? 1 : 0);
+  const rows = [...rest.slice(0, at), ...p.rows.filter((r) => shas.includes(r.sha)), ...rest.slice(at)];
+  return focusOn(p, rows, p.rows[from]?.sha);
+}
+
+/** Makes one commit of several: the others move up to the oldest and are
+ * squashed into it. */
+export function squashTogether(p: Plan, shas: string[]): Plan {
+  const [first, ...others] = p.rows.filter((r) => shas.includes(r.sha));
+  if (!first || !others.length) return p;
+  const keeps = first.action === 'pick' || first.action === 'reword' || first.action === 'edit';
+  const folded = others.map((r): PlanRow => (r.action === 'squash' ? r : { ...r, action: 'squash', message: null }));
+  const rows = p.rows
+    .filter((r) => r === first || !others.includes(r))
+    .flatMap((r) => (r === first ? [keeps ? r : { ...r, action: 'pick' as const, message: null }, ...folded] : [r]));
+  return focusOn(p, rows, first.sha);
+}
+
+export interface PlanKey {
+  key: string;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+  ctrlKey: boolean;
+}
+
+/** The plan after a key on the row with the focus, or null for a key that
+ * isn't the plan's. */
+export function planKey(p: Plan, e: PlanKey): Plan | null {
+  const by = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+  if (e.altKey) return by ? nudge(p, acted(p, p.at), by) : null;
+  if (e.metaKey || e.ctrlKey) {
+    if (e.key.toLowerCase() === 'a') return { ...p, picked: p.rows.map((r) => r.sha) };
+    return e.ctrlKey && e.key === ' ' ? pickToo(p, p.at) : null;
+  }
+  const to = by ? p.at + by : e.key === 'Home' ? 0 : e.key === 'End' ? p.rows.length - 1 : null;
+  if (to !== null) return e.shiftKey ? pickTo(p, Math.max(0, Math.min(p.rows.length - 1, to))) : goTo(p, to);
+  if (e.key === ' ') return pickToo(p, p.at);
+  if (e.key === 'Escape') return p.picked.length ? { ...p, picked: [] } : null;
+  const action = actionForKey(e.key);
+  return action ? setActions(p, acted(p, p.at), action) : null;
 }
 
 export function setAction(rows: PlanRow[], i: number, action: StepAction): PlanRow[] {

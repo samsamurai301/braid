@@ -2,7 +2,7 @@
 // stopped says, what aborting puts back, and what each dialog offers.
 import { describe, expect, it } from 'vitest';
 import { versions } from '../src/lib/repo/conflict.ts';
-import { initialRows, move, preview, setAction } from '../src/lib/repo/rebase.ts';
+import { dropAt, initialRows, preview, setAction, startPlan } from '../src/lib/repo/rebase.ts';
 import { editorLine, pickedLines } from '../src/lib/repo/lines.ts';
 import { abortText, spotText, stopText } from '../src/lib/repo/text.ts';
 import type { Branch, Conflict, DiffFile, LogCommit, RepoState } from '../src/lib/repo/types.ts';
@@ -101,7 +101,7 @@ describe('other branches in an interactive rebase', () => {
     expect(at(rows)).toEqual([[], ['part'], []]);
     expect(at(setAction(rows, 1, 'squash'))).toEqual([['part'], []]);
     expect(at(setAction(rows, 1, 'drop'))).toEqual([['part'], []]);
-    expect(at(move(rows, 1, 0))).toEqual([['part'], [], []]);
+    expect(at(dropAt(startPlan(rows), 1, 0).rows)).toEqual([['part'], [], []]);
   });
 });
 

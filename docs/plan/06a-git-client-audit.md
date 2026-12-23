@@ -36,7 +36,7 @@ Missing:
 - [x] **A23** Test a remote's connection from the UI (the route has no caller). (tests: `a_remote_is_tested_before_and_after_it_is_added`, `a_test_that_hangs_holds_nothing_up_and_can_be_cancelled`; UI: "testing a remote’s connection" (4 tests))
 - [x] **A24** Submodules: warn before pushing commits whose submodule commits aren't pushed; sync; open one as its own repo. (tests: `a_push_says_which_submodule_commits_others_would_miss`, `a_submodule_is_updated_and_takes_its_new_url`, `a_submodule_opens_as_a_repo_of_its_own`, `a_repo_inside_another_joins_its_group`; UI: "submodules" (5 tests))
 - [x] **A25** The base column in the conflict resolver, from the index's base, not only when the file has diff3 markers. (test: `a_conflict_comes_with_what_was_there_before`; UI: "what was there before" (5 tests), "a file with Windows line ends")
-- [ ] **A26** Pick several steps in the interactive rebase and act on them together.
+- [x] **A26** Pick several steps in the interactive rebase and act on them together. (UI: "several commits of a plan at once" (6 tests), the plan itself runs as in `an_interactive_rebase_moves_other_branches_along`)
 - [ ] **A27** Bisect labels (good, bad, skipped) on the graph's rows.
 - [ ] **A28** Clone from the person's GitHub or GitLab repos, through `gh` and `glab`; clone reachable from a button; "added to the workspace" only when it was; the running count includes clones.
 - [ ] **A29** The git version is read at start; below the minimum, Braid says so in words.

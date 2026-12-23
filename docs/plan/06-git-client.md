@@ -350,7 +350,7 @@ An operation in progress is read from the git directory: `MERGE_HEAD` (merge), `
 
 ### Interactive rebase
 
-The UI shows the plan from `rebase/plan`, oldest first, and the person reorders it and sets an action per commit. The daemon writes the todo list itself and runs `git rebase -i` with `GIT_SEQUENCE_EDITOR` set to copy that list in, so git does the rebase and nothing is reimplemented. New messages for reword and squash become `exec git commit --amend -F <file>` lines after the commit, so no editor opens. `edit` stops with the banner showing; `--autosquash` and `--update-refs` pass through. Before it starts, the daemon records every ref the rebase can move, so the whole rebase can be undone.
+The UI shows the plan from `rebase/plan`, oldest first, and the person reorders it and sets an action per commit, or for several picked ones at once (set an action, move, drag, or squash together into the oldest). The daemon writes the todo list itself and runs `git rebase -i` with `GIT_SEQUENCE_EDITOR` set to copy that list in, so git does the rebase and nothing is reimplemented. New messages for reword and squash become `exec git commit --amend -F <file>` lines after the commit, so no editor opens. `edit` stops with the banner showing; `--autosquash` and `--update-refs` pass through. Before it starts, the daemon records every ref the rebase can move, so the whole rebase can be undone.
 
 ### Conflicts
 
