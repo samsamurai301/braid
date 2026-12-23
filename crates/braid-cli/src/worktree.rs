@@ -21,6 +21,9 @@ pub enum WtCommand {
         /// Start from this branch or commit (default: the repo's default branch)
         #[arg(long)]
         from: Option<String>,
+        /// Check out this branch (feat, or origin/feat) instead of making braid/<name>
+        #[arg(long, conflicts_with = "from")]
+        branch: Option<String>,
         /// Don't run the repo's setup command
         #[arg(long)]
         no_setup: bool,
@@ -71,8 +74,16 @@ pub fn run(command: WtCommand) -> anyhow::Result<()> {
             name,
             repo,
             from,
+            branch,
             no_setup,
-        } => new(&name, repo.as_deref(), from.as_deref(), no_setup),
+        } => {
+            let t = target(repo.as_deref())?;
+            let wt = match branch {
+                Some(b) => worktree::check_out(&t.root, Some(&name), &b)?,
+                None => worktree::create(&t.root, &name, from.as_deref())?,
+            };
+            created(&t, &wt, no_setup)
+        }
         WtCommand::List { repo, json } => list(repo.as_deref(), json),
         WtCommand::Park { name, repo } => park(&name, repo.as_deref(), true),
         WtCommand::Unpark { name, repo } => park(&name, repo.as_deref(), false),
@@ -91,19 +102,20 @@ struct Target {
     setup: Option<String>,
 }
 
-fn new(name: &str, repo: Option<&str>, from: Option<&str>, no_setup: bool) -> anyhow::Result<()> {
-    let t = target(repo)?;
-    let wt = worktree::create(&t.root, name, from)?;
-    let base = wt.meta.as_ref().and_then(|m| m.base.as_deref());
-    println!(
-        "Created {} on {}, from {}.",
-        short(&wt.path),
-        wt.branch.as_deref().unwrap_or("?"),
-        base.unwrap_or("?")
-    );
+fn created(t: &Target, wt: &Worktree, no_setup: bool) -> anyhow::Result<()> {
+    let meta = wt.meta.as_ref();
+    let branch = wt.branch.as_deref().unwrap_or("?");
+    match meta.and_then(|m| m.branch.as_ref()) {
+        Some(_) => println!(
+            "Created {} on {branch}, from {}.",
+            short(&wt.path),
+            meta.and_then(|m| m.base.as_deref()).unwrap_or("?")
+        ),
+        None => println!("Checked out {branch} in {}.", short(&wt.path)),
+    }
     if let Some(command) = t.setup.as_deref().filter(|_| !no_setup) {
         println!("Setting up: {command}");
-        let run = setup_in(&t, &wt.name, command)?;
+        let run = setup_in(t, &wt.name, command)?;
         if !run.ok() {
             println!("{}", wt.path.display());
             bail!(

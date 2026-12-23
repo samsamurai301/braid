@@ -12,7 +12,9 @@ import * as ex from './extras.ts';
 import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
 import { abortText, badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
+import { basename } from './tree.ts';
 import type { WorkspaceInfo } from '../types.ts';
+import { slug } from '../worktrees.ts';
 import type { Branch as RepoBranch, LogCommit, RemoteBranch as RepoRemoteBranch, Stash } from './types.ts';
 
 const s = (v: Values, id: string): string => (typeof v[id] === 'string' ? (v[id] as string) : '');
@@ -516,6 +518,50 @@ export function checkoutRemote(rb: RepoRemoteBranch): void {
     return;
   }
   void repo.write('Check out', 'checkout', { rev: rb.full, create: rb.name, track: true }, `On ${rb.name} now, tracking ${rb.full}.`);
+}
+
+/** Checks out a branch, here or on a remote, in a worktree of its own
+ * beside the repo, leaving this checkout as it is. */
+export function checkoutWorktree(from: RepoBranch | RepoRemoteBranch): void {
+  const rb = 'full' in from ? from : null;
+  const full = rb?.full ?? from.name;
+  const local = repo.refs?.branches.find((x) => x.name === from.name);
+  const at = local?.current ? 'here' : local?.worktree ? `in ${local.worktree}` : null;
+  if (at) {
+    repo.say(`${from.name} is checked out ${at} already.`);
+    return;
+  }
+  const main = repo.refs?.worktrees.find((w) => w.main)?.path ?? repo.state?.root ?? repo.repoName;
+  const folder = (v: Values): string => `${basename(main)}.worktrees/${slug(s(v, 'name')) ?? '…'}`;
+  repo.ask({
+    title: `Check out ${full} as a worktree`,
+    fields: [
+      {
+        kind: 'text',
+        id: 'name',
+        label: 'Folder name',
+        value: slug(from.name) ?? '',
+        mono: true,
+        validate: (v) => (slug(v) ? null : 'Use letters or digits.'),
+      },
+      {
+        kind: 'note',
+        id: 'where',
+        text: (v) =>
+          `${local || !rb ? from.name : `A new branch ${from.name}, tracking ${full},`} is checked out in ${folder(v)}. This checkout stays as it is. The repo’s setup command runs there, if it has one.`,
+      },
+      { kind: 'check', id: 'show', label: 'Show it here afterwards', value: true },
+    ],
+    submit: () => 'Check out as a worktree',
+    run: async (v) => {
+      const id = app.repo;
+      if (!id) return;
+      const wt = await repo.run('Check out as a worktree', () => app.createWorktree(id, s(v, 'name'), '', full));
+      if (!wt) return false;
+      repo.say(`${wt.branch ?? from.name} is checked out in ${folder(v)}.`);
+      if (b(v, 'show')) app.openRepo(id, wt.path);
+    },
+  });
 }
 
 export function checkoutCommit(sha: string): void {

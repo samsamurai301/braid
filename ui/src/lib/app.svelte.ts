@@ -354,12 +354,13 @@ class App {
     if (this.ws === ws) this.worktrees = list;
   }
 
-  /** Gives a task its own worktree and branch; braidd runs the repo's setup. */
-  async createWorktree(repo: string, name: string, from: string): Promise<Worktree> {
+  /** Gives a task its own worktree and branch, or checks out `branch`, one
+   * that exists, in one; braidd runs the repo's setup. */
+  async createWorktree(repo: string, name: string, from: string, branch: string | null = null): Promise<Worktree> {
     const wt = await api<Worktree>('/v1/worktrees', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ws: this.ws, repo, name, from: from.trim() || null }),
+      body: JSON.stringify({ ws: this.ws, repo, name, from: from.trim() || null, branch }),
     });
     // The next worktrees frame says the same; show it now.
     if (!this.worktrees.some((w) => w.path === wt.path)) this.worktrees = [...this.worktrees, wt];

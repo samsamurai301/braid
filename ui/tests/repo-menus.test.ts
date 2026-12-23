@@ -2,11 +2,12 @@
 // each test goes from the menu item to the request braidd gets.
 import { describe, expect, it, vi } from 'vitest';
 import { actionList } from '../src/lib/repo/actions.ts';
-import { branchesMenu, branchMenu, pickedMenu } from '../src/lib/repo/menus.ts';
+import { branchesMenu, branchMenu, pickedMenu, remoteBranchMenu } from '../src/lib/repo/menus.ts';
 import { pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../src/lib/repo/pick.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
-import type { UndoEntry } from '../src/lib/repo/types.ts';
+import type { RemoteBranch, UndoEntry } from '../src/lib/repo/types.ts';
+import { app } from '../src/lib/app.svelte.ts';
 import { branch, client, refs, remote } from './support/client.ts';
 
 describe('push', () => {
@@ -200,6 +201,40 @@ describe('undo', () => {
     actionList().find((a) => a.label === 'Show what can be undone')?.run();
     expect(repo.panel).toEqual({ kind: 'undo' });
     expect(actionList().map((a) => a.label)).toContain('Undo the last git action');
+  });
+});
+
+describe('a worktree of a branch that exists', () => {
+  const answer = (over: object) => ({ status: 201, body: { path: '/w/web.worktrees/feat-login', name: 'feat-login', branch: 'feat/login', ...over } });
+
+  it('is asked for by that branch, here or on a remote, and shown', async () => {
+    const here = branch('feat/login', 'f00');
+    client.show({ refs: { branches: [...refs().branches, here], remotes: [remote('origin', ['main', 'topic'])] } });
+    client.on('/v1/worktrees', answer({}));
+    client.pick(branchMenu(here), 'Check out as a worktree…');
+    expect(client.words()).toContain('feat/login is checked out in web.worktrees/feat-login.');
+    await client.submit();
+    expect(client.sent).toEqual([{ path: '/v1/worktrees', body: { ws: null, repo: 'web', name: 'feat-login', from: null, branch: 'feat/login' } }]);
+    expect(app.repoWt).toBe('/w/web.worktrees/feat-login');
+    const rb = remote('origin', ['topic']).branches[0] as RemoteBranch;
+    client.pick(remoteBranchMenu(rb), 'Check out as a worktree…');
+    expect(client.words()).toContain('A new branch topic, tracking origin/topic,');
+    await client.submit({ name: 'Review topic', show: false });
+    expect(client.sent[1]?.body).toMatchObject({ name: 'Review topic', branch: 'origin/topic' });
+  });
+
+  it('keeps its question open when braidd refuses, and isn’t asked for twice', async () => {
+    const feat = branch('feat', 'f00');
+    client.show({ refs: { branches: [...refs().branches, feat, branch('busy', 'f00', { worktree: '/w/other' })], remotes: [remote('origin', ['busy'])] } });
+    client.on('/v1/worktrees', { status: 409, body: { error: '/w/web.worktrees/feat already exists.' } });
+    client.pick(branchMenu(feat), 'Check out as a worktree…');
+    await client.submit();
+    expect(client.dialog.title).toBe('Check out feat as a worktree');
+    expect(repo.problem?.message).toContain('already exists');
+    repo.dialog = null;
+    client.pick(remoteBranchMenu(remote('origin', ['busy']).branches[0] as RemoteBranch), 'Check out as a worktree…');
+    expect(repo.dialog).toBeNull();
+    expect(repo.notice).toBe('busy is checked out in /w/other already.');
   });
 });
 

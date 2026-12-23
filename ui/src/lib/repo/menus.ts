@@ -42,6 +42,7 @@ function openItems(path: string | null, line: number | null = null, folder = fal
 export function branchMenu(b: Branch): MenuItem[] {
   const items: MenuItem[] = [];
   if (!b.current) items.push({ label: `Check out ${b.name}`, run: () => act.checkoutBranch(b.name) });
+  if (!b.current && !b.worktree) items.push({ label: 'Check out as a worktree…', run: () => act.checkoutWorktree(b) });
   items.push({ label: 'Show its commits only', run: () => repo.setQuery({ scope: 'refs', refs: [b.name] }) });
   if (!b.current) {
     items.push(
@@ -148,9 +149,7 @@ export function remoteBranchMenu(rb: RemoteBranch): MenuItem[] {
     { label: 'New branch from here…', run: () => act.newBranch(rb.full) },
     {
       label: 'Check out as a worktree…',
-      run: () => {
-        app.newWorktree();
-      },
+      run: () => act.checkoutWorktree(rb),
     },
     { label: `Delete ${rb.full} on ${rb.remote}…`, run: () => act.deleteRemoteBranches([rb]), danger: true },
     sep,

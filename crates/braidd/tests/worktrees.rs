@@ -330,3 +330,29 @@ fn watching_works() -> bool {
     std::fs::write(tmp.path().join("probe"), "x").unwrap();
     rx.recv_timeout(Duration::from_secs(3)).is_ok()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_that_exists_gets_a_worktree() {
+    let d = Daemon::start().await;
+    let web = d.root.join("web");
+    git(&web, &["branch", "feat/login"]);
+    let body = json!({ "ws": d.ws, "repo": d.repo, "name": "", "branch": "feat/login" });
+    let (status, wt) = d.call("POST", "/v1/worktrees", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{wt}");
+    assert_eq!(
+        (&wt["name"], &wt["branch"]),
+        (&json!("feat-login"), &json!("feat/login"))
+    );
+    assert_eq!(wt["braid"], false, "the branch isn't Braid's to delete");
+    assert_eq!(wt["setup"], "running", "set up like any other");
+    d.until("setup finished", |l| {
+        l.first().is_some_and(|w| w["setup"] == "ok")
+    })
+    .await;
+    let (status, v) = d.call("POST", "/v1/worktrees", Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(v["error"].as_str().unwrap().contains("feat-login"), "{v}");
+    let missing = json!({ "ws": d.ws, "repo": d.repo, "name": "x", "branch": "origin/nope" });
+    let (status, _) = d.call("POST", "/v1/worktrees", Some(missing)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

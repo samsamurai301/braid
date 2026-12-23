@@ -294,13 +294,13 @@ fn ws_error(err: braid_ws::Error) -> Response {
         )
             .into_response(),
         e @ E::WorktreeLocked(_) => error(StatusCode::CONFLICT, &e.to_string()),
-        e @ (E::WorktreeExists(_) | E::BranchExists(_)) => {
+        e @ (E::WorktreeExists(_) | E::BranchExists(_) | E::BranchInUse { .. }) => {
             error(StatusCode::CONFLICT, &e.to_string())
         }
         e @ (E::BadWorktreeName(_) | E::NoBase(_) | E::MainCheckout(_)) => {
             error(StatusCode::BAD_REQUEST, &e.to_string())
         }
-        e @ (E::NoSuchWorktree { .. } | E::AmbiguousWorktree { .. }) => {
+        e @ (E::NoSuchWorktree { .. } | E::AmbiguousWorktree { .. } | E::NoSuchBranch(_)) => {
             error(StatusCode::NOT_FOUND, &e.to_string())
         }
         e => {
@@ -361,9 +361,15 @@ pub struct CreateIn {
     ws: String,
     /// The repo node.
     repo: String,
+    /// The task's name. With `branch` it only names the folder, and may be
+    /// empty.
     name: String,
     /// A branch or commit to start from; the repo's default branch if None.
     from: Option<String>,
+    /// Check out this branch (`feat`, or `origin/feat`) instead of making
+    /// one for the task.
+    #[serde(default)]
+    branch: Option<String>,
     /// Run the repo's setup (default true).
     setup: Option<bool>,
 }
@@ -376,9 +382,11 @@ pub async fn create(State(app): State<Arc<AppState>>, Json(body): Json<CreateIn>
         return error(StatusCode::NOT_FOUND, "No such repo.");
     };
     let from = body.from.filter(|f| !f.trim().is_empty());
+    let branch = body.branch.filter(|b| !b.trim().is_empty());
     let (root, name) = (repo.root.clone(), body.name.clone());
-    let created = tokio::task::spawn_blocking(move || {
-        worktree::create(&root, &name, from.as_deref().map(str::trim))
+    let created = tokio::task::spawn_blocking(move || match branch {
+        Some(b) => worktree::check_out(&root, Some(&name), &b),
+        None => worktree::create(&root, &name, from.as_deref().map(str::trim)),
     })
     .await;
     let wt = match created {
@@ -402,15 +410,13 @@ pub async fn create(State(app): State<Arc<AppState>>, Json(body): Json<CreateIn>
             command,
         );
     }
-    let mut out = wire(
-        &app,
-        &repo,
-        &wt,
-        &WorktreeStatus::default(),
-        command.is_some(),
-    );
-    out.ahead = Some(0);
-    out.behind = Some(0);
+    let at = wt.clone();
+    let status = tokio::task::spawn_blocking(move || worktree::status(&at))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let out = wire(&app, &repo, &wt, &status, command.is_some());
     h.worktrees_dirty.notify_one();
     (StatusCode::CREATED, Json(out)).into_response()
 }
