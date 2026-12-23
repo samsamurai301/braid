@@ -2,10 +2,13 @@
 //! the exit code as data, since a merge that stops on conflicts hasn't
 //! failed. Reads keep using the simpler runners in `lib.rs`.
 
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::process::Stdio;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant};
 
 use crate::{Error, Repo, Result};
 
@@ -15,9 +18,13 @@ pub struct Live<'a> {
     /// Called with every line (or `\r`-terminated progress update) from
     /// stdout and stderr, as it arrives.
     pub line: Option<&'a (dyn Fn(&str) + Sync)>,
-    /// Set to stop the command; it is killed within about 25 ms.
+    /// Set to stop the command: it's asked to end, so git takes its locks
+    /// away, and killed when it hasn't after [`GRACE`].
     pub cancel: Option<&'a AtomicBool>,
 }
+
+/// How long a cancelled command has to clean up after itself.
+pub const GRACE: Duration = Duration::from_secs(3);
 
 impl Live<'_> {
     /// No output, no cancel.
@@ -71,10 +78,114 @@ pub struct Exec<'a> {
     pub live: Live<'a>,
 }
 
+type Seen = Rc<dyn Fn(&str)>;
+
+thread_local! {
+    /// Who hears about the commands this thread runs.
+    static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
+}
+
+/// Runs `f`, telling `seen` each command that changes something just before
+/// it starts, written as a person would type it. Reads aren't told. A write
+/// runs its commands on one thread, so this needs no help from the
+/// functions in between.
+pub fn watch_commands<T>(seen: impl Fn(&str) + 'static, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Seen>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            SEEN.with(|s| *s.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(SEEN.with(|s| s.borrow_mut().replace(Rc::new(seen))));
+    f()
+}
+
+/// Tells whoever is watching that a command is about to run. Files Braid
+/// writes or deletes itself are told as `edit` and `rm`.
+pub fn note(program: &str, args: &[&str]) {
+    if let Some(seen) = SEEN.with(|s| s.borrow().clone()) {
+        seen(&command_line(program, args));
+    }
+}
+
+/// Longer arguments (a pull request's text) and lists of paths are cut.
+const ARG_MAX: usize = 200;
+const LINE_MAX: usize = 2000;
+
+fn command_line(program: &str, args: &[&str]) -> String {
+    let name = std::path::Path::new(program)
+        .file_name()
+        .map_or(program.into(), |n| n.to_string_lossy());
+    // `sh -c` is how Braid runs a command the person wrote: show theirs.
+    if let ("sh", ["-c", script]) = (name.as_ref(), args) {
+        return redact(script);
+    }
+    let mut out = name.into_owned();
+    for (i, a) in args.iter().enumerate() {
+        if out.len() > LINE_MAX {
+            out.push_str(&format!(" … and {} more", args.len() - i));
+            break;
+        }
+        out.push(' ');
+        out.push_str(&quoted(&redact(a)));
+    }
+    out
+}
+
+fn quoted(arg: &str) -> String {
+    let short = match arg.char_indices().nth(ARG_MAX) {
+        Some((cut, _)) => format!("{}…", &arg[..cut]),
+        None => arg.to_string(),
+    };
+    let plain = |c: char| c.is_alphanumeric() || "-_./:=@%+,^~{}…".contains(c);
+    if !short.is_empty() && short.chars().all(plain) {
+        short
+    } else {
+        format!("'{}'", short.replace('\'', "'\\''"))
+    }
+}
+
+/// `text` with the password of every `scheme://user:password@host` hidden.
+pub fn redact(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (before, after) = rest.split_at(i + 3);
+        out.push_str(before);
+        let end = after
+            .find(|c: char| c == '/' || c.is_whitespace() || c == '\'' || c == '"')
+            .unwrap_or(after.len());
+        rest = match after[..end].rfind('@') {
+            Some(at) => {
+                match after[..at].split_once(':') {
+                    Some((user, _)) => out.push_str(&format!("{user}:***")),
+                    // A lone token, as `https://<token>@host` takes one.
+                    None if before.ends_with("http://") || before.ends_with("https://") => {
+                        out.push_str("***");
+                    }
+                    None => out.push_str(&after[..at]),
+                }
+                &after[at..]
+            }
+            None => after,
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
 impl Repo {
+    /// A short write with nothing to say while it runs.
+    pub(crate) fn run_noted(&self, args: &[&str]) -> Result<Vec<u8>> {
+        note("git", args);
+        self.run(args)
+    }
+
     /// Runs git with live output and cancel. A non-zero exit is returned as
     /// data, not an error; use [`Output::check`] where it is one.
     pub fn exec(&self, args: &[&str], opts: Exec<'_>) -> Result<Output> {
+        note("git", args);
         exec_command(self.command(args), opts)
     }
 
@@ -101,6 +212,7 @@ pub fn run_program(
     dir: &std::path::Path,
     opts: Exec<'_>,
 ) -> Result<Output> {
+    note(program, args);
     let mut cmd = std::process::Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -111,7 +223,10 @@ pub fn run_program(
     exec_command(cmd, opts)
 }
 
-fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output> {
+/// How often a running command is checked for a cancel.
+const CHECK: Duration = Duration::from_millis(25);
+
+pub(crate) fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output> {
     for (k, v) in opts.env {
         cmd.env(k, v);
     }
@@ -130,7 +245,7 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let mut cancelled = false;
+    let mut cancelled: Option<Instant> = None;
     let (out, err_text, out_text) = std::thread::scope(|s| {
         let writer = stdin.map(|mut w| {
             let input = opts.input.unwrap_or_default();
@@ -139,7 +254,12 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
             })
         });
         let line = opts.live.line;
+        // Each reader hangs up when git closes its end, which it does when
+        // it's done: waiting for that is quicker than asking every so often.
+        let (still_open, closed) = std::sync::mpsc::channel::<()>();
+        let also_open = still_open.clone();
         let out_reader = s.spawn(move || {
+            let _open = still_open;
             let mut all = Vec::new();
             let mut text = String::new();
             if let Some(mut r) = stdout {
@@ -153,24 +273,36 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
             (all, text)
         });
         let err_reader = s.spawn(move || {
+            let _open = also_open;
             let mut text = String::new();
             if let Some(mut r) = stderr {
                 pump(&mut r, &mut |_| {}, line, &mut text);
             }
             text
         });
+        let mut pause = Duration::from_micros(200);
         loop {
+            if closed.recv_timeout(CHECK) == Err(RecvTimeoutError::Disconnected) {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(CHECK);
+            }
             match child.try_wait() {
                 Ok(Some(_)) | Err(_) => break,
                 Ok(None) => {}
             }
-            if opts.live.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                cancelled = true;
-                kill_group(pid);
-                let _ = child.kill();
+            if cancelled.is_none() && opts.live.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                cancelled = Some(Instant::now());
+                signal_group(pid, "TERM");
+            }
+            if cancelled.is_some_and(|since| since.elapsed() > GRACE) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(25));
+        }
+        if cancelled.is_some() {
+            // Whatever is left of it, git or something it started, holds the
+            // pipes open.
+            signal_group(pid, "KILL");
+            let _ = child.kill();
         }
         if let Some(w) = writer {
             let _ = w.join();
@@ -191,22 +323,22 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
         code: status.code().unwrap_or(-1),
         stdout: out,
         text,
-        cancelled,
+        cancelled: cancelled.is_some(),
     })
 }
 
-/// Stops every process in the group led by `pid`.
-fn kill_group(pid: u32) {
+/// Sends a signal to every process in the group led by `pid`.
+fn signal_group(pid: u32, signal: &str) {
     #[cfg(unix)]
     {
         let _ = std::process::Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
+            .args([&format!("-{signal}"), "--", &format!("-{pid}")])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    let _ = (pid, signal);
 }
 
 /// Reads `r` to the end, handing raw bytes to `raw` and complete lines
@@ -282,6 +414,42 @@ mod tests {
         .unwrap();
         assert_eq!(out.code, 3);
         assert_eq!(out.out(), "hello world");
+    }
+
+    #[test]
+    fn commands_are_told_as_a_person_would_type_them() {
+        assert_eq!(
+            command_line("git", &["commit", "-m", "fix it", "--", "src/a b.ts"]),
+            "git commit -m 'fix it' -- 'src/a b.ts'"
+        );
+        assert_eq!(command_line("git", &["tag", "it's"]), "git tag 'it'\\''s'");
+        assert_eq!(command_line("/opt/bin/gh", &["pr", "list"]), "gh pr list");
+        assert_eq!(
+            command_line("sh", &["-c", "pnpm i && make"]),
+            "pnpm i && make"
+        );
+        let many: Vec<&str> = std::iter::repeat_n("src/some/long/file/name.ts", 500).collect();
+        let line = command_line("git", &many);
+        assert!(line.len() < LINE_MAX + 100, "{}", line.len());
+        assert!(line.ends_with(" more"), "{line}");
+    }
+
+    #[test]
+    fn passwords_in_urls_are_hidden() {
+        assert_eq!(
+            redact("clone https://sam:s3cret@x.dev/a.git into b"),
+            "clone https://sam:***@x.dev/a.git into b"
+        );
+        assert_eq!(
+            redact("https://ghp_abc@github.com/a"),
+            "https://***@github.com/a"
+        );
+        assert_eq!(redact("ssh://git@host/a"), "ssh://git@host/a");
+        assert_eq!(
+            redact("https://x.dev/@scope/a:b"),
+            "https://x.dev/@scope/a:b"
+        );
+        assert_eq!(redact("git@github.com:a/b.git"), "git@github.com:a/b.git");
     }
 
     #[test]

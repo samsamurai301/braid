@@ -6,6 +6,7 @@ use std::path::{Component, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use notify::event::{AccessKind, AccessMode, EventKind};
 use notify::{RecursiveMode, Watcher};
 
 use crate::state::WsHandle;
@@ -18,7 +19,9 @@ const MAX_WAIT: Duration = Duration::from_millis(400);
 pub fn start(handle: Arc<WsHandle>) -> notify::Result<notify::RecommendedWatcher> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<PathBuf>();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(event) = res {
+        if let Ok(event) = res
+            && is_change(&event.kind)
+        {
             for p in event.paths {
                 let _ = tx.send(p);
             }
@@ -69,9 +72,27 @@ pub fn start(handle: Arc<WsHandle>) -> notify::Result<notify::RecommendedWatcher
     Ok(watcher)
 }
 
+/// Whether a file changed, or was only looked at. Linux tells of every
+/// file opened: each read by git would count as a change, which has the
+/// map and the git client read again, and so on without end.
+fn is_change(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(how) => *how == AccessKind::Close(AccessMode::Write),
+        _ => true,
+    }
+}
+
 fn apply(handle: &WsHandle, manifest: &std::path::Path, batch: Vec<PathBuf>) {
     if hints_worktrees(handle, &batch) {
         handle.worktrees_dirty.notify_one();
+    }
+    let files: Vec<PathBuf> = batch
+        .iter()
+        .filter(|p| relevant(p) || worktree_record(p))
+        .cloned()
+        .collect();
+    if !files.is_empty() {
+        handle.touched(files);
     }
     // The git client: any change to a repo's files, index, HEAD, refs or
     // operation state means its status may differ.
@@ -245,6 +266,25 @@ fn relevant(path: &std::path::Path) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn opening_a_file_is_no_change() {
+        for looked in [
+            AccessKind::Any,
+            AccessKind::Read,
+            AccessKind::Open(AccessMode::Any),
+            AccessKind::Close(AccessMode::Read),
+        ] {
+            assert!(!is_change(&EventKind::Access(looked)), "{looked:?}");
+        }
+        assert!(is_change(&EventKind::Access(AccessKind::Close(
+            AccessMode::Write
+        ))));
+        assert!(is_change(&EventKind::Any));
+        assert!(is_change(&EventKind::Modify(
+            notify::event::ModifyKind::Any
+        )));
+    }
 
     #[test]
     fn git_state_follows_the_index_and_operations_not_objects() {

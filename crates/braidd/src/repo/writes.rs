@@ -2,7 +2,6 @@
 //! activity panel) and what it will move (for undo), then runs through
 //! [`run_write`].
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Json;
@@ -15,13 +14,13 @@ use braid_git::ops::{
     StashOpts, Take,
 };
 use braid_git::rebase::{RebaseOpts, Step, StepAction};
-use braid_git::remote::{Force, PushOpts};
+use braid_git::remote::{BranchPush, Force, PushOpts};
 use braid_git::run::Live;
 use serde::Deserialize;
 use serde_json::json;
 
 use super::undo::Plan;
-use super::{At, Target, Write, err, git_err, run_write, target};
+use super::{At, Target, Write, err, git_err, run_beside, run_write, target};
 use crate::state::AppState;
 
 type Ids = UrlPath<(String, String)>;
@@ -69,8 +68,8 @@ async fn peek<T: Send + 'static>(
     t: &Target,
     f: impl FnOnce(&Repo) -> braid_git::Result<T> + Send + 'static,
 ) -> Result<T, Response> {
-    let at = t.at.clone();
-    match tokio::task::spawn_blocking(move || Repo::open(&at).and_then(|r| f(&r))).await {
+    let (at, opened) = (t.at.clone(), t.opened.clone());
+    match tokio::task::spawn_blocking(move || opened.with(&at, f)).await {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(git_err(e, None)),
         Err(_) => Err(err(
@@ -310,6 +309,17 @@ pub struct CheckoutIn {
     create: Option<String>,
     #[serde(default)]
     track: bool,
+    /// Take local changes along when they're in the way.
+    #[serde(default)]
+    stash: bool,
+}
+
+fn switching(made: Option<String>, stash: bool) -> Plan {
+    if stash {
+        Plan::Switch { made }
+    } else {
+        Plan::Checkout { made }
+    }
 }
 
 pub async fn checkout(
@@ -324,11 +334,13 @@ pub async fn checkout(
         Some(c) => format!("Check out {} as {c}", b.rev),
         None => format!("Check out {}", b.rev),
     };
-    let plan = Plan::Checkout {
-        made: create.clone(),
-    };
+    let plan = switching(create.clone(), b.stash);
     run_write(app, t, w(title, "git switch", plan), move |r, live| {
-        r.checkout(&b.rev, create.as_deref(), b.track, live)
+        if b.stash {
+            r.checkout_with_changes(&b.rev, create.as_deref(), b.track, live)
+        } else {
+            r.checkout(&b.rev, create.as_deref(), b.track, live)
+        }
     })
     .await
 }
@@ -340,6 +352,9 @@ pub struct BranchCreateIn {
     at: String,
     #[serde(default)]
     checkout: bool,
+    /// With `checkout`: take local changes along when they're in the way.
+    #[serde(default)]
+    stash: bool,
 }
 
 fn head() -> String {
@@ -355,9 +370,7 @@ pub async fn branch_create(
     let t = resolve!(app, ids, at);
     let name = b.name.trim().to_string();
     let plan = if b.checkout {
-        Plan::Checkout {
-            made: Some(name.clone()),
-        }
+        switching(Some(name.clone()), b.stash)
     } else {
         Plan::Refs(vec![format!("refs/heads/{name}")])
     };
@@ -368,7 +381,12 @@ pub async fn branch_create(
         } else {
             b.at.trim()
         };
-        r.branch_create(&name, at, b.checkout, live)
+        match r.branch_create(&name, at, b.checkout, live) {
+            Err(braid_git::Error::InTheWay(_)) if b.stash => {
+                r.checkout_with_changes(at, Some(&name), false, live)
+            }
+            done => done,
+        }
     })
     .await
 }
@@ -377,6 +395,9 @@ pub async fn branch_create(
 pub struct RenameIn {
     from: String,
     to: String,
+    /// The branch on a remote it tracks (`origin/feat`), to rename too.
+    #[serde(default)]
+    on_remote: Option<String>,
 }
 
 pub async fn branch_rename(
@@ -392,8 +413,15 @@ pub async fn branch_rename(
         from: b.from.clone(),
         to: to.clone(),
     };
-    run_write(app, t, w(title, "git branch -m", plan), move |r, live| {
-        r.branch_rename(&b.from, &to, live)
+    let command = match b.on_remote {
+        Some(_) => "git push, git branch -m",
+        None => "git branch -m",
+    };
+    run_write(app, t, w(title, command, plan), move |r, live| {
+        match &b.on_remote {
+            Some(there) => r.branch_rename_both(&b.from, &to, there, live),
+            None => r.branch_rename(&b.from, &to, live),
+        }
     })
     .await
 }
@@ -403,8 +431,10 @@ pub struct NamesIn {
     names: Vec<String>,
     #[serde(default)]
     force: bool,
+    /// The branches on remotes that these track (`origin/feat`), to delete
+    /// too.
     #[serde(default)]
-    remote: Option<String>,
+    on_remotes: Vec<String>,
 }
 
 pub async fn branch_delete(
@@ -414,27 +444,22 @@ pub async fn branch_delete(
     Json(b): Json<NamesIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
-    // With a remote, the names are branches on it.
-    if let Some(remote) = b.remote.clone().filter(|r| !r.is_empty()) {
-        let title = format!(
-            "Delete {} on {remote}",
-            plural(b.names.len(), "branch", "branches")
-        );
-        return run_write(
-            app,
-            t,
-            w(title, "git push --delete", Plan::None),
-            move |r, live| r.delete_remote_refs(&remote, &b.names, false, live),
-        )
-        .await;
-    }
     let title = match b.names.as_slice() {
         [one] => format!("Delete branch {one}"),
         many => format!("Delete {} branches", many.len()),
     };
     let plan = Plan::Refs(b.names.iter().map(|n| format!("refs/heads/{n}")).collect());
-    run_write(app, t, w(title, "git branch -d", plan), move |r, live| {
-        r.branch_delete(&b.names, b.force, live)
+    let command = if b.on_remotes.is_empty() {
+        "git branch -d"
+    } else {
+        "git push --delete, git branch -d"
+    };
+    run_write(app, t, w(title, command, plan), move |r, live| {
+        if b.on_remotes.is_empty() {
+            r.branch_delete(&b.names, b.force, live)
+        } else {
+            r.branch_delete_both(&b.names, &b.on_remotes, b.force, live)
+        }
     })
     .await
 }
@@ -459,7 +484,7 @@ pub async fn branch_upstream(
     run_write(
         app,
         t,
-        w(title, "git branch --set-upstream-to", Plan::None),
+        w(title, "git branch --set-upstream-to", Plan::Config(None)),
         move |r, live| r.branch_upstream(&b.branch, b.upstream.as_deref(), live),
     )
     .await
@@ -467,9 +492,14 @@ pub async fn branch_upstream(
 
 #[derive(Deserialize)]
 pub struct FfIn {
+    /// One branch, to `to` or its upstream.
+    #[serde(default)]
     branch: String,
     #[serde(default)]
     to: Option<String>,
+    /// Several, each to its upstream.
+    #[serde(default)]
+    branches: Vec<String>,
 }
 
 pub async fn branch_ff(
@@ -479,6 +509,19 @@ pub async fn branch_ff(
     Json(b): Json<FfIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
+    if !b.branches.is_empty() {
+        let title = format!(
+            "Fast-forward {}",
+            plural(b.branches.len(), "branch", "branches")
+        );
+        return run_write(
+            app,
+            t,
+            w(title, "git merge --ff-only", Plan::Repo),
+            move |r, live| r.fast_forward_all(&b.branches, live),
+        )
+        .await;
+    }
     let branch = b.branch.clone();
     let current = match peek(&t, move |r| {
         Ok(r.head()?.branch.as_deref() == Some(branch.as_str()))
@@ -548,11 +591,19 @@ pub async fn tag_create(
     .await
 }
 
+#[derive(Deserialize)]
+pub struct TagsIn {
+    names: Vec<String>,
+    /// Delete them on this remote too.
+    #[serde(default)]
+    remote: Option<String>,
+}
+
 pub async fn tag_delete(
     State(app): State<Arc<AppState>>,
     ids: Ids,
     Query(at): Query<At>,
-    Json(b): Json<NamesIn>,
+    Json(b): Json<TagsIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
     let title = match b.names.as_slice() {
@@ -561,12 +612,44 @@ pub async fn tag_delete(
     };
     let plan = Plan::Refs(b.names.iter().map(|n| format!("refs/tags/{n}")).collect());
     run_write(app, t, w(title, "git tag -d", plan), move |r, live| {
+        // The remote first: when it can't be reached, they stay here too.
+        let there = match b.remote.filter(|p| !p.is_empty()) {
+            Some(remote) => r.delete_remote_tags(&remote, &b.names, live)?.output,
+            None => String::new(),
+        };
         let mut out = r.tag_delete(&b.names, live)?;
-        if let Some(remote) = b.remote.filter(|p| !p.is_empty()) {
-            let gone = r.delete_remote_refs(&remote, &b.names, true, live)?;
-            out.output.push_str(&gone.output);
-        }
+        out.output.insert_str(0, &there);
         Ok(out)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct BranchesPushIn {
+    branches: Vec<BranchPush>,
+}
+
+pub async fn push_branches(
+    State(app): State<Arc<AppState>>,
+    ids: Ids,
+    Query(at): Query<At>,
+    Json(b): Json<BranchesPushIn>,
+) -> Response {
+    let t = resolve!(app, ids, at);
+    let title = format!("Push {}", plural(b.branches.len(), "branch", "branches"));
+    let new: Vec<&str> = b
+        .branches
+        .iter()
+        .filter(|p| p.track)
+        .map(|p| p.branch.as_str())
+        .collect();
+    let plan = if new.is_empty() {
+        Plan::None
+    } else {
+        Plan::Config(Some(format!("Track where {} went", new.join(", "))))
+    };
+    run_write(app, t, w(title, "git push", plan), move |r, live| {
+        r.push_branches(&b.branches, live)
     })
     .await
 }
@@ -607,6 +690,15 @@ fn moves_head() -> Plan {
     }
 }
 
+/// Files change and the branch stays.
+fn work() -> Plan {
+    Plan::Work { untracked: false }
+}
+
+fn picks(no_commit: bool) -> Plan {
+    if no_commit { work() } else { moves_head() }
+}
+
 #[derive(Deserialize)]
 pub struct MergeIn {
     rev: String,
@@ -636,7 +728,11 @@ pub async fn merge(
     run_write(
         app,
         t,
-        w(title, "git merge", moves_head()),
+        w(
+            title,
+            "git merge",
+            if b.squash { work() } else { moves_head() },
+        ),
         move |r, live| {
             r.merge(
                 &b.rev,
@@ -713,7 +809,7 @@ pub async fn rebase(
     run_write(
         app,
         t,
-        w(title, "git rebase", moves_head()),
+        w(title, "git rebase", Plan::Rebase),
         move |r, live| r.rebase(&opts, live),
     )
     .await
@@ -741,7 +837,7 @@ pub async fn cherry_pick(
     run_write(
         app,
         t,
-        w(title, "git cherry-pick", moves_head()),
+        w(title, "git cherry-pick", picks(b.no_commit)),
         move |r, live| r.cherry_pick(&b.shas, b.x, b.mainline, b.no_commit, live),
     )
     .await
@@ -758,7 +854,7 @@ pub async fn revert(
     run_write(
         app,
         t,
-        w(title, "git revert", moves_head()),
+        w(title, "git revert", picks(b.no_commit)),
         move |r, live| r.revert(&b.shas, b.mainline, b.no_commit, live),
     )
     .await
@@ -783,9 +879,12 @@ pub async fn reset(
         Some("hard") => ResetMode::Hard,
         _ => ResetMode::Mixed,
     };
-    let plan = Plan::Head {
-        soft: false,
-        snapshot: mode == ResetMode::Hard,
+    let plan = match mode {
+        ResetMode::Mixed => Plan::Unstage,
+        _ => Plan::Head {
+            soft: mode == ResetMode::Soft,
+            snapshot: mode == ResetMode::Hard,
+        },
     };
     let title = format!("Reset to {}", b.to);
     run_write(app, t, w(title, "git reset", plan), move |r, live| {
@@ -848,12 +947,12 @@ pub async fn stash_push(
         untracked: b.untracked,
         keep_index: b.keep_index,
     };
-    run_write(
-        app,
-        t,
-        w(title, "git stash push", Plan::None),
-        move |r, live| r.stash_push(&opts, live),
-    )
+    let plan = Plan::Work {
+        untracked: opts.untracked,
+    };
+    run_write(app, t, w(title, "git stash push", plan), move |r, live| {
+        r.stash_push(&opts, live)
+    })
     .await
 }
 
@@ -878,7 +977,7 @@ pub async fn stash_apply(
     run_write(
         app,
         t,
-        w(title, "git stash apply", Plan::None),
+        w(title, "git stash apply", work()),
         move |r, live| r.stash_apply(b.index, b.pop, b.reinstate_index, live),
     )
     .await
@@ -887,6 +986,10 @@ pub async fn stash_apply(
 #[derive(Deserialize)]
 pub struct StashDropIn {
     indexes: Vec<u32>,
+    /// The commits these were when they were picked: a stash made since
+    /// moves every index.
+    #[serde(default)]
+    shas: Vec<String>,
 }
 
 pub async fn stash_drop(
@@ -897,10 +1000,28 @@ pub async fn stash_drop(
 ) -> Response {
     let t = resolve!(app, ids, at);
     let title = format!("Drop {}", plural(b.indexes.len(), "stash", "stashes"));
-    let plan = Plan::Stashes(b.indexes.clone());
-    run_write(app, t, w(title, "git stash drop", plan), move |r, live| {
-        r.stash_drop(&b.indexes, live)
-    })
+    run_write(
+        app,
+        t,
+        w(title, "git stash drop", Plan::StashList),
+        move |r, live| {
+            if !b.shas.is_empty() {
+                let now = r.stash_list()?;
+                let same = b.indexes.len() == b.shas.len()
+                    && b.indexes
+                        .iter()
+                        .zip(&b.shas)
+                        .all(|(i, sha)| now.iter().any(|s| s.index == *i && s.sha == *sha));
+                if !same {
+                    return Err(braid_git::Error::Invalid(
+                        "The stashes have changed since, so nothing was dropped. Look again."
+                            .into(),
+                    ));
+                }
+            }
+            r.stash_drop(&b.indexes, live)
+        },
+    )
     .await
 }
 
@@ -931,15 +1052,10 @@ pub async fn op(
         OpAction::Skip => "Skip this commit",
         OpAction::Abort => "Abort",
     };
-    let plan = if action == OpAction::Continue {
-        moves_head()
-    } else {
-        Plan::None
-    };
     run_write(
         app,
         t,
-        w(title, format!("git … --{}", b.action), plan),
+        w(title, format!("git … --{}", b.action), Plan::None),
         move |r, live| r.op_control(action, b.message.as_deref(), live),
     )
     .await
@@ -1062,13 +1178,42 @@ pub async fn remote_test(
     Json(b): Json<RemoteIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
-    let title = format!("Test remote {}", b.name);
-    run_write(
-        app,
-        t,
-        w(title, "git ls-remote", Plan::None),
-        move |r, live| r.remote_test(&b.name, live),
-    )
+    let url = b.url.map(|u| u.trim().to_string());
+    let title = match &url {
+        Some(u) => format!("Test {u}"),
+        None => format!("Test the remote {}", b.name),
+    };
+    let w = w(title, "git ls-remote", Plan::None);
+    // It changes nothing, so a remote that doesn't answer holds nothing up.
+    run_beside(app, t, w, None, move |r, live| {
+        let n = match &url {
+            Some(u) => r.url_test(u, live)?,
+            None => r.remote_test(&b.name, live)?,
+        };
+        let mut says = match n {
+            0 => "It answers, and has no branches yet.".to_string(),
+            n => format!("It answers, and has {}.", plural(n, "branch", "branches")),
+        };
+        let elsewhere = match url {
+            Some(_) => None,
+            None => {
+                let all = r.remotes()?;
+                all.into_iter()
+                    .find(|x| x.name == b.name && x.push_url != x.fetch_url)
+            }
+        };
+        if let Some(remote) = elsewhere {
+            r.url_test(&remote.push_url, live).map_err(|e| match e {
+                braid_git::Error::Cancelled => e,
+                e => braid_git::Error::Invalid(format!(
+                    "Fetching works, but the push URL doesn't: {}",
+                    super::words(&e)
+                )),
+            })?;
+            says.push_str(" Its push URL answers too.");
+        }
+        ok_outcome(r, says)
+    })
     .await
 }
 
@@ -1094,7 +1239,7 @@ pub async fn remote_delete_branch(
         app,
         t,
         w(title, "git push --delete", Plan::None),
-        move |r, live| r.delete_remote_refs(&b.remote, &b.names, false, live),
+        move |r, live| r.delete_remote_branches(&b.remote, &b.names, live),
     )
     .await
 }
@@ -1145,7 +1290,7 @@ pub async fn pull(
     run_write(
         app,
         t,
-        w(title, "git pull", moves_head()),
+        w(title, "git pull", Plan::Rebase),
         move |r, live| {
             r.pull(
                 b.remote.as_deref().filter(|r| !r.trim().is_empty()),
@@ -1211,7 +1356,16 @@ pub async fn push(
         tags: b.tags,
         set_upstream: b.set_upstream,
     };
-    run_write(app, t, w(title, "git push", Plan::None), move |r, live| {
+    // The push itself can't be undone, but what the branch tracks can.
+    let plan = match (&opts.branch, opts.set_upstream) {
+        (Some(br), true) => Plan::Config(Some(format!(
+            "Track {}/{} from {br}",
+            opts.remote,
+            opts.to.as_deref().unwrap_or(br)
+        ))),
+        _ => Plan::None,
+    };
+    run_write(app, t, w(title, "git push", plan), move |r, live| {
         r.push(&opts, live)
     })
     .await
@@ -1259,43 +1413,20 @@ pub async fn ignore(
     let t = resolve!(app, ids, at);
     let local = b.place.as_deref() == Some("exclude");
     let title = format!("Ignore {}", b.pattern.trim());
+    let plan = if local {
+        Plan::None
+    } else {
+        Plan::Files(vec![".gitignore".into()])
+    };
     run_write(
         app,
         t,
-        w(title, "edit .gitignore", Plan::None),
+        w(title, "edit .gitignore", plan),
         move |r, _live: Live<'_>| {
             r.ignore(&b.pattern, local)?;
             ok_outcome(r, String::new())
         },
     )
-    .await
-}
-
-#[derive(Deserialize)]
-pub struct PatchIn {
-    patch: String,
-    #[serde(default)]
-    check: bool,
-    #[serde(default)]
-    index: bool,
-}
-
-pub async fn patch_apply(
-    State(app): State<Arc<AppState>>,
-    ids: Ids,
-    Query(at): Query<At>,
-    Json(b): Json<PatchIn>,
-) -> Response {
-    let t = resolve!(app, ids, at);
-    let title = if b.check {
-        "Check a patch"
-    } else {
-        "Apply a patch"
-    };
-    run_write(app, t, w(title, "git apply", Plan::None), move |r, live| {
-        let text = r.apply_patch(&b.patch, b.check, b.index, live)?;
-        ok_outcome(r, text)
-    })
     .await
 }
 
@@ -1347,11 +1478,10 @@ pub async fn undo(
     Json(b): Json<UndoIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
-    let latest = app.repos.undo.list(&t.at).into_iter().next();
-    let Some(entry) = latest.filter(|e| e.id == b.id) else {
+    let Some(entry) = app.repos.undo.get(&t.at, &b.id) else {
         return err(
-            StatusCode::CONFLICT,
-            "Only the most recent action can be undone, and this isn't it.",
+            StatusCode::NOT_FOUND,
+            "Braid no longer has what it needs to undo that.",
         );
     };
     let title = format!("Undo: {}", entry.title);
@@ -1378,7 +1508,12 @@ pub async fn undo(
 
 #[derive(Deserialize)]
 pub struct CloneIn {
+    /// With `via`, `owner/name` on that CLI's forge.
     url: String,
+    #[serde(default)]
+    via: Option<super::forge::Cli>,
+    #[serde(default)]
+    host: Option<String>,
     into: String,
     #[serde(default)]
     name: Option<String>,
@@ -1388,20 +1523,16 @@ pub struct CloneIn {
 }
 
 pub async fn clone(State(app): State<Arc<AppState>>, Json(b): Json<CloneIn>) -> Response {
-    let into = PathBuf::from(b.into.trim());
-    if !into.is_absolute() {
-        return err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose a folder by its full path.",
-        );
-    }
+    let into = match crate::folders::typed_path(&b.into) {
+        Ok(p) => p.canonicalize().unwrap_or(p),
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    };
     let ws = b.ws.unwrap_or_default();
     let act = app.repos.activities.start(
         &app.repos.events,
         &ws,
         "",
         &format!("Clone {}", b.url.trim()),
-        "git clone",
     );
     let worker = act.clone();
     let url = b.url.trim().to_string();
@@ -1412,14 +1543,20 @@ pub async fn clone(State(app): State<Arc<AppState>>, Json(b): Json<CloneIn>) -> 
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        braid_git::remote::clone(&url, &into, name.as_deref(), live)
+        let (name, host) = (name.as_deref(), b.host.as_deref());
+        worker.watch(|| match b.via {
+            Some(cli) => super::forge::clone(cli, host, &url, &into, name, live),
+            None => braid_git::remote::clone(&url, &into, name, live),
+        })
     })
     .await;
     let id = act.id();
     match done {
         Ok(Ok(path)) => {
             act.finish("ok", None);
-            let added = add_to_workspace(&app, &ws, &path).await;
+            // Listed before, and cloned back to where it was, counts too.
+            let added =
+                add_to_workspace(&app, &ws, &path).await || in_workspace(&app, &ws, &path).await;
             Json(json!({
                 "ok": true,
                 "activity": id,
@@ -1460,6 +1597,21 @@ pub(super) async fn add_to_workspace(app: &AppState, ws: &str, path: &std::path:
     })
     .await
     .unwrap_or(false)
+}
+
+/// Whether the workspace, read again, has the repo at `path`.
+async fn in_workspace(app: &AppState, ws: &str, path: &std::path::Path) -> bool {
+    let Some(h) = app.find(ws).await else {
+        return false;
+    };
+    let path = path.to_path_buf();
+    let look = move || {
+        h.update(|w| w.refresh_all());
+        let path = super::canonical(&path);
+        let repos = h.lock().ws.repos();
+        repos.iter().any(|r| super::canonical(&r.root) == path)
+    };
+    tokio::task::spawn_blocking(look).await.unwrap_or(false)
 }
 
 pub async fn activity_cancel(

@@ -2,37 +2,50 @@
 //! client built on them (ADR-013).
 //!
 //! Every read uses `-z` output where git has it, so paths with spaces,
-//! quotes or newlines parse correctly, and `GIT_OPTIONAL_LOCKS=0`, so the
-//! daemon never takes the index lock from under a person or an agent.
+//! quotes or newlines parse correctly, and `GIT_OPTIONAL_LOCKS=0` with
+//! `diff.autoRefreshIndex` off, so the daemon never takes the index lock
+//! from under a person or an agent.
 //! Writes run through [`run::Live`] so their output can be shown as it
 //! arrives and they can be cancelled.
 
 pub mod diff;
 pub mod extra;
+mod find;
 pub mod flow;
 mod history;
 pub mod ignore;
+mod index;
 pub mod lanes;
 pub mod lfs;
 pub mod log;
+pub mod message;
 pub mod ops;
+pub mod overlap;
 mod parse;
+pub mod patch;
+pub mod predict;
 pub mod rebase;
 pub mod refs;
 pub mod remote;
 pub mod run;
 pub mod show;
+pub mod stash;
 pub mod status;
+pub mod submodule;
+pub mod version;
+pub mod work;
 mod worktree;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub use history::{
-    AddedLines, BlameLine, CommitMeta, EMPTY_TREE, NOT_COMMITTED, parse_added, parse_blame,
-    unquote_c,
+    AddedLines, BlameLine, CommitMeta, EMPTY_TREE, LiveCommit, NOT_COMMITTED, parse_added,
+    parse_blame, unquote_c,
 };
 pub use parse::{NumstatEntry, parse_numstat};
 pub use worktree::{WorktreeEntry, parse_status, parse_worktrees};
@@ -58,8 +71,41 @@ pub enum Error {
     /// The file changed since the selection was made.
     #[error("The file changed since you looked at it. Look again, then choose the lines.")]
     Stale,
+    /// Branches whose commits no other branch has, with how many: deleting
+    /// them would lose work, so Braid deletes nothing unless told to.
+    #[error("{}. Nothing was deleted.", unmerged(.0))]
+    Unmerged(Vec<(String, usize)>),
+    /// A checkout would write over local changes to these files, and leaves
+    /// all as it was. Stashing them around it helps.
+    #[error("Your changes to {} would be overwritten. Commit or stash them first.", files(.0))]
+    InTheWay(Vec<String>),
+    /// The same for files git doesn't have; stashing doesn't help, since
+    /// they couldn't be put back over the branch's own.
+    #[error("There is a {} on the other side too, and yours isn't in git: checking it out would overwrite yours. Move it, delete it or commit it first.", files(.0))]
+    Untracked(Vec<String>),
     #[error("Cancelled.")]
     Cancelled,
+}
+
+/// "a.ts", "a.ts and b.ts", "a.ts, b.ts and 3 more files".
+fn files(paths: &[String]) -> String {
+    match paths {
+        [] => "some files".into(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, more @ ..] => {
+            let s = if more.len() == 1 { "" } else { "s" };
+            format!("{a}, {b} and {} more file{s}", more.len())
+        }
+    }
+}
+
+fn unmerged(branches: &[(String, usize)]) -> String {
+    let each: Vec<String> = branches
+        .iter()
+        .map(|(name, n)| format!("{name} has {n} commit{}", if *n == 1 { "" } else { "s" }))
+        .collect();
+    format!("{} that no other branch has", each.join(", "))
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -113,24 +159,31 @@ pub struct Commit {
     pub subject: String,
 }
 
+static COMMANDS: AtomicU64 = AtomicU64::new(0);
+
+/// How many git commands this process has run. Each is a process of its own,
+/// so what an answer takes is mostly how many it needs: the budgets watch it.
+pub fn commands_run() -> u64 {
+    COMMANDS.load(Ordering::Relaxed)
+}
+
 /// One git repository, read through the CLI.
 #[derive(Debug, Clone)]
 pub struct Repo {
     root: PathBuf,
+    /// Commits asked for by SHA before, and their parents: what a SHA names
+    /// doesn't change, and asking git takes a process each time.
+    known: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Repo {
     /// Opens the repo whose top level is `path`.
     pub fn open(path: &Path) -> Result<Self> {
-        let probe = Self {
-            root: path.to_path_buf(),
-        };
+        let probe = Self::at(path);
         match probe.run(&["rev-parse", "--show-toplevel"]) {
             Ok(out) => {
                 let top = String::from_utf8_lossy(&out).trim().to_string();
-                Ok(Self {
-                    root: PathBuf::from(top),
-                })
+                Ok(Self::at(Path::new(&top)))
             }
             Err(Error::Failed { .. }) => Err(Error::NotARepo(path.to_path_buf())),
             Err(e) => Err(e),
@@ -146,6 +199,7 @@ impl Repo {
     pub(crate) fn at(path: &Path) -> Self {
         Self {
             root: path.to_path_buf(),
+            known: Arc::default(),
         }
     }
 
@@ -171,6 +225,16 @@ impl Repo {
     }
 
     pub fn head(&self) -> Result<Head> {
+        // Both in one go, unless there's no commit yet.
+        if let Some(out) = self.run_ok(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])? {
+            let text = String::from_utf8_lossy(&out);
+            if let Some((sha, name)) = text.trim().split_once('\n') {
+                return Ok(Head {
+                    branch: name.strip_prefix("refs/heads/").map(str::to_string),
+                    sha: Some(sha.to_string()),
+                });
+            }
+        }
         let branch = self
             .run_ok(&["symbolic-ref", "-q", "--short", "HEAD"])?
             .map(|b| String::from_utf8_lossy(&b).trim().to_string())
@@ -183,7 +247,8 @@ impl Repo {
     }
 
     /// The branch the repo integrates into: `origin/HEAD` if set, else
-    /// `main` or `master` if they exist, else the current branch.
+    /// the first of `main`, `master`, `trunk` and `develop` that exists,
+    /// else the current branch.
     pub fn default_branch(&self) -> Result<Option<String>> {
         if let Some(out) =
             self.run_ok(&["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])?
@@ -193,7 +258,7 @@ impl Repo {
                 return Ok(Some(branch.to_string()));
             }
         }
-        for candidate in ["main", "master"] {
+        for candidate in ["main", "master", "trunk", "develop"] {
             let r = format!("refs/heads/{candidate}");
             if self.run_ok(&["show-ref", "--verify", "-q", &r])?.is_some() {
                 return Ok(Some(candidate.to_string()));
@@ -288,10 +353,24 @@ impl Repo {
         Ok(split_z(&out).into_iter().collect())
     }
 
+    /// A write: git as the person's shell starts it, for the hooks it runs.
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new("git");
+        self.command_of(Path::new("git"), &[], args)
+    }
+
+    /// A read, which runs no hooks. `git diff` writes the index whatever
+    /// `GIT_OPTIONAL_LOCKS` says, unless told not to; a write isn't told,
+    /// as its hooks would be too.
+    fn read_command(&self, args: &[&str]) -> Command {
+        self.command_of(program(), &["-c", "diff.autoRefreshIndex=false"], args)
+    }
+
+    fn command_of(&self, git: &Path, config: &[&str], args: &[&str]) -> Command {
+        COMMANDS.fetch_add(1, Ordering::Relaxed);
+        let mut cmd = Command::new(git);
         cmd.arg("-C")
             .arg(&self.root)
+            .args(config)
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -299,6 +378,9 @@ impl Repo {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if names_paths(args) {
+            cmd.env("GIT_LITERAL_PATHSPECS", "1");
+        }
         cmd
     }
 
@@ -309,12 +391,23 @@ impl Repo {
 
     /// Runs git; exit 0 gives stdout, any other exit gives None.
     fn run_ok(&self, args: &[&str]) -> Result<Option<Vec<u8>>> {
-        let out = self.command(args).output().map_err(Error::Spawn)?;
+        let out = self.read_command(args).output().map_err(Error::Spawn)?;
         Ok(out.status.success().then_some(out.stdout))
     }
 
     fn run_with_input(&self, args: &[&str], input: &[u8], ok_codes: &[i32]) -> Result<Vec<u8>> {
-        let mut cmd = self.command(args);
+        self.run_env(args, input, ok_codes, &[])
+    }
+
+    fn run_env(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        ok_codes: &[i32],
+        env: &[(&'static str, std::ffi::OsString)],
+    ) -> Result<Vec<u8>> {
+        let mut cmd = self.read_command(args);
+        cmd.envs(env.iter().map(|(k, v)| (k, v)));
         if !input.is_empty() {
             cmd.stdin(Stdio::piped());
         }
@@ -343,6 +436,56 @@ impl Repo {
             })
         }
     }
+}
+
+/// The git to start for reads. On macOS `/usr/bin/git` is a launcher that
+/// looks up the real one each time, which takes as long as git itself does
+/// for a small read; so ask it once where that is.
+fn program() -> &'static Path {
+    static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
+    REAL.get_or_init(|| {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let path = std::env::var_os("PATH")?;
+        let found = std::env::split_paths(&path)
+            .map(|d| d.join("git"))
+            .find(|p| p.is_file())?;
+        if found != Path::new("/usr/bin/git") {
+            return None;
+        }
+        let out = Command::new(&found).arg("--exec-path").output().ok()?;
+        let dir = String::from_utf8(out.stdout).ok()?;
+        Some(Path::new(dir.trim()).join("git"))
+    })
+    .as_deref()
+    // It moves when Xcode is updated or removed under a running daemon.
+    .filter(|p| p.is_file())
+    .unwrap_or(Path::new("git"))
+}
+
+/// Whether git is given paths, which are always files the person picked and
+/// never patterns: `[id].ts` must not take `i.ts` along. Not said to every
+/// command, because git hands it on to hooks and tools it starts, whose own
+/// patterns would stop working. The log's path filter is typed, so that may
+/// be a pattern; a file's history names one file.
+fn names_paths(args: &[&str]) -> bool {
+    let end = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+    let (opts, paths) = args.split_at(end);
+    let typed = opts.contains(&"log") && !opts.contains(&"--follow");
+    (paths.len() > 1 || opts.iter().any(|a| a.starts_with("--pathspec-from-file")))
+        && !opts
+            .iter()
+            .any(|a| matches!(*a, "clone" | "lfs" | "submodule"))
+        && !typed
+}
+
+/// `rev` when it is a whole SHA, or a parent of one: always the same commit.
+fn fixed(rev: &str) -> bool {
+    let hex = rev.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let rest = &rev.as_bytes()[hex..];
+    (hex == 40 || hex == 64)
+        && (rest.is_empty() || (rest[0] == b'^' && rest[1..].iter().all(u8::is_ascii_digit)))
 }
 
 fn split_z(bytes: &[u8]) -> Vec<String> {

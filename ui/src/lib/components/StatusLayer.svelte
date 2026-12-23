@@ -7,6 +7,13 @@
     return app.graph.get(app.graph.root) ?? null;
   });
   const offline = $derived(app.phase === 'ready' && app.status === 'closed');
+
+  // What stays until something is done about it takes its own room in the
+  // Repository view, where it would lie on the buttons. The map is under it.
+  let stays = $state(0);
+  $effect(() => {
+    app.bannerRoom = app.view === 'repo' ? stays : 0;
+  });
 </script>
 
 {#if app.phase === 'signin'}
@@ -46,6 +53,15 @@
   <p class="loading" aria-live="polite">Loading the map…</p>
 {/if}
 
+<div class="banners" class:docked={app.view === 'repo'} bind:clientHeight={stays}>
+{#if app.gitProblem && !offline}
+  <div class="banner" role="alert">
+    <span class="bd-badge bd-badge--warn">Git</span>
+    <span>{app.gitProblem}</span>
+    <button class="bd-btn bd-btn--sm" onclick={() => void app.checkGit()}>Check again</button>
+    <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (app.gitProblem = null)}>Hide</button>
+  </div>
+{/if}
 {#if offline}
   <div class="banner" role="status">
     <span class="bd-badge bd-badge--warn">Offline</span>
@@ -56,9 +72,13 @@
     <span class="bd-badge bd-badge--crit">Error</span>
     <span>{app.message}</span>
   </div>
-{:else if app.notice}
-  <div class="banner" role="status">
-    <span>{app.notice}</span>
+{/if}
+</div>
+{#if app.notice && !offline && !(app.message && app.phase === 'ready')}
+  <div class="banners passing" style:--room="{stays}px">
+    <div class="banner" role="status">
+      <span>{app.notice}</span>
+    </div>
   </div>
 {/if}
 
@@ -103,13 +123,42 @@
     font: var(--body-sm);
     color: var(--ink-muted);
   }
-  .banner {
+  .banners {
     position: absolute;
-    top: var(--space-2);
+    top: calc(var(--space-2) + var(--map-top, 0px));
     left: 50%;
     transform: translateX(-50%);
     z-index: 6;
+    width: max-content;
     max-width: calc(100% - 2 * var(--space-4));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .passing {
+    top: calc(var(--space-2) + var(--map-top, 0px) + var(--room, 0px));
+  }
+  .docked {
+    top: 0;
+    left: 0;
+    transform: none;
+    width: 100%;
+    max-width: none;
+    align-items: stretch;
+    gap: 0;
+  }
+  .docked .banner {
+    justify-content: center;
+    border-width: 0 0 1px;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .banner .bd-btn {
+    flex: none;
+    white-space: nowrap;
+  }
+  .banner {
     display: flex;
     align-items: center;
     gap: var(--space-2);

@@ -3,7 +3,7 @@
 //! Nothing here reaches the network unless the person asks: listing,
 //! creating and checking out requests, or checking sign-in.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Json;
@@ -226,6 +226,39 @@ const QUIET_ENV: [(&str, &str); 5] = [
     ("GLAB_CHECK_UPDATE", "false"),
 ];
 
+/// A forge's command line, which signs in for Braid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cli {
+    Gh,
+    Glab,
+}
+
+impl Cli {
+    fn of(name: &str) -> Cli {
+        if name == "gh" { Cli::Gh } else { Cli::Glab }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Cli::Gh => "gh",
+            Cli::Glab => "glab",
+        }
+    }
+
+    /// Where it is on this machine, or how to get it.
+    fn find(self) -> braid_git::Result<String> {
+        let missing = match self {
+            Cli::Gh => "Install the GitHub CLI (gh), then run `gh auth login`.",
+            Cli::Glab => "Install the GitLab CLI (glab), then run `glab auth login`.",
+        };
+        match on_path(self.name()) {
+            Some(bin) => Ok(bin.display().to_string()),
+            None => Err(braid_git::Error::Invalid(missing.into())),
+        }
+    }
+}
+
 fn forge_of(repo: &braid_git::Repo) -> Forge {
     let remotes: Vec<(String, String)> = repo
         .remotes()
@@ -290,15 +323,8 @@ fn cli_for(repo: &braid_git::Repo) -> Result<(Forge, String), braid_git::Error> 
                 .into(),
         ));
     };
-    let Some(bin) = on_path(&cli) else {
-        let what = if cli == "gh" {
-            "Install the GitHub CLI (gh), then run `gh auth login`."
-        } else {
-            "Install the GitLab CLI (glab), then run `glab auth login`."
-        };
-        return Err(braid_git::Error::Invalid(what.into()));
-    };
-    Ok((f, bin.display().to_string()))
+    let bin = Cli::of(&cli).find()?;
+    Ok((f, bin))
 }
 
 fn run_cli(
@@ -307,12 +333,28 @@ fn run_cli(
     dir: &Path,
     live: Live<'_>,
 ) -> braid_git::Result<braid_git::run::Output> {
+    run_cli_at(bin, args, dir, None, live)
+}
+
+/// The same for the forge at `host`, when it isn't the one the CLI goes to
+/// by itself.
+fn run_cli_at(
+    bin: &str,
+    args: &[&str],
+    dir: &Path,
+    host: Option<&str>,
+    live: Live<'_>,
+) -> braid_git::Result<braid_git::run::Output> {
+    let mut env = QUIET_ENV.to_vec();
+    if let Some(h) = host {
+        env.extend([("GH_HOST", h), ("GITLAB_HOST", h)]);
+    }
     let out = run_program(
         bin,
         args,
         dir,
         Exec {
-            env: &QUIET_ENV,
+            env: &env,
             live,
             ..Exec::default()
         },
@@ -325,8 +367,11 @@ fn run_cli(
         let msg = if text.contains("auth login")
             || text.contains("not logged")
             || text.contains("authentication")
+            || text.contains("401 Unauthorized")
         {
-            "The forge CLI isn't signed in. Run `gh auth login` (or `glab auth login`), then try again.".to_string()
+            let cli = Path::new(bin).file_name().unwrap_or_default();
+            let cli = cli.to_string_lossy();
+            format!("{cli} isn't signed in. Run `{cli} auth login`, then try again.")
         } else {
             text.lines()
                 .last()
@@ -336,6 +381,101 @@ fn run_cli(
         return Err(braid_git::Error::Invalid(msg));
     }
     Ok(out)
+}
+
+/// A repo the person can reach on a forge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ForgeRepo {
+    /// `owner/name`; GitLab's owners can be folders in folders.
+    pub name: String,
+    pub about: Option<String>,
+    pub private: bool,
+    pub fork: bool,
+    pub archived: bool,
+}
+
+/// One page of `gh api user/repos` or `glab api projects`.
+pub fn parse_repos(json: &[u8]) -> Result<Vec<ForgeRepo>, String> {
+    let v: Vec<Value> = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+    let is = |r: &Value, k: &str| r.get(k).and_then(Value::as_bool).unwrap_or(false);
+    Ok(v.iter()
+        .map(|r| ForgeRepo {
+            name: [s(r, "full_name"), s(r, "path_with_namespace")].concat(),
+            about: Some(s(r, "description")).filter(|d| !d.is_empty()),
+            private: is(r, "private") || s(r, "visibility") == "private",
+            fork: is(r, "fork") || r.get("forked_from_project").is_some_and(Value::is_object),
+            archived: is(r, "archived"),
+        })
+        .filter(|r| !r.name.is_empty())
+        .collect())
+}
+
+/// How many repos a page holds, and how many pages are asked for.
+const REPOS: (usize, usize) = (100, 5);
+
+#[derive(Deserialize)]
+pub struct ReposIn {
+    cli: Cli,
+    host: Option<String>,
+}
+
+/// The repos the person can clone, the last ones pushed to first: their own
+/// and those of the organisations and groups they're in.
+pub async fn repos(Query(p): Query<ReposIn>) -> Response {
+    let work = move || {
+        let bin = p.cli.find()?;
+        let host = p.host.as_deref().filter(|h| !h.is_empty());
+        let mut repos = Vec::new();
+        for page in 1..=REPOS.1 {
+            let list = match p.cli {
+                Cli::Gh => "user/repos?sort=pushed",
+                Cli::Glab => "projects?membership=true&order_by=last_activity_at",
+            };
+            let ask = format!("{list}&per_page={}&page={page}", REPOS.0);
+            let dir = std::env::temp_dir();
+            let out = run_cli_at(&bin, &["api", &ask], &dir, host, Live::quiet())?;
+            let got = parse_repos(&out.stdout)
+                .map_err(|e| braid_git::Error::Unexpected(format!("repos: {e}")))?;
+            let last = got.len() < REPOS.0;
+            repos.extend(got);
+            if last {
+                return Ok((repos, false));
+            }
+        }
+        Ok((repos, true))
+    };
+    match tokio::task::spawn_blocking(work).await {
+        Ok(Ok((repos, more))) => Json(json!({ "repos": repos, "more": more })).into_response(),
+        Ok(Err(e)) => super::git_err(e, None),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+    }
+}
+
+/// Clones `owner/name` through the CLI, so a private repo needs no sign-in
+/// of git's own, and a fork knows where it came from.
+pub fn clone(
+    cli: Cli,
+    host: Option<&str>,
+    repo: &str,
+    into: &Path,
+    name: Option<&str>,
+    live: Live<'_>,
+) -> braid_git::Result<PathBuf> {
+    if !repo.contains('/') || repo.contains(':') {
+        let what = format!("{repo} isn't a repo's full name, like owner/name.");
+        return Err(braid_git::Error::Invalid(what));
+    }
+    let dest = braid_git::remote::clone_folder(repo, into, name)?;
+    let bin = cli.find()?;
+    let to = dest.display().to_string();
+    let args = ["repo", "clone", repo, &to, "--", "--progress"];
+    let out = run_cli_at(&bin, &args, into, host, live);
+    if matches!(out, Err(braid_git::Error::Cancelled)) {
+        // The CLI can end before the git it runs has cleaned up. The
+        // folder wasn't there before.
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+    out.map(|_| dest)
 }
 
 #[derive(Deserialize, Default)]
@@ -524,7 +664,7 @@ pub async fn checkout(
     let write = Write {
         title,
         command: "gh pr checkout".into(),
-        plan: Plan::Checkout { made: None },
+        plan: Plan::Repo,
     };
     run_write(app, t, write, move |r, live| {
         let (f, bin) = cli_for(r)?;

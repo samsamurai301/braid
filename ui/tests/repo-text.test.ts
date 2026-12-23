@@ -3,17 +3,19 @@ import { diffParams, logParams, query } from '../src/lib/repo/api.ts';
 import { listMove, repoKey, Sequence } from '../src/lib/repo/keys.ts';
 import {
   badRefName,
-  joinMessage,
   monogram,
   opSentence,
   pushLabel,
   refName,
-  splitMessage,
+  refWords,
+  renamedFrom,
+  signatureWords,
   staged,
   statusLetter,
   unstaged,
 } from '../src/lib/repo/text.ts';
-import type { FileStatus, RepoState } from '../src/lib/repo/types.ts';
+import { joinMessage, splitMessage } from '../src/lib/repo/message.ts';
+import type { FileStatus, RepoState, Signature } from '../src/lib/repo/types.ts';
 
 function state(over: Partial<RepoState> = {}): RepoState {
   return {
@@ -53,7 +55,32 @@ describe('words', () => {
       op: { kind: 'rebase', step: 3, total: 7, head_name: 'feat/x', onto: 'abc1234', label: 'main', message: null },
     });
     expect(opSentence(rebasing)).toBe('Rebasing feat/x onto main, step 3 of 7.');
+    const root = state({
+      op: { kind: 'rebase', step: 1, total: 7, head_name: 'main', onto: null, label: null, message: null },
+    });
+    expect(opSentence(root)).toBe('Rebasing main from the first commit, step 1 of 7.');
     expect(opSentence(state())).toBe('');
+  });
+
+  it('says what a bisect found, or why it can’t tell', () => {
+    const bisect = { kind: 'bisect', step: null, total: null, head_name: 'main', onto: null, label: null, message: null } as const;
+    const at = { branch: null, sha: 'f'.repeat(40), detached: true, unborn: false };
+    expect(opSentence(state({ head: at, op: bisect }))).toBe('Bisecting: mark fffffff good or bad to narrow it down.');
+    // Marked already: the other mark is for another commit.
+    expect(opSentence(state({ head: at, op: { ...bisect, waits_for: 'good' } }))).toBe('Bisecting: fffffff is marked bad. Now mark an older commit that still worked as good, from its menu in the list.');
+    expect(opSentence(state({ head: at, op: { ...bisect, waits_for: 'bad' } }))).toContain('fffffff is marked good. Now mark a later commit');
+    expect(opSentence(state({ head: at, op: { ...bisect, onto: 'a'.repeat(40), message: 'Fix cart' } }))).toBe('Bisect found it: aaaaaaa “Fix cart” is where it changed.');
+    expect(opSentence(state({ head: at, op: { ...bisect, total: 2 } }))).toContain('it changed in one of 2.');
+    const words = (['bisect-good', 'bisect-bad', 'bisect-skip'] as const).map((kind) => refWords({ kind, name: kind.slice(7), current: false }));
+    expect(words).toEqual(['marked good in the bisect', 'marked bad in the bisect', 'marked skip in the bisect']);
+  });
+
+  it('says what a signature is worth, and nothing when there is none', () => {
+    const s = (status: Signature['status'], signer: string | null = null) => signatureWords({ status, signer, key: null });
+    expect(s('good', 'ada@x')).toEqual({ tone: 'ok', text: 'Signed by ada@x' });
+    expect(s('bad')).toEqual({ tone: 'crit', text: 'Bad signature' });
+    expect(s('error')).toEqual({ tone: 'warn', text: 'Signature can’t be checked' });
+    expect(s('none')).toBeNull();
   });
 
   it('checks branch names before braidd does', () => {
@@ -71,6 +98,14 @@ describe('words', () => {
     expect(unstaged(files).map((f) => f.path)).toEqual(['b', 'c', 'd']);
     expect(staged(files).map((f) => f.path)).toEqual(['a', 'c']);
     expect(statusLetter('?')).toBe('N');
+  });
+
+  it('names where a renamed file was, on the side that renamed it', () => {
+    const moved = { ...fs('b', 'R', 'M'), orig: 'a' };
+    expect(renamedFrom([moved], 'b', 'index')).toBe('a');
+    expect(renamedFrom([moved], 'b', 'work')).toBeNull();
+    expect(renamedFrom([fs('b', 'M', '.')], 'b', 'index')).toBeNull();
+    expect(query(diffParams({ from: 'index', path: 'b', orig: 'a' }))).toBe('?from=index&path=b&orig=a');
   });
 
   it('joins and splits commit messages', () => {
@@ -97,15 +132,17 @@ describe('query strings', () => {
       limit: 500,
       order: 'topo',
       scope: 'refs',
-      refs: ['main', 'feat/x'],
+      refs: ['refs/heads/main', 'refs/heads/feat/x,2'],
+      hide: ['refs/tags/v1'],
       first_parent: false,
       reflog: true,
+      at: '',
       q: ' fix ',
       author: '',
       path: '',
       content: '',
     });
-    expect(query(p)).toBe('?limit=500&order=topo&scope=refs&refs=main%2Cfeat%2Fx&reflog=1&q=fix');
+    expect(query(p)).toBe('?limit=500&order=topo&scope=refs&refs=refs%2Fheads%2Fmain+refs%2Fheads%2Ffeat%2Fx%2C2&reflog=1&q=fix');
   });
 
   it('leaves whitespace out when it is shown as is', () => {

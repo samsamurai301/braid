@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const PORT: u16 = 7471;
+const SETUP: &str = "echo installing && mkdir -p node_modules && echo ok > node_modules/done";
 
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -69,7 +70,7 @@ impl Daemon {
         let manifest = root.join("braid.toml");
         let text = std::fs::read_to_string(&manifest).unwrap().replace(
             "path = \"web\"",
-            "path = \"web\"\nsetup = \"echo installing && mkdir -p node_modules && echo ok > node_modules/done\"",
+            &format!("path = \"web\"\nsetup = \"{SETUP}\""),
         );
         std::fs::write(&manifest, text).unwrap();
 
@@ -223,6 +224,45 @@ async fn create_set_up_follow_park_and_remove() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["deleted_branch"], "braid/fix-cart");
     assert!(!path.exists());
+
+    // The activity panel lists each operation with what it ran.
+    let (_, acts) = d
+        .call("GET", &format!("/v1/activity?ws={}", d.ws), None)
+        .await;
+    let seen: Vec<(String, String, String)> = acts
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .map(|a| {
+            assert_eq!(a["repo"], d.repo, "{a}");
+            let s = |k: &str| a[k].as_str().unwrap().to_string();
+            (s("title"), s("state"), s("command"))
+        })
+        .collect();
+    let at = path.display();
+    let want = [
+        (
+            "Create worktree Fix cart",
+            "ok",
+            format!("git worktree add --quiet --no-track -b braid/fix-cart -- {at} main"),
+        ),
+        ("Set up worktree fix-cart", "ok", SETUP.to_string()),
+        ("Park worktree fix-cart", "ok", String::new()),
+        ("Remove worktree fix-cart", "failed", String::new()),
+        (
+            "Remove worktree fix-cart",
+            "ok",
+            format!(
+                "git worktree remove --force --force -- {at}\ngit branch --quiet -D -- braid/fix-cart"
+            ),
+        ),
+    ];
+    let want: Vec<_> = want
+        .into_iter()
+        .map(|(t, s, c)| (t.to_string(), s.to_string(), c))
+        .collect();
+    assert_eq!(seen, want);
     d.until("removed", <[Value]>::is_empty).await;
 }
 
@@ -329,4 +369,36 @@ fn watching_works() -> bool {
     std::thread::sleep(Duration::from_millis(100));
     std::fs::write(tmp.path().join("probe"), "x").unwrap();
     rx.recv_timeout(Duration::from_secs(3)).is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_that_exists_gets_a_worktree() {
+    let d = Daemon::start().await;
+    let web = d.root.join("web");
+    git(&web, &["branch", "feat/login"]);
+    let body = json!({ "ws": d.ws, "repo": d.repo, "name": "", "branch": "feat/login" });
+    let (status, wt) = d.call("POST", "/v1/worktrees", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{wt}");
+    assert_eq!(
+        (&wt["name"], &wt["branch"]),
+        (&json!("feat-login"), &json!("feat/login"))
+    );
+    assert_eq!(wt["braid"], false, "the branch isn't Braid's to delete");
+    let (_, acts) = d
+        .call("GET", &format!("/v1/activity?ws={}", d.ws), None)
+        .await;
+    let made = acts.as_array().unwrap().last().unwrap();
+    let ran = made["command"].as_str().unwrap();
+    assert!(ran.starts_with("git worktree add "), "{made}");
+    assert_eq!(wt["setup"], "running", "set up like any other");
+    d.until("setup finished", |l| {
+        l.first().is_some_and(|w| w["setup"] == "ok")
+    })
+    .await;
+    let (status, v) = d.call("POST", "/v1/worktrees", Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(v["error"].as_str().unwrap().contains("feat-login"), "{v}");
+    let missing = json!({ "ws": d.ws, "repo": d.repo, "name": "x", "branch": "origin/nope" });
+    let (status, _) = d.call("POST", "/v1/worktrees", Some(missing)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

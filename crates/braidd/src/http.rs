@@ -27,12 +27,18 @@ pub fn router(app: Arc<AppState>) -> Router {
         .route("/v1/folders/suggest", get(crate::folders::suggestions))
         .route("/v1/folders/preview", post(crate::folders::preview))
         .route("/v1/search", get(search))
+        .route("/v1/git", get(git))
         .route("/v1/node/{ws}/{id}", get(node))
         .route("/v1/tidy/{ws}", post(tidy))
         .route("/v1/reload", post(reload))
         .route("/v1/code", post(code))
         .route("/v1/shutdown", post(shutdown))
         .route("/v1/sessions", get(sessions))
+        .route("/v1/sessions/{id}", get(crate::sessions::detail))
+        .route("/v1/sessions/{id}/timeline", get(crate::sessions::timeline))
+        .route("/v1/usage", get(crate::sessions::usage))
+        .route("/v1/overlaps", get(crate::overlaps::list))
+        .route("/v1/overlaps/dismiss", post(crate::overlaps::dismiss))
         .route("/v1/sessions/{id}/seen", post(seen))
         .route("/v1/sessions/{id}/focus", post(focus))
         .route(
@@ -140,6 +146,13 @@ async fn with_ws<T: Send + 'static>(
 
 async fn health() -> Json<serde_json::Value> {
     Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+}
+
+/// The git on this machine, asked again each time: it can be updated while
+/// braidd runs.
+async fn git() -> Json<braid_git::version::Git> {
+    let check = tokio::task::spawn_blocking(braid_git::version::check);
+    Json(check.await.unwrap_or_default())
 }
 
 #[derive(Serialize)]

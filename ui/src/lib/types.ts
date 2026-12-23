@@ -65,6 +65,79 @@ export interface Session {
   since: number;
   last: number;
   focusable: boolean;
+  /** Null when Braid has read none: not the same as zero. */
+  usage: Usage | null;
+  /** Overlaps it's part of that call for attention. */
+  overlaps: number;
+}
+
+/** Tokens the agent reported, and Braid's estimate at list price. */
+export interface Usage {
+  /** Tokens sent, without the cached ones. */
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  requests: number;
+  /** Millionths of a US dollar; null when no response has a known price. */
+  cost: number | null;
+  /** Responses left out of `cost`: their price isn't known. */
+  unpriced: number;
+}
+
+/** `file`: different places, or the same change; `folder`: two sessions
+ * write it in one checkout; `lines`: the same lines, and Braid couldn't try
+ * the merge; `conflict`: git can't merge them. */
+export type OverlapLevel = 'file' | 'folder' | 'lines' | 'conflict';
+
+export interface OverlapSide {
+  checkout: string;
+  /** The worktree's folder name, or the repo's for its main checkout. */
+  name: string;
+  branch: string | null;
+  main: boolean;
+  /** Sessions that wrote one of the files here, most recent first. */
+  sessions: string[];
+}
+
+export interface OverlapFile {
+  path: string;
+  level: OverlapLevel;
+  /** Node IDs from the workspace down to the file. */
+  target: string[];
+  /** First and last lines where they meet, as each side has them now. */
+  a: [number, number][];
+  b: [number, number][];
+}
+
+/** Two checkouts, or two sessions in one, changing the same code. */
+export interface Overlap {
+  id: string;
+  repo: string;
+  repo_name: string;
+  /** The worst of its files. */
+  level: OverlapLevel;
+  a: OverlapSide;
+  b: OverlapSide;
+  /** Worst first, at most 50 of `count`. */
+  files: OverlapFile[];
+  count: number;
+  /** Unix milliseconds: at this level since. */
+  since: number;
+  dismissed: boolean;
+}
+
+/** What agents wrote in a node in the last 24 hours. */
+export interface Heat {
+  /** A file, or anything that holds one. */
+  id: string;
+  /** The last time, Unix milliseconds. */
+  at: number;
+  added: number;
+  removed: number;
+  sessions: number;
+  /** The most recent of them, at most four. */
+  by: { session: string; name: string; place: string; at: number }[];
 }
 
 /** One worktree of a workspace repo (never its main checkout). */
@@ -102,6 +175,10 @@ export type ServerMsg =
   | { t: 'nodes'; ws: string; version: number; nodes: MapNode[] }
   | { t: 'sessions'; ws: string; sessions: Session[] }
   | { t: 'worktrees'; ws: string; worktrees: Worktree[] }
+  | { t: 'overlaps'; ws: string; overlaps: Overlap[] }
+  /** All of it on subscribe, then only nodes that changed. Nothing says when
+   * a node goes quiet: its `at` does. */
+  | { t: 'heat'; ws: string; all: boolean; nodes: Heat[] }
   /** Something in a repo changed (a write, or the index, HEAD or a ref
    * moved): views showing it fetch again. */
   | { t: 'repo'; ws: string; repo: string }
@@ -165,6 +242,12 @@ export interface FolderPreview {
   /** The name of a workspace this folder overlaps. */
   overlaps: string | null;
   repos: FoundRepo[];
+}
+
+/** The git on this machine, and why Braid can't work with it. */
+export interface GitCheck {
+  version: string | null;
+  problem: string | null;
 }
 
 export interface Hit {

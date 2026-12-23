@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { basename, fileTree, flattenFiles, parentOf, sidebar, versionSort, visible } from '../src/lib/repo/tree.ts';
+import { basename, fileTree, flattenFiles, parentOf, sidebar, visible } from '../src/lib/repo/tree.ts';
 import type { Branch, Refs } from '../src/lib/repo/types.ts';
 
 function branch(name: string, over: Partial<Branch> = {}): Branch {
@@ -8,6 +8,7 @@ function branch(name: string, over: Partial<Branch> = {}): Branch {
 
 const refs: Refs = {
   head: 'main',
+  default_branch: 'main',
   branches: [branch('main', { current: true }), branch('feat/cart'), branch('feat/login'), branch('fix')],
   remotes: [
     {
@@ -18,8 +19,8 @@ const refs: Refs = {
     },
   ],
   tags: [
-    { name: 'v1.9.0', sha: 's', annotated: true, message: null, time: 0 },
     { name: 'v1.10.0', sha: 's', annotated: true, message: null, time: 0 },
+    { name: 'v1.9.0', sha: 's', annotated: true, message: null, time: 0 },
   ],
   stashes: [],
   worktrees: [{ path: '/w/web', branch: 'main', sha: 's', main: true, current: true, locked: false, prunable: false }],
@@ -42,11 +43,6 @@ describe('sidebar', () => {
     expect(feat?.children.map((n) => n.label)).toEqual(['cart', 'login']);
     expect(feat?.children[0]?.id).toBe('b:feat/cart');
     expect(feat?.children[0]?.level).toBe(3);
-  });
-
-  it('sorts tags by version, newest first', () => {
-    const tags = nodes.find((n) => n.id === 'sec:tags');
-    expect(tags?.children.map((n) => n.label)).toEqual(['v1.10.0', 'v1.9.0']);
   });
 
   it('filters to matching refs and the sections that hold them', () => {
@@ -76,9 +72,12 @@ describe('visible and parentOf', () => {
   });
 });
 
-describe('versionSort', () => {
-  it('orders numbers as numbers', () => {
-    expect(versionSort(['v2', 'v10', 'v1'])).toEqual(['v10', 'v2', 'v1']);
+describe('tags', () => {
+  it('keep braidd’s order: by version, a pre-release under its release', () => {
+    const tag = (name: string) => ({ name, sha: 'f00', annotated: false, message: null, time: 0 });
+    const names = ['v10', 'v2', 'v1.0.0', 'v1.0.0-rc1'];
+    const tree = sidebar({ refs: { ...refs, tags: names.map(tag) }, changes: 0, filter: '' });
+    expect(visible(tree, new Set(['sec:tags'])).filter((n) => n.kind === 'tag').map((n) => n.label)).toEqual(names);
   });
 });
 

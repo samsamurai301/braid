@@ -164,8 +164,10 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
+ "toml",
  "ulid",
 ]
 
@@ -259,6 +261,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64",
  "braid-agents",
  "braid-git",
  "braid-graph",
@@ -269,6 +272,7 @@ dependencies = [
  "clap",
  "futures-util",
  "notify",
+ "rusqlite",
  "rust-embed",
  "serde",
  "serde_json",

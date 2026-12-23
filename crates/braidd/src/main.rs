@@ -56,6 +56,11 @@ async fn run(args: Args) -> anyhow::Result<()> {
                 args.port
             )
         })?;
+    let git = tokio::task::spawn_blocking(braid_git::version::check).await?;
+    match (&git.problem, &git.version) {
+        (Some(why), _) => tracing::warn!("{why}"),
+        (None, version) => tracing::info!(version, "git"),
+    }
     let app = Arc::new(braidd::AppState::new(home, token, args.port, args.dev));
     app.load_registry().await;
     tracing::info!(port = args.port, "serving on 127.0.0.1");
@@ -69,6 +74,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
             refresher.refresh_all().await;
         }
     });
+
+    braidd::repo::fetch::watch(app.clone());
 
     braidd::serve(listener, app).await?;
     tracing::info!("stopped");

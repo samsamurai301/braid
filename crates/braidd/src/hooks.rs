@@ -5,10 +5,12 @@
 //!   and the reply is `{}`, always: Braid never approves, denies or
 //!   answers anything (CLAUDE.md). Budget: under 20 ms.
 //! - `POST /hooks/git`: `braid git-hook` after a commit or a rewrite. This
-//!   one seals before it replies, so the note exists when git returns.
+//!   one seals before it replies, so the note exists when git returns, and
+//!   first lets the agents' events before it be dealt with.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::body::Bytes;
@@ -60,6 +62,10 @@ pub async fn agent(
     Json(json!({})).into_response()
 }
 
+/// How long a commit waits for the events before it. They take a few
+/// milliseconds each; `git commit` waits for this.
+const CATCH_UP: Duration = Duration::from_secs(5);
+
 #[derive(Deserialize)]
 pub struct GitIn {
     pub cwd: PathBuf,
@@ -79,6 +85,9 @@ struct Sealed {
 pub async fn git(State(app): State<Arc<AppState>>, Json(body): Json<GitIn>) -> Response {
     let work = app.clone();
     let result = tokio::task::spawn_blocking(move || {
+        if !work.agents.caught_up(CATCH_UP) {
+            tracing::warn!("sealing before every event is dealt with");
+        }
         let repo = Repo::open(&body.cwd).map_err(|e| e.to_string())?;
         let reports = {
             let ledger = lock(&work.agents.ledger);

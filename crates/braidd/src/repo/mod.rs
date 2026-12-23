@@ -9,7 +9,11 @@
 pub mod activity;
 mod ai;
 mod commands;
+mod editor;
+pub mod fetch;
 mod forge;
+mod onmap;
+mod patch;
 mod reads;
 mod tools;
 pub mod undo;
@@ -17,10 +21,13 @@ mod writes;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
-use axum::extract::DefaultBodyLimit;
-use axum::http::StatusCode;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -53,7 +60,54 @@ pub struct Repos {
     locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Repo → (notes ref SHA, commits with an AI note).
     ai: Mutex<HashMap<PathBuf, AiMarks>>,
+    pub quiet: fetch::Quiet,
+    opened: Arc<Opened>,
+    /// Repos whose commit graph was seen to since the daemon started.
+    graphed: Mutex<HashSet<PathBuf>>,
+    /// Checkout → the index last looked at for a slow status.
+    refreshed: Mutex<HashMap<PathBuf, (SystemTime, u64)>>,
 }
+
+/// Checkouts found to be repos, and when. Checking that one is takes a
+/// process, so it's done once a minute instead of before every command.
+#[derive(Debug, Default)]
+pub struct Opened(Mutex<HashMap<PathBuf, (Repo, Instant)>>);
+
+const OPENED: Duration = Duration::from_secs(60);
+
+impl Opened {
+    pub fn with<T>(
+        &self,
+        at: &Path,
+        f: impl FnOnce(&Repo) -> braid_git::Result<T>,
+    ) -> braid_git::Result<T> {
+        let known = lock(&self.0)
+            .get(at)
+            .filter(|(_, when)| when.elapsed() < OPENED)
+            .map(|(repo, _)| repo.clone());
+        let repo = match known {
+            Some(repo) => repo,
+            None => {
+                let repo = Repo::open(at)?;
+                lock(&self.0).insert(at.to_path_buf(), (repo.clone(), Instant::now()));
+                repo
+            }
+        };
+        f(&repo).map_err(|e| {
+            // Maybe it isn't a repo any more: then that's what went wrong.
+            lock(&self.0).remove(at);
+            match e {
+                braid_git::Error::Failed { .. } => Repo::open(at).err().unwrap_or(e),
+                e => e,
+            }
+        })
+    }
+}
+
+/// A log slower than this has no commit graph to go by, or an old one.
+const SLOW_LOG: Duration = Duration::from_millis(100);
+/// A status slower than this may be reading files it knew before.
+const SLOW_STATUS: Duration = Duration::from_millis(75);
 
 impl Repos {
     pub fn new(home: &Path) -> Self {
@@ -63,7 +117,48 @@ impl Repos {
             undo: undo::Log::new(home),
             locks: Mutex::new(HashMap::new()),
             ai: Mutex::new(HashMap::new()),
+            quiet: fetch::Quiet::default(),
+            opened: Arc::default(),
+            graphed: Mutex::default(),
+            refreshed: Mutex::default(),
         }
+    }
+
+    /// After a slow status: has git note in the background which files it
+    /// needn't read again, once for each state of the index and never while
+    /// a write runs.
+    pub fn after_status(&self, at: &Path, repo: &Repo, took: Duration) {
+        if took < SLOW_STATUS {
+            return;
+        }
+        let Some(stamp) = repo.index_stamp() else {
+            return;
+        };
+        if lock(&self.refreshed).insert(at.to_path_buf(), stamp) == Some(stamp) {
+            return;
+        }
+        let (gate, repo) = (self.lock_for(at), repo.clone());
+        std::thread::spawn(move || {
+            if let Ok(_guard) = gate.try_lock()
+                && let Err(e) = repo.refresh_index()
+            {
+                tracing::debug!("the index of {}: {e}", repo.root().display());
+            }
+        });
+    }
+
+    /// After a log of a repo with more commits than were asked for: if it
+    /// was slow, writes git's commit graph in the background, once.
+    pub fn after_log(&self, repo: &Repo, took: Duration) {
+        if took < SLOW_LOG || !lock(&self.graphed).insert(repo.root().to_path_buf()) {
+            return;
+        }
+        let repo = repo.clone();
+        std::thread::spawn(move || match repo.write_commit_graph() {
+            Ok(true) => tracing::info!("wrote the commit graph of {}", repo.root().display()),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("no commit graph for {}: {e}", repo.root().display()),
+        });
     }
 
     /// Tells clients a repo changed.
@@ -113,13 +208,17 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/log"), get(reads::log))
         .route(&format!("{r}/commit/{{sha}}"), get(reads::commit))
         .route(&format!("{r}/diff"), get(reads::diff))
+        .route(&format!("{r}/compare"), get(reads::compare))
+        .route(&format!("{r}/map"), get(onmap::get))
         .route(&format!("{r}/blob"), get(reads::blob))
         .route(&format!("{r}/blame"), get(reads::blame))
         .route(&format!("{r}/history"), get(reads::history))
         .route(&format!("{r}/reflog"), get(reads::reflog))
         .route(&format!("{r}/conflict"), get(reads::conflict))
         .route(&format!("{r}/rebase/plan"), get(reads::rebase_plan))
-        .route(&format!("{r}/patch"), get(reads::patch))
+        .route(&format!("{r}/message"), get(reads::message))
+        .route(&format!("{r}/files"), get(reads::files))
+        .route(&format!("{r}/patch"), get(patch::get))
         .route(
             &format!("{r}/undo"),
             get(reads::undo_list).post(writes::undo),
@@ -138,6 +237,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(writes::branch_upstream),
         )
         .route(&format!("{r}/branch/ff"), post(writes::branch_ff))
+        .route(&format!("{r}/tag"), get(tools::tag))
         .route(&format!("{r}/tag/create"), post(writes::tag_create))
         .route(&format!("{r}/tag/delete"), post(writes::tag_delete))
         .route(&format!("{r}/tag/push"), post(writes::tag_push))
@@ -163,10 +263,15 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/fetch"), post(writes::fetch))
         .route(&format!("{r}/pull"), post(writes::pull))
         .route(&format!("{r}/push"), post(writes::push))
+        .route(&format!("{r}/push/branches"), post(writes::push_branches))
         .route(&format!("{r}/bisect"), post(writes::bisect))
         .route(&format!("{r}/ignore"), post(writes::ignore))
-        .route(&format!("{r}/patch/apply"), post(writes::patch_apply))
+        .route(&format!("{r}/patch/apply"), post(patch::apply))
+        .route(&format!("{r}/patch/check"), post(patch::check))
+        .route(&format!("{r}/patch/save"), post(patch::save))
         .route(&format!("{r}/submodule"), post(writes::submodule))
+        .route(&format!("{r}/submodule/open"), post(tools::submodule_open))
+        .route(&format!("{r}/push/submodules"), get(tools::push_submodules))
         .route(&format!("{r}/lfs"), get(tools::lfs).post(tools::lfs_write))
         .route(&format!("{r}/lfs/locks"), get(tools::lfs_locks))
         .route(&format!("{r}/flow"), get(tools::flow))
@@ -182,6 +287,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/stash/rename"), post(tools::stash_rename))
         .route(&format!("{r}/external"), post(tools::external))
         .route(&format!("{r}/open"), post(tools::open))
+        .route(&format!("{r}/editor"), get(editor::get).post(editor::set))
         .route(&format!("{r}/forge"), get(forge::forge))
         .route(&format!("{r}/prs"), get(forge::prs))
         .route(&format!("{r}/pr/create"), post(forge::create))
@@ -190,6 +296,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/ai/review"), post(ai::review))
         .route("/v1/ai/agents", get(ai::agents))
         .route("/v1/init", post(tools::init))
+        .route(&format!("{r}/ignore/match"), get(reads::ignore_match))
         .route(
             &format!("{r}/ignore/templates"),
             get(tools::ignore_templates),
@@ -199,9 +306,35 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(tools::ignore_template),
         )
         .route("/v1/clone", post(writes::clone))
+        .route("/v1/forge/repos", get(forge::repos))
+        .route("/v1/fetch", post(fetch::fetch_all))
+        .route(
+            "/v1/settings/git",
+            get(fetch::git_settings).post(fetch::set_git_settings),
+        )
+        .route("/v1/repos/{ws}", get(reads::briefs))
         .route("/v1/activity", get(reads::activity_list))
         .route("/v1/activity/{id}/cancel", post(writes::activity_cancel))
         .layer(DefaultBodyLimit::max(BODY_MAX))
+        .layer(axum::middleware::from_fn(to_the_end))
+}
+
+/// Runs every write to its end, also when the page that asked for it is
+/// closed meanwhile: git goes on regardless, so its lock, its activity and
+/// its undo entry must too. Notes the activity ID the client picked.
+async fn to_the_end(req: Request, next: Next) -> Response {
+    if req.method() != Method::POST {
+        return next.run(req).await;
+    }
+    let id = req
+        .headers()
+        .get("x-braid-activity")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| (4..=64).contains(&v.len()))
+        .filter(|v| v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .map(str::to_string);
+    let done = tokio::spawn(activity::WANTED.scope(id, next.run(req))).await;
+    done.unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."))
 }
 
 /// `?wt=` on every repo route.
@@ -218,6 +351,7 @@ pub struct Target {
     pub repo: String,
     /// The checkout: the repo's own, or a linked worktree.
     pub at: PathBuf,
+    opened: Arc<Opened>,
 }
 
 fn canonical(p: &Path) -> PathBuf {
@@ -275,6 +409,7 @@ pub async fn target(
         ws: ws.to_string(),
         repo: repo.to_string(),
         at,
+        opened: app.repos.opened.clone(),
     })
 }
 
@@ -297,9 +432,30 @@ pub fn git_err(e: braid_git::Error, activity: Option<String>) -> Response {
             Json(json!({ "error": E::Stale.to_string(), "activity": activity })),
         )
             .into_response(),
+        E::Unmerged(ref list) => {
+            let list: Vec<_> = list
+                .iter()
+                .map(|(name, n)| json!({ "name": name, "commits": n }))
+                .collect();
+            (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": e.to_string(), "unmerged": list, "activity": activity })),
+            )
+                .into_response()
+        }
+        E::InTheWay(ref files) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": e.to_string(), "in_the_way": files, "activity": activity })),
+        )
+            .into_response(),
+        E::Untracked(_) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": e.to_string(), "activity": activity })),
+        )
+            .into_response(),
         E::Cancelled => (
             StatusCode::CONFLICT,
-            Json(json!({ "error": "Cancelled.", "activity": activity })),
+            Json(json!({ "error": "Cancelled.", "cancelled": true, "activity": activity })),
         )
             .into_response(),
         E::Failed { stderr, .. } => (
@@ -316,6 +472,14 @@ pub fn git_err(e: braid_git::Error, activity: Option<String>) -> Response {
             Json(json!({ "error": other.to_string(), "activity": activity })),
         )
             .into_response(),
+    }
+}
+
+/// What went wrong, in one line for the person.
+fn words(e: &braid_git::Error) -> String {
+    match e {
+        braid_git::Error::Failed { stderr, .. } => friendly(stderr),
+        other => other.to_string(),
     }
 }
 
@@ -364,10 +528,15 @@ pub fn friendly(stderr: &str) -> String {
     if has("hook") && (has("pre-commit") || has("commit-msg")) {
         return "A hook stopped the commit. Its output is below.".into();
     }
+    // Git ends with these when a remote doesn't answer, after the reason.
+    let vague = |l: &&str| {
+        l.contains("Could not read from remote repository") || l.contains("could not fetch ")
+    };
     let line = s
         .lines()
         .rev()
         .map(str::trim)
+        .filter(|l| !vague(l))
         .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
         .or_else(|| s.lines().map(str::trim).find(|l| !l.is_empty()))
         .unwrap_or("Git failed.");
@@ -388,6 +557,8 @@ pub fn friendly(stderr: &str) -> String {
 /// What a write is, for the activity panel and undo.
 pub struct Write {
     pub title: String,
+    /// The kind of command. The panel shows the commands that really ran
+    /// instead, and this only for a write Braid does itself (`edit …`).
     pub command: String,
     pub plan: undo::Plan,
 }
@@ -409,38 +580,56 @@ pub async fn run_write<F>(app: Arc<AppState>, t: Target, w: Write, f: F) -> Resp
 where
     F: FnOnce(&Repo, Live<'_>) -> braid_git::Result<Outcome> + Send + 'static,
 {
-    let gate = app.repos.lock_for(&t.at);
-    let _guard = gate.lock().await;
     let act = app
         .repos
         .activities
-        .start(&app.repos.events, &t.ws, &t.repo, &w.title, &w.command);
+        .start(&app.repos.events, &t.ws, &t.repo, &w.title);
+    let gate = app.repos.lock_for(&t.at);
+    let Some(_guard) = turn(&gate, &act).await else {
+        act.finish("cancelled", None);
+        return git_err(braid_git::Error::Cancelled, Some(act.id()));
+    };
+    let _asked = if fetch::talks_to_remotes(&w.command) {
+        Some(app.repos.quiet.step_aside(&t.repo).await)
+    } else {
+        None
+    };
     let worker = act.clone();
     let at = t.at.clone();
     let plan = w.plan.clone();
-    let done = tokio::task::spawn_blocking(move || {
-        let repo = Repo::open(&at)?;
-        let before = undo::before(&repo, &plan);
+    let opened = t.opened.clone();
+    let work = move |repo: &Repo| {
+        let start = repo.op_start().ok().flatten();
+        let before = undo::before(repo, &plan)?;
         let line = |l: &str| worker.line(l);
         let live = Live {
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        let out = f(&repo, live)?;
-        let action = if out.ok {
-            undo::after(&repo, &plan, before)
-        } else {
-            None
-        };
-        Ok::<_, braid_git::Error>((out, action))
-    })
-    .await;
+        let out = worker.watch(|| f(repo, live));
+        // Even when it failed: some of it may have happened.
+        let left = undo::record(repo, &plan, before, start.as_ref());
+        Ok((out, left))
+    };
+    let done = tokio::task::spawn_blocking(move || opened.with(&at, work)).await;
+    let done = done.map(|r| {
+        r.and_then(|(out, left)| {
+            let undo = left.map(|(title, action)| {
+                app.repos
+                    .undo
+                    .push(&t.at, title.as_deref().unwrap_or(&w.title), action)
+            });
+            out.map(|o| (o, undo))
+        })
+    });
     app.repos.changed(&t.ws, &t.repo);
     let id = act.id();
     match done {
-        Ok(Ok((out, action))) => {
+        Ok(Ok((out, undo))) => {
+            if w.command.starts_with("edit ") && act.snapshot().command.is_empty() {
+                act.ran(&w.command);
+            }
             act.finish(if out.ok { "ok" } else { "failed" }, Some(&out.output));
-            let undo = action.map(|a| app.repos.undo.push(&t.at, &w.title, a));
             Json(WriteOut {
                 ok: out.ok,
                 activity: id,
@@ -452,16 +641,7 @@ where
             .into_response()
         }
         Ok(Err(e)) => {
-            let state = if matches!(e, braid_git::Error::Cancelled) {
-                "cancelled"
-            } else {
-                "failed"
-            };
-            let text = match &e {
-                braid_git::Error::Failed { stderr, .. } => Some(stderr.clone()),
-                other => Some(other.to_string()),
-            };
-            act.finish(state, text.as_deref());
+            finish_with(&act, &e);
             git_err(e, Some(id))
         }
         Err(_) => {
@@ -471,6 +651,117 @@ where
     }
 }
 
+/// Waits until the checkout's other write has finished; None when this one
+/// is cancelled first.
+async fn turn<'a>(
+    gate: &'a tokio::sync::Mutex<()>,
+    act: &activity::Act,
+) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+    if let Ok(guard) = gate.try_lock() {
+        return Some(guard);
+    }
+    act.line("Waiting for the git command before it to finish.");
+    // One place in the queue, kept: a commit asked for after a stage runs
+    // after it.
+    let mine = gate.lock();
+    tokio::pin!(mine);
+    loop {
+        tokio::select! {
+            guard = &mut mine => return Some(guard),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {
+                if act.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// How long a program that runs beside the client has to fail before Braid
+/// answers that it's open.
+pub const OPENING: Duration = Duration::from_millis(1500);
+
+/// Runs something that changes nothing git keeps: an activity with output and
+/// cancel, but no lock and no undo, so everything else keeps working
+/// meanwhile. Answers when it has ended. Something that stays open until the
+/// person closes it, like a diff or merge tool, has `opens`: it's answered
+/// for once that has passed.
+pub async fn run_beside<F>(
+    app: Arc<AppState>,
+    t: Target,
+    w: Write,
+    opens: Option<Duration>,
+    f: F,
+) -> Response
+where
+    F: FnOnce(&Repo, Live<'_>) -> braid_git::Result<Outcome> + Send + 'static,
+{
+    let act = app
+        .repos
+        .activities
+        .start(&app.repos.events, &t.ws, &t.repo, &w.title);
+    let id = act.id();
+    let (tell, told) = tokio::sync::oneshot::channel();
+    // A thread of its own: the daemon can stop while the tool is open.
+    std::thread::spawn(move || {
+        let line = |l: &str| act.line(l);
+        let live = Live {
+            line: Some(&line),
+            cancel: Some(&act.cancel),
+        };
+        let done = act.watch(|| Repo::open(&t.at).and_then(|r| f(&r, live)));
+        match &done {
+            Ok(out) => act.finish(if out.ok { "ok" } else { "failed" }, Some(&out.output)),
+            Err(e) => finish_with(&act, e),
+        }
+        // A merge tool leaves a resolved file behind.
+        app.repos.changed(&t.ws, &t.repo);
+        let _ = tell.send(done);
+    });
+    let told = match opens {
+        Some(after) => tokio::time::timeout(after, told).await,
+        None => Ok(told.await),
+    };
+    let out = match told {
+        Ok(Ok(Err(e))) => return git_err(e, Some(id)),
+        Ok(Ok(Ok(out))) if !out.ok => {
+            let e = braid_git::Error::Failed {
+                repo: PathBuf::new(),
+                args: w.command,
+                stderr: out.output,
+            };
+            return git_err(e, Some(id));
+        }
+        Ok(Ok(Ok(out))) => out.output,
+        Ok(Err(_)) => return err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+        // Still open.
+        Err(_) => String::new(),
+    };
+    Json(WriteOut {
+        ok: true,
+        activity: id,
+        sha: None,
+        conflicts: Vec::new(),
+        undo: None,
+        output: out,
+    })
+    .into_response()
+}
+
+/// Ends an activity with what went wrong.
+fn finish_with(act: &activity::Act, e: &braid_git::Error) {
+    let state = if matches!(e, braid_git::Error::Cancelled) {
+        "cancelled"
+    } else {
+        "failed"
+    };
+    let text = match e {
+        braid_git::Error::Failed { stderr, .. } => stderr.clone(),
+        other => other.to_string(),
+    };
+    act.finish(state, Some(&text));
+}
+
 /// Runs a read off the async threads.
 pub async fn read<T, F>(t: &Target, f: F) -> Response
 where
@@ -478,7 +769,8 @@ where
     F: FnOnce(&Repo) -> braid_git::Result<T> + Send + 'static,
 {
     let at = t.at.clone();
-    match tokio::task::spawn_blocking(move || Repo::open(&at).and_then(|r| f(&r))).await {
+    let opened = t.opened.clone();
+    match tokio::task::spawn_blocking(move || opened.with(&at, f)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => git_err(e, None),
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
@@ -498,5 +790,15 @@ mod tests {
             "Pathspec 'x' did not match."
         );
         assert_eq!(friendly(""), "Git failed.");
+        let gone = "fatal: '/x.git' does not appear to be a git repository\n\
+                    fatal: Could not read from remote repository.\n\n\
+                    Please make sure you have the correct access rights\n\
+                    and the repository exists.\nerror: could not fetch origin\n";
+        assert_eq!(
+            friendly(gone),
+            "'/x.git' does not appear to be a git repository."
+        );
+        let key = "Host key verification failed.\nfatal: Could not read from remote repository.";
+        assert_eq!(friendly(key), "Host key verification failed.");
     }
 }

@@ -24,7 +24,7 @@ function hunk(lines: DiffLine[]): Hunk {
 }
 
 function file(hunks: Hunk[]): DiffFile {
-  return { path: 'a.ts', orig: null, status: 'M', binary: false, image: false, old_mode: null, new_mode: null, hunks, truncated: false, key: 'k' };
+  return { path: 'a.ts', orig: null, status: 'M', binary: false, image: false, old_mode: null, new_mode: null, old_size: null, new_size: null, submodule: null, hunks, truncated: false, key: 'k' };
 }
 
 const h1 = hunk([

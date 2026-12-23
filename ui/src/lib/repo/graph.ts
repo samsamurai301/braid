@@ -80,35 +80,3 @@ export function graphLabel(c: LogCommit): string {
   if (c.parents.length === 0) return 'first commit';
   return '';
 }
-
-/** Every loaded commit reachable from `from` by parents. */
-function reach(byId: Map<string, LogCommit>, from: string | null): Set<string> {
-  const out = new Set<string>();
-  if (!from) return out;
-  const stack = [from];
-  while (stack.length) {
-    const sha = stack.pop() as string;
-    if (out.has(sha)) continue;
-    const c = byId.get(sha);
-    if (!c) continue;
-    out.add(sha);
-    for (const p of c.parents) stack.push(p);
-  }
-  return out;
-}
-
-/** Commits to push (on HEAD, not upstream) and to pull (on upstream, not
- * HEAD), among those loaded. */
-export function pushPull(
-  commits: LogCommit[],
-  head: string | null,
-  upstream: string | null,
-): { push: Set<string>; pull: Set<string> } {
-  if (!head || !upstream || head === upstream) return { push: new Set(), pull: new Set() };
-  const byId = new Map(commits.map((c) => [c.sha, c]));
-  const mine = reach(byId, head);
-  const theirs = reach(byId, upstream);
-  const push = new Set([...mine].filter((s) => !theirs.has(s)));
-  const pull = new Set([...theirs].filter((s) => !mine.has(s)));
-  return { push, pull };
-}

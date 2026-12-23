@@ -1,11 +1,13 @@
 //! Braid workspaces: the `braid.toml` manifest, repo discovery, the local
-//! registry of workspaces in `~/.braid`, and a worktree per task.
+//! registry of workspaces and the settings in `~/.braid`, and a worktree
+//! per task.
 
 mod discover;
 mod home;
 mod init;
 mod manifest;
 mod registry;
+pub mod settings;
 pub mod worktree;
 
 use std::path::PathBuf;
@@ -17,6 +19,7 @@ pub use manifest::{
     Group, MANIFEST_FILE, Manifest, RepoEntry, WorkspaceMeta, add_repo, find_manifest,
 };
 pub use registry::{Registry, RegistryEntry};
+pub use settings::Settings;
 pub use worktree::{Loss, Worktree};
 
 /// How deep `braid init` looks for repos by default.
@@ -54,6 +57,10 @@ pub enum Error {
     WorktreeExists(PathBuf),
     #[error("The branch {0} already exists.")]
     BranchExists(String),
+    #[error("{branch} is checked out in {} already.", .path.display())]
+    BranchInUse { branch: String, path: PathBuf },
+    #[error("There is no branch {0}.")]
+    NoSuchBranch(String),
     #[error("Can't find {0} to start the worktree from.")]
     NoBase(String),
     #[error("No worktree named {name} in {}.", .repo.display())]

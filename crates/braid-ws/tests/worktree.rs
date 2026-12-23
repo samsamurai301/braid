@@ -311,3 +311,87 @@ fn a_worktree_folder_deleted_by_hand_is_cleaned_up() {
     assert_eq!(branches(&web), ["main"]);
     assert!(!web.with_file_name("web.worktrees").exists());
 }
+
+#[test]
+fn a_branch_that_exists_is_checked_out_and_stays_when_the_worktree_goes() {
+    let (_tmp, web) = workspace();
+    git(&web, &["branch", "feat/login"]);
+    let wt = worktree::check_out(&web, None, "feat/login").unwrap();
+    assert_eq!(wt.name, "feat-login");
+    assert_eq!(wt.path, worktree::worktree_dir(&web, "feat-login"));
+    assert_eq!(wt.branch.as_deref(), Some("feat/login"));
+    assert_eq!(
+        wt.meta.as_ref().and_then(|m| m.base.as_deref()),
+        Some("main")
+    );
+    write(&wt.path, "login.ts", "x\n");
+    commit(&wt.path, "login");
+    let now = &worktree::list(&web).unwrap()[1];
+    assert_eq!(
+        worktree::status(now).unwrap().ahead_behind,
+        Some((1, 0)),
+        "of main"
+    );
+
+    // Not twice, and what's there names where.
+    let err = worktree::check_out(&web, Some("again"), "feat/login").unwrap_err();
+    assert!(
+        matches!(&err, Error::BranchInUse { path, .. } if *path == wt.path),
+        "{err}"
+    );
+    let err = worktree::check_out(&web, Some("again"), "main").unwrap_err();
+    assert!(
+        matches!(&err, Error::BranchInUse { path, .. } if *path == web),
+        "{err}"
+    );
+    assert!(matches!(
+        worktree::check_out(&web, None, "nope").unwrap_err(),
+        Error::NoSuchBranch(_)
+    ));
+    assert!(matches!(
+        worktree::check_out(&web, None, "--detach").unwrap_err(),
+        Error::NoSuchBranch(_)
+    ));
+    assert!(!worktree::worktree_dir(&web, "again").exists());
+
+    // Its commit is on a branch that stays, so nothing is lost.
+    let removed = worktree::remove(&web, "feat-login", false).unwrap();
+    assert_eq!(removed.deleted_branch, None);
+    assert_eq!(removed.kept_branch.as_deref(), Some("feat/login"));
+    assert_eq!(branches(&web), ["feat/login", "main"]);
+}
+
+#[test]
+fn a_remote_branch_gets_a_worktree_on_a_local_branch_that_tracks_it() {
+    let (tmp, web) = workspace();
+    let origin = tmp.path().canonicalize().unwrap().join("origin.git");
+    git(&web, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+    git(&web, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(&web, &["push", "-q", "origin", "main:feat"]);
+    let wt = worktree::check_out(&web, Some("Review feat"), "origin/feat").unwrap();
+    assert_eq!(
+        (wt.name.as_str(), wt.branch.as_deref()),
+        ("review-feat", Some("feat"))
+    );
+    assert_eq!(
+        git(&wt.path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "origin/feat"
+    );
+    write(&wt.path, "a.ts", "a\n");
+    commit(&wt.path, "not pushed");
+    // Braid made that branch: it goes too, but not with work only it has.
+    assert!(matches!(
+        worktree::remove(&web, "review-feat", false).unwrap_err(),
+        Error::WouldLoseWork { loss, .. } if loss.commits == 1
+    ));
+    git(&wt.path, &["push", "-q", "origin", "feat"]);
+    let removed = worktree::remove(&web, "review-feat", false).unwrap();
+    assert_eq!(removed.deleted_branch.as_deref(), Some("feat"));
+
+    // With a local branch of that name, that one is checked out, and kept.
+    git(&web, &["branch", "--track", "feat", "origin/feat"]);
+    let wt = worktree::check_out(&web, None, "origin/feat").unwrap();
+    assert_eq!(wt.branch.as_deref(), Some("feat"));
+    let removed = worktree::remove(&web, "feat", false).unwrap();
+    assert_eq!(removed.kept_branch.as_deref(), Some("feat"));
+}

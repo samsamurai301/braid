@@ -109,8 +109,8 @@ impl Manifest {
     }
 }
 
-/// Adds a repo folder (inside the workspace folder) to `braid.toml`, in
-/// the first group, under its folder name. False when it isn't inside the
+/// Adds a repo folder (inside the workspace folder) to `braid.toml`, in the
+/// group of the repo it sits in or else the first, under its folder name. False when it isn't inside the
 /// workspace folder or is already listed.
 pub fn add_repo(manifest_path: &Path, repo: &Path) -> Result<bool> {
     let mut manifest = Manifest::load(manifest_path)?;
@@ -140,7 +140,10 @@ pub fn add_repo(manifest_path: &Path, repo: &Path) -> Result<bool> {
         });
     }
     let base = rel.last().copied().unwrap_or("repo").to_string();
-    let group = &mut manifest.groups[0];
+    let holds = |r: &RepoEntry| path.starts_with(&format!("{}/", r.path));
+    let of = |g: &Group| g.repos.iter().any(holds);
+    let at = manifest.groups.iter().position(of).unwrap_or(0);
+    let group = &mut manifest.groups[at];
     let mut name = base.clone();
     let mut n = 2;
     while group.repos.iter().any(|r| r.name == name) {
@@ -254,5 +257,28 @@ mod tests {
             (added.name.as_str(), added.path.as_str()),
             ("new-lib", "libs/new-lib")
         );
+    }
+
+    #[test]
+    fn a_repo_inside_another_joins_its_group() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(MANIFEST_FILE);
+        let repo = |path: &str| RepoEntry {
+            name: path.into(),
+            path: path.into(),
+            setup: None,
+        };
+        let group = |name: &str, path: &str| Group {
+            name: name.into(),
+            repos: vec![repo(path)],
+        };
+        let mut m = sample();
+        m.groups = vec![group("one", "web"), group("two", "web-api")];
+        m.save(&path).unwrap();
+        let sub = tmp.path().join("web-api/libs/core");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert!(add_repo(&path, &sub).unwrap());
+        let m = Manifest::load(&path).unwrap();
+        assert_eq!(m.groups[1].repos[1].path, "web-api/libs/core");
     }
 }

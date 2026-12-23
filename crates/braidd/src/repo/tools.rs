@@ -11,11 +11,13 @@ use axum::response::{IntoResponse, Response};
 use braid_git::Repo;
 use braid_git::flow::FlowSetup;
 use braid_git::ops::Outcome;
+use braid_git::predict::Ask;
 use serde::Deserialize;
 use serde_json::json;
 
+use super::editor;
 use super::undo::Plan;
-use super::{At, Target, Write, err, git_err, read, run_write, target};
+use super::{At, OPENING, Target, Write, err, git_err, read, run_beside, run_write, target};
 use crate::state::AppState;
 
 type Ids = UrlPath<(String, String)>;
@@ -89,7 +91,11 @@ pub async fn lfs_write(
         "pull" => "Download Git LFS files".to_string(),
         other => format!("Git LFS: {other}"),
     };
-    run_write(app, t, w(title, "git lfs", Plan::None), move |r, live| {
+    let plan = match b.action.as_str() {
+        "track" | "untrack" => Plan::Files(vec![".gitattributes".into()]),
+        _ => Plan::None,
+    };
+    run_write(app, t, w(title, "git lfs", plan), move |r, live| {
         r.lfs(
             &b.action,
             b.pattern.as_deref(),
@@ -147,11 +153,10 @@ pub async fn flow_init(
         hotfix: b.hotfix.trim().into(),
         version_tag: b.version_tag.trim().into(),
     };
-    let plan = Plan::Refs(vec![format!("refs/heads/{}", setup.develop)]);
     run_write(
         app,
         t,
-        w("Set up Git Flow", "git config gitflow.*", plan),
+        w("Set up Git Flow", "git config gitflow.*", Plan::Repo),
         move |r, live| r.flow_init(&setup, live),
     )
     .await
@@ -176,7 +181,7 @@ pub async fn flow_start(
     run_write(
         app,
         t,
-        w(title, "git switch -c", Plan::None),
+        w(title, "git switch -c", Plan::Repo),
         move |r, live| r.flow_start(&b.kind, &b.name, b.base.as_deref(), live),
     )
     .await
@@ -203,7 +208,7 @@ pub async fn flow_finish(
     run_write(
         app,
         t,
-        w(title, "git merge --no-ff", Plan::None),
+        w(title, "git merge --no-ff", Plan::Repo),
         move |r, live| {
             r.flow_finish(
                 &b.kind,
@@ -269,7 +274,11 @@ pub async fn stale(
 pub struct PredictIn {
     wt: Option<String>,
     op: String,
-    rev: String,
+    /// None for several commits, and for a rebase from the first one.
+    rev: Option<String>,
+    /// SHAs with commas between them.
+    revs: Option<String>,
+    mainline: Option<u32>,
 }
 
 pub async fn predict(
@@ -278,7 +287,98 @@ pub async fn predict(
     Query(p): Query<PredictIn>,
 ) -> Response {
     let t = resolve!(app, ids, p.wt);
-    read(&t, move |r| r.predict(&p.op, &p.rev)).await
+    let revs: Vec<String> = p
+        .revs
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let rev = p.rev.filter(|r| !r.trim().is_empty());
+    read(&t, move |r| {
+        r.predict(&Ask {
+            op: &p.op,
+            rev: rev.as_deref(),
+            revs: &revs,
+            mainline: p.mainline,
+        })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct PushSubmodulesIn {
+    wt: Option<String>,
+    remote: String,
+    /// With commas between them.
+    branches: String,
+}
+
+/// The submodules to push before these branches go to `remote`.
+pub async fn push_submodules(
+    State(app): State<Arc<AppState>>,
+    ids: Ids,
+    Query(p): Query<PushSubmodulesIn>,
+) -> Response {
+    let t = resolve!(app, ids, p.wt);
+    let names = p.branches.split(',').filter(|b| !b.is_empty());
+    let names: Vec<String> = names.map(str::to_string).collect();
+    read(&t, move |r| {
+        let submodules = r.submodules_not_pushed(&p.remote, &names)?;
+        Ok(json!({ "submodules": submodules }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct SubmoduleOpenIn {
+    path: String,
+}
+
+/// Makes a submodule a repo of the workspace, unless it's one already, and
+/// answers which. It's the repo's own checkout that has it, also when asked
+/// from a linked worktree: that one goes away again.
+pub async fn submodule_open(
+    State(app): State<Arc<AppState>>,
+    ids: Ids,
+    Json(b): Json<SubmoduleOpenIn>,
+) -> Response {
+    let ws = ids.0.0.clone();
+    let t = resolve!(app, ids, None);
+    let (at, path) = (t.at.clone(), b.path.clone());
+    let known = move || Repo::open(&at)?.submodules();
+    let list = match tokio::task::spawn_blocking(known).await {
+        Ok(Ok(list)) => list,
+        Ok(Err(e)) => return git_err(e, None),
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+    };
+    if !list.iter().any(|s| s.path == path) {
+        return err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("This repo has no submodule {path}."),
+        );
+    }
+    let dir = t.at.join(&path);
+    if !dir.join(".git").exists() {
+        return err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("{path} isn't checked out yet. Update it first."),
+        );
+    }
+    let added = super::writes::add_to_workspace(&app, &ws, &dir).await;
+    let dir = super::canonical(&dir);
+    let repos = match app.find(&ws).await {
+        Some(h) => h.lock().ws.repos(),
+        None => Vec::new(),
+    };
+    match repos.iter().find(|r| super::canonical(&r.root) == dir) {
+        Some(r) => Json(json!({ "repo": r.id.to_string(), "name": r.name, "added": added }))
+            .into_response(),
+        None => err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("Braid couldn't add {path} to this workspace."),
+        ),
+    }
 }
 
 #[derive(Deserialize)]
@@ -298,7 +398,7 @@ pub async fn stash_rename(
     run_write(
         app,
         t,
-        w(title, "git stash store", Plan::None),
+        w(title, "git stash store", Plan::StashList),
         move |r, live| r.stash_rename(b.index, &b.message, live),
     )
     .await
@@ -332,15 +432,29 @@ pub async fn external(
     let kind = if b.kind == "merge" { "merge" } else { "diff" };
     let title = format!("Open {} in the {kind} tool", b.path);
     let command = format!("git {kind}tool");
-    run_write(app, t, w(title, command, Plan::None), move |r, live| {
-        r.external_tool(
-            kind,
-            &b.path,
-            b.from.as_deref().unwrap_or("work"),
-            b.sha.as_deref(),
-            live,
-        )
-    })
+    // Said at once, not from an activity that ends straight away.
+    let at = t.at.clone();
+    let set = tokio::task::spawn_blocking(move || Repo::open(&at)?.external_tool_set(kind)).await;
+    match set {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return git_err(e, None),
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+    }
+    run_beside(
+        app,
+        t,
+        w(title, command, Plan::None),
+        Some(OPENING),
+        move |r, live| {
+            r.external_tool(
+                kind,
+                &b.path,
+                b.from.as_deref().unwrap_or("work"),
+                b.sha.as_deref(),
+                live,
+            )
+        },
+    )
     .await
 }
 
@@ -353,12 +467,12 @@ pub struct OpenIn {
     line: Option<u32>,
 }
 
-/// What `open` runs on this machine, found or not.
+/// What `open` runs on this machine, found or not. For an editor, only the
+/// system's own way: `editor` looks for a better one first.
 pub fn open_plan(
     what: &str,
     target: &Path,
     dir: &Path,
-    line: Option<u32>,
     mac: bool,
     has: impl Fn(&str) -> bool,
 ) -> Option<Vec<String>> {
@@ -395,24 +509,6 @@ pub fn open_plan(
             }
         }
         "editor" => {
-            let at = match line {
-                Some(l) => format!("{p}:{l}"),
-                None => p.clone(),
-            };
-            for (bin, goto) in [
-                ("code", true),
-                ("cursor", true),
-                ("zed", false),
-                ("subl", false),
-            ] {
-                if has(bin) {
-                    return Some(if goto {
-                        vec![bin.into(), "-g".into(), at]
-                    } else {
-                        vec![bin.into(), at]
-                    });
-                }
-            }
             if mac {
                 Some(vec!["open".into(), "-t".into(), p])
             } else if has("xdg-open") {
@@ -450,14 +546,20 @@ pub async fn open(
     Json(b): Json<OpenIn>,
 ) -> Response {
     let t = resolve!(app, ids, at.wt);
-    let rel = b.path.clone().filter(|p| !p.is_empty());
-    if rel.as_deref().is_some_and(|p| !super::reads::safe_rel(p)) {
-        return err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "That path isn't inside the repo.",
-        );
-    }
-    let target = rel.as_ref().map_or_else(|| t.at.clone(), |p| t.at.join(p));
+    // A path in the checkout, or the folder of one of the repo's worktrees.
+    let target = match b.path.as_deref().filter(|p| !p.is_empty()) {
+        None => t.at.clone(),
+        Some(p) if super::reads::safe_rel(p) => t.at.join(p),
+        Some(p) => match super::target(&app, &t.ws, &t.repo, Some(p.to_string())).await {
+            Ok(wt) if Path::new(p).is_absolute() => wt.at,
+            _ => {
+                return err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "That path isn't inside the repo.",
+                );
+            }
+        },
+    };
     let dir = if target.is_dir() {
         target.clone()
     } else {
@@ -465,14 +567,32 @@ pub async fn open(
             .parent()
             .map_or_else(|| t.at.clone(), Path::to_path_buf)
     };
-    let Some(argv) = open_plan(
-        &b.what,
-        &target,
-        &dir,
-        b.line,
-        cfg!(target_os = "macos"),
-        |bin| on_path(bin).is_some(),
-    ) else {
+    let mut opened = "Opened.".to_string();
+    let mut argv = None;
+    if b.what == "editor" {
+        let (home, at, file, line) = (app.home.clone(), t.at.clone(), target.clone(), b.line);
+        let chosen = tokio::task::spawn_blocking(move || {
+            let repo = Repo::open(&at).map_err(|e| e.to_string())?;
+            let said = editor::said(&home, &repo)?;
+            editor::choose(&said, &file, line, editor::locate)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        match chosen {
+            Ok(c) => {
+                if let Some(c) = c {
+                    opened = format!("Opened in {}.", c.name);
+                    argv = Some(c.argv);
+                }
+            }
+            Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+        }
+    }
+    let argv = argv.or_else(|| {
+        let mac = cfg!(target_os = "macos");
+        open_plan(&b.what, &target, &dir, mac, |bin| on_path(bin).is_some())
+    });
+    let Some(argv) = argv else {
         let msg = match b.what.as_str() {
             "terminal" => "Braid can't find a terminal to open. Set TERMINAL to one.",
             "editor" => {
@@ -491,7 +611,7 @@ pub async fn open(
         .stderr(std::process::Stdio::null())
         .spawn();
     match spawned {
-        Ok(_) => Json(json!({ "ok": true, "message": "Opened." })).into_response(),
+        Ok(_) => Json(json!({ "ok": true, "message": opened })).into_response(),
         Err(e) => err(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("Braid couldn't run {}: {e}", argv[0]),
@@ -563,23 +683,30 @@ pub struct InitIn {
 }
 
 pub async fn init(State(app): State<Arc<AppState>>, Json(b): Json<InitIn>) -> Response {
-    let path = PathBuf::from(b.path.trim());
-    if !path.is_absolute() {
-        return err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose a folder by its full path.",
-        );
-    }
+    let path = match crate::folders::typed_path(&b.path) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    };
     if path.join(".git").exists() {
         return err(
             StatusCode::UNPROCESSABLE_ENTITY,
             "That folder is already a repository.",
         );
     }
-    let p = path.clone();
-    let made = tokio::task::spawn_blocking(move || braid_git::remote::init(&p)).await;
+    let act = app.repos.activities.start_fixed(
+        &app.repos.events,
+        b.ws.as_deref().unwrap_or_default(),
+        "",
+        &format!("Create a repository in {}", path.display()),
+    );
+    let (p, worker) = (path.clone(), act.clone());
+    let made =
+        tokio::task::spawn_blocking(move || worker.watch(|| braid_git::remote::init(&p))).await;
+    let id = act.id();
     match made {
         Ok(Ok(())) => {
+            act.finish("ok", None);
+            let path = path.canonicalize().unwrap_or(path);
             let added = match b.ws {
                 Some(ws) => super::writes::add_to_workspace(&app, &ws, &path).await,
                 None => false,
@@ -587,8 +714,14 @@ pub async fn init(State(app): State<Arc<AppState>>, Json(b): Json<InitIn>) -> Re
             Json(json!({ "ok": true, "path": path.display().to_string(), "added": added }))
                 .into_response()
         }
-        Ok(Err(e)) => git_err(e, None),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+        Ok(Err(e)) => {
+            act.finish("failed", Some(&e.to_string()));
+            git_err(e, Some(id))
+        }
+        Err(_) => {
+            act.finish("failed", None);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped.")
+        }
     }
 }
 
@@ -611,25 +744,33 @@ mod tests {
         let file = Path::new("/w/web/src/a.ts");
         let dir = Path::new("/w/web/src");
         let none = |_: &str| false;
-        let code = |b: &str| b == "code";
         assert_eq!(
-            open_plan("editor", file, dir, Some(12), true, code).unwrap(),
-            vec!["code", "-g", "/w/web/src/a.ts:12"]
-        );
-        assert_eq!(
-            open_plan("editor", file, dir, None, true, none).unwrap(),
+            open_plan("editor", file, dir, true, none).unwrap(),
             vec!["open", "-t", "/w/web/src/a.ts"]
         );
         assert_eq!(
-            open_plan("files", file, dir, None, true, none).unwrap(),
+            open_plan("files", file, dir, true, none).unwrap(),
             vec!["open", "-R", "/w/web/src/a.ts"]
         );
-        assert!(open_plan("editor", file, dir, None, false, none).is_none());
+        assert!(open_plan("editor", file, dir, false, none).is_none());
         let gnome = |b: &str| b == "gnome-terminal";
         assert_eq!(
-            open_plan("terminal", file, dir, None, false, gnome).unwrap(),
+            open_plan("terminal", file, dir, false, gnome).unwrap(),
             vec!["gnome-terminal", "--working-directory=/w/web/src"]
         );
-        assert!(open_plan("explode", file, dir, None, true, none).is_none());
+        assert!(open_plan("explode", file, dir, true, none).is_none());
     }
+}
+
+// Tags ---------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct TagIn {
+    wt: Option<String>,
+    name: String,
+}
+
+pub async fn tag(State(app): State<Arc<AppState>>, ids: Ids, Query(p): Query<TagIn>) -> Response {
+    let t = resolve!(app, ids, p.wt);
+    read(&t, move |r| r.tag_info(&p.name)).await
 }

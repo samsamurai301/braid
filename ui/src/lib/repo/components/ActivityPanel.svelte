@@ -80,7 +80,11 @@
           <span class="title">{a.title}</span>
           <span class="bd-badge {b.cls}">{b.text}</span>
         </div>
-        <code class="cmd">{a.command}</code>
+        {#if a.command}
+          <code class="cmd">{a.command}</code>
+        {:else if a.state !== 'running'}
+          <span class="cmd">No command changed anything.</span>
+        {/if}
         {#if a.state === 'running' && a.progress !== null}
           <progress max="1" value={a.progress} aria-label="{a.title} progress"></progress>
         {/if}
@@ -99,7 +103,7 @@
               }}>{shown(a) ? 'Hide output' : 'Show output'}</button
             >
           {/if}
-          {#if a.state === 'running'}
+          {#if a.state === 'running' && a.can_cancel}
             <button class="bd-btn bd-btn--sm bd-btn--danger" onclick={() => void cancel(a)}>Cancel</button>
           {/if}
         </div>
@@ -121,8 +125,8 @@
     bottom: var(--space-2);
     z-index: 20;
     width: min(var(--panel-width), calc(100% - 2 * var(--space-2)));
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     background: var(--surface-raised);
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
@@ -145,6 +149,8 @@
     justify-content: center;
   }
   ol {
+    flex: 1;
+    min-height: 0;
     list-style: none;
     margin: 0;
     padding: 0;
@@ -169,6 +175,7 @@
   .cmd {
     font: var(--code-sm);
     color: var(--ink-muted);
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   progress {

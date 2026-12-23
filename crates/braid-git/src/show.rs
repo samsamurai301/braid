@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::history::EMPTY_TREE;
 use crate::log::{RefLabel, parse_decorations};
-use crate::run::Live;
+use crate::run::{Live, note};
 use crate::{Error, Repo, Result, split_z};
 
 const US: char = '\u{1f}';
@@ -91,6 +91,9 @@ impl Repo {
         else {
             return Err(Error::Unexpected(format!("show: {text}")));
         };
+        let mut refs = parse_decorations(deco);
+        let marks = self.bisect_marks()?.into_iter();
+        refs.extend(marks.filter(|(s, _)| s == sha).map(|(_, mark)| mark));
         let body = body.trim_end();
         let (subject, rest) = body.split_once('\n').unwrap_or((body, ""));
         let status = match g {
@@ -102,9 +105,15 @@ impl Repo {
             "E" => "error",
             _ => "none",
         };
+        let sha = sha.trim();
+        let parents: Vec<String> = parents.split_whitespace().map(str::to_string).collect();
+        for (i, p) in parents.iter().enumerate() {
+            self.remember(p, p);
+            self.remember(&format!("{sha}^{}", i + 1), p);
+        }
         Ok(CommitInfo {
-            sha: sha.trim().into(),
-            parents: parents.split_whitespace().map(str::to_string).collect(),
+            sha: sha.into(),
+            parents,
             author: author.into(),
             email: email.into(),
             time: time.parse().unwrap_or(0),
@@ -113,7 +122,7 @@ impl Repo {
             commit_time: ct.parse().unwrap_or(0),
             subject: subject.trim().into(),
             body: rest.trim_start_matches('\n').into(),
-            refs: parse_decorations(deco),
+            refs,
             signature: Signature {
                 status: status.into(),
                 signer: Some(gs.to_string()).filter(|s| !s.is_empty()),
@@ -132,21 +141,22 @@ impl Repo {
                 .resolve(&format!("{sha}^1"))?
                 .unwrap_or_else(|| EMPTY_TREE.to_string()),
         };
-        let raw = self.run(&[
-            "-c",
-            "core.quotePath=false",
+        let out = self.run(&[
             "diff",
             "--raw",
+            "--numstat",
             "-z",
             "-M",
             "--no-ext-diff",
+            "--no-textconv",
             &base,
             &sha,
             "--",
         ])?;
-        let numstat = self.run(&["diff", "--numstat", "-z", "-M", &base, &sha, "--"])?;
+        // Every `:modes shas status` record, then every count.
+        let (raw, numstat) = out.split_at(raw_len(&out));
         let counts: HashMap<String, (Option<u64>, Option<u64>)> =
-            crate::parse::parse_numstat(&numstat)?
+            crate::parse::parse_numstat(numstat)?
                 .into_iter()
                 .map(|e| {
                     let c = e.change;
@@ -158,7 +168,7 @@ impl Repo {
                     (e.path, v)
                 })
                 .collect();
-        let fields = split_z(&raw);
+        let fields = split_z(raw);
         let mut out = Vec::new();
         let mut it = fields.into_iter();
         while let Some(head) = it.next() {
@@ -185,12 +195,27 @@ impl Repo {
         Ok(out)
     }
 
-    /// Commits whose parent `sha` is, among those reachable from any ref
-    /// (at most `scan` commits back from the tips).
-    pub fn children_of(&self, sha: &str, scan: usize) -> Result<Vec<String>> {
+    /// Commits whose parent `sha` is, among those reachable from HEAD or any
+    /// branch or tag (at most `scan` commits back from the tips): what a
+    /// stash is made of and what Braid keeps for undo aren't anyone's work. `since` is when `sha`
+    /// was committed: nothing older can be its child, give or take a clock
+    /// that was wrong by a day.
+    pub fn children_of(&self, sha: &str, since: i64, scan: usize) -> Result<Vec<String>> {
         let sha = self.commit_sha(sha)?;
         let max = format!("--max-count={scan}");
-        let out = self.run(&["rev-list", "--all", "--parents", &max, "--"])?;
+        // Not `--since`, which takes a small number for a day or a year.
+        let since = format!("--max-age={}", (since - 86_400).max(0));
+        let out = self.run(&[
+            "rev-list",
+            "--exclude=refs/stash",
+            "--exclude=refs/braid/*",
+            "--exclude=refs/notes/*",
+            "--all",
+            "--parents",
+            &since,
+            &max,
+            "--",
+        ])?;
         Ok(String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|l| {
@@ -238,58 +263,6 @@ impl Repo {
             .collect())
     }
 
-    /// A patch: one commit or `base..sha` as `format-patch` writes it, or
-    /// the working tree (`staged`: the index) as `git diff` does.
-    pub fn patch(&self, sha: Option<&str>, base: Option<&str>, staged: bool) -> Result<String> {
-        let out = match (sha, base) {
-            (Some(sha), Some(base)) => {
-                let range = format!("{}..{}", self.commit_sha(base)?, self.commit_sha(sha)?);
-                self.run(&["format-patch", "--stdout", "--no-signature", &range, "--"])?
-            }
-            (Some(sha), None) => {
-                let sha = self.commit_sha(sha)?;
-                self.run(&[
-                    "format-patch",
-                    "--stdout",
-                    "--no-signature",
-                    "-1",
-                    &sha,
-                    "--",
-                ])?
-            }
-            (None, _) => {
-                let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--binary"];
-                if staged {
-                    args.push("--cached");
-                }
-                args.push("--");
-                self.run(&args)?
-            }
-        };
-        Ok(String::from_utf8_lossy(&out).into_owned())
-    }
-
-    /// Applies a patch to the working tree (and index when `index`), or
-    /// only checks it applies.
-    pub fn apply_patch(
-        &self,
-        patch: &str,
-        check: bool,
-        index: bool,
-        live: Live<'_>,
-    ) -> Result<String> {
-        let mut args = vec!["apply", "--whitespace=nowarn"];
-        if check {
-            args.push("--check");
-        }
-        if index {
-            args.push("--index");
-        }
-        args.push("-");
-        let out = self.write(&args, Some(patch.as_bytes()), live)?;
-        Ok(out.check(self, &args)?.text)
-    }
-
     // Undo primitives ---------------------------------------------------
 
     /// Where HEAD points: `Ok(Some(branch))` on a branch, `Ok(None)` when
@@ -314,14 +287,14 @@ impl Repo {
         match new {
             Some(n) => {
                 let old = old.unwrap_or(ZERO);
-                self.run(&["update-ref", "-m", msg, refname, n, old])?;
+                self.run_noted(&["update-ref", "-m", msg, refname, n, old])?;
             }
             None => {
                 let mut args = vec!["update-ref", "-m", msg, "-d", refname];
                 if let Some(o) = old {
                     args.push(o);
                 }
-                self.run(&args)?;
+                self.run_noted(&args)?;
             }
         }
         Ok(())
@@ -360,12 +333,72 @@ impl Repo {
             .filter(|s| !s.is_empty()))
     }
 
+    /// The last commit `sha` shares with any of these refs. Refs that
+    /// don't exist are passed over.
+    pub fn forked_at(&self, sha: &str, refs: &[&str]) -> Result<Option<String>> {
+        let mut args = vec!["merge-base".to_string(), self.commit_sha(sha)?];
+        for r in refs {
+            args.extend(self.resolve(&format!("{r}^{{commit}}"))?);
+        }
+        if args.len() < 3 {
+            return Ok(None);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Ok(self
+            .run_ok(&args)?
+            .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+            .filter(|s| !s.is_empty()))
+    }
+
     /// A blob's bytes by SHA; None if there is no such blob.
     pub fn blob_bytes(&self, sha: &str) -> Result<Option<Vec<u8>>> {
         if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::Invalid(format!("{sha} is not a blob")));
         }
         self.run_ok(&["cat-file", "blob", sha])
+    }
+
+    /// Moves, makes and deletes refs together: all of them, or none when one
+    /// isn't where `(ref, new, old)` says it is.
+    pub fn update_refs(
+        &self,
+        refs: &[(String, Option<String>, Option<String>)],
+        msg: &str,
+    ) -> Result<()> {
+        if refs.is_empty() {
+            return Ok(());
+        }
+        let mut text = String::new();
+        for (r, new, old) in refs {
+            if !r.starts_with("refs/") {
+                return Err(Error::Invalid(format!("{r} is not a full ref name.")));
+            }
+            text.push_str(&match (new, old) {
+                (Some(new), Some(old)) => format!("update {r}\0{new}\0{old}\0"),
+                (Some(new), None) => format!("create {r}\0{new}\0"),
+                (None, Some(old)) => format!("delete {r}\0{old}\0"),
+                (None, None) => continue,
+            });
+        }
+        let args = ["update-ref", "-m", msg, "-z", "--stdin"];
+        note("git", &args);
+        self.run_with_input(&args, text.as_bytes(), &[0])?;
+        Ok(())
+    }
+
+    /// Every local branch and tag as (full ref, the object it's at).
+    pub fn heads_and_tags(&self) -> Result<Vec<(String, String)>> {
+        let out = self.run(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+            "refs/tags",
+        ])?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.rsplit_once(' '))
+            .map(|(r, sha)| (r.to_string(), sha.to_string()))
+            .collect())
     }
 
     /// The object a full ref points at, without peeling tags.
@@ -378,4 +411,22 @@ impl Repo {
             .map(|o| String::from_utf8_lossy(&o).trim().to_string())
             .filter(|s| !s.is_empty()))
     }
+}
+
+/// How much of `git diff --raw --numstat -z` the raw records take.
+fn raw_len(out: &[u8]) -> usize {
+    let mut at = 0;
+    while out.get(at) == Some(&b':') {
+        let mut fields = out[at..].split(|b| *b == 0);
+        let head = fields.next().unwrap_or_default();
+        let two = head
+            .rsplit(|b| *b == b' ')
+            .next()
+            .is_some_and(|s| matches!(s.first(), Some(b'R' | b'C')));
+        at += head.len() + 1;
+        for path in fields.take(if two { 2 } else { 1 }) {
+            at += path.len() + 1;
+        }
+    }
+    at.min(out.len())
 }

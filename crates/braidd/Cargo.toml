@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
 braid-agents.workspace = true
 braid-git.workspace = true
 braid-graph.workspace = true
@@ -30,6 +31,8 @@ ulid.workspace = true
 
 [dev-dependencies]
 futures-util = "0.3"
+# Breaks the event log under the daemon, to see it recover.
+rusqlite = { version = "0.41", features = ["bundled"] }
 tempfile.workspace = true
 # Drives the router in-process, without a socket.
 tower = { version = "0.5", features = ["util"] }

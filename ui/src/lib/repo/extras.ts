@@ -7,16 +7,17 @@
 
 import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
-import { cancelActivity, failure, initRepo } from './api.ts';
+import { cancelActivity, failure, initRepo, newActivity } from './api.ts';
 import * as act from './actions.ts';
 import { staleChoices } from './cleanup.ts';
 import type { Field, Values } from './dialogs.ts';
 import { dropChoices, type DropAction, type Dragged, type DropTarget } from './drop.ts';
 import { filterTemplates, findTemplate, newLines } from './ignore.ts';
+import type { LineSpot } from './lines.ts';
 import { repo } from './store.svelte.ts';
 import { badRefName, plural, refName, short } from './text.ts';
 import type { WorkspaceInfo } from '../types.ts';
-import type { AgentId, CommandOn, CustomCommand, FlowKind } from './types.ts';
+import type { AgentId, CommandOn, CustomCommand, Editors, EditorUse, FlowKind } from './types.ts';
 
 const s = (v: Values, id: string): string => (typeof v[id] === 'string' ? (v[id] as string) : '');
 const b = (v: Values, id: string): boolean => v[id] === true;
@@ -37,22 +38,73 @@ export async function openIn(what: 'files' | 'terminal' | 'editor', path: string
   }
 }
 
+/** The editor's name in words, with what picked it. */
+export function editorWords(u: EditorUse | null): string {
+  if (!u) return 'the system’s text editor';
+  const from = { setting: '', 'core.editor': ', from git’s core.editor', VISUAL: ', from $VISUAL', installed: ', found on this machine' };
+  return `${u.name}${from[u.why]}`;
+}
+
+/** Which editor files open in, on this machine. */
+export async function chooseEditor(): Promise<void> {
+  const a = repo.api;
+  if (!a) return;
+  let e: Editors;
+  try {
+    e = await a.editors();
+  } catch (x) {
+    repo.problem = failure(x);
+    return;
+  }
+  const own = !!e.setting && !e.editors.some((x) => x.id === e.setting);
+  const OWN = 'own';
+  repo.ask({
+    title: 'Choose the editor',
+    fields: [
+      ...(e.problem ? [{ kind: 'note' as const, id: 'problem', text: `${e.problem} Fix the file before changing it here.`, tone: 'crit' as const }] : []),
+      {
+        kind: 'select',
+        id: 'editor',
+        label: 'Open files in',
+        value: own ? OWN : (e.setting ?? ''),
+        options: [
+          { value: '', label: `Automatic (${editorWords(e.automatic)})` },
+          ...(own ? [{ value: OWN, label: `Your own command: ${e.setting}` }] : []),
+          ...e.editors.filter((x) => x.installed || x.id === e.setting).map((x) => ({ value: x.id, label: x.installed ? x.name : `${x.name} (not found here)` })),
+        ],
+      },
+      { kind: 'note', id: 'where', text: `For every repo on this machine. To run another editor, write its command in ${e.file}: editor = "my-editor --line {line} {file}"` },
+    ],
+    submit: () => 'Save',
+    run: async (v) => {
+      if (v.editor === OWN) return;
+      try {
+        const now = await a.setEditor(String(v.editor ?? '') || null);
+        repo.say(`Files open in ${editorWords(now.uses).replace(/, .*/, '')}.`);
+      } catch (x) {
+        repo.problem = failure(x);
+      }
+    },
+  });
+}
+
 /** The file manager's name here. */
 export const filesName = (): string => (/Mac/i.test(navigator.platform) ? 'Finder' : 'the file manager');
 
-/** git difftool or mergetool with the tool git config names. */
+/** git difftool or mergetool with the tool git config names. braidd
+ * answers once it's open, not when it's closed. */
 export function externalTool(kind: 'diff' | 'merge', path: string, from: 'work' | 'index' | 'commit' | null = null, sha: string | null = null): void {
   const title = kind === 'diff' ? `Open ${path} in the diff tool` : `Open ${path} in the merge tool`;
-  void repo.write(title, 'external', { kind, path, from, sha });
+  void repo.write(title, 'external', { kind, path, from, sha }, `Opened ${path} in your ${kind} tool. You can keep working here meanwhile.`);
 }
 
 // Line history -----------------------------------------------------------
 
-/** The commits that changed lines `a` to `b` of a file. */
-export function showLineHistory(path: string, a: number, b: number): void {
-  const [lo, hi] = a <= b ? [a, b] : [b, a];
-  repo.path = path;
-  repo.lines = [lo, hi];
+/** The commits that changed some lines of a file, counted in the version
+ * they were picked in. */
+export function showLineHistory(at: LineSpot): void {
+  repo.path = at.path;
+  repo.lines = at;
   repo.mode = 'file';
 }
 
@@ -416,7 +468,7 @@ export async function cleanUpBranches(): Promise<void> {
   repo.ask({
     title: 'Clean up branches',
     fields: [
-      { kind: 'note', id: 'what', text: `Merged into ${st.into}, or their upstream is gone. Deleting a branch keeps its commits on the branches that have them.` },
+      { kind: 'note', id: 'what', text: `Merged into ${st.into}, or their upstream is gone. Braid asks again before deleting commits that no other branch has.` },
       ...choices.map(
         (c): Field => ({
           kind: 'check',
@@ -433,18 +485,7 @@ export async function cleanUpBranches(): Promise<void> {
     danger: true,
     run: async (v) => {
       const names = choices.filter((c) => b(v, `b:${c.name}`)).map((c) => c.name);
-      if (!names.length) return;
-      await repo.write('Delete branches', 'branch/delete', { names, force: false }, `Deleted ${plural(names.length, 'branch', 'branches')}.`);
-      // Gone branches may hold commits nothing else has: ask before forcing.
-      const left = names.filter((n) => repo.refs?.branches.some((x) => x.name === n));
-      if (!left.length) return;
-      repo.problem = null;
-      repo.confirm(
-        'Delete unmerged branches',
-        `${plural(left.length, 'branch has', 'branches have')} commits no other branch has: ${left.join(', ')}. Delete anyway? Braid can undo it.`,
-        `Delete ${plural(left.length, 'branch', 'branches')}`,
-        () => repo.write('Delete branches', 'branch/delete', { names: left, force: true }, `Deleted ${plural(left.length, 'branch', 'branches')}.`),
-      );
+      if (names.length) await act.deleteNamed(names);
     },
   });
 }
@@ -590,32 +631,28 @@ export const installedAgents = (): { id: AgentId; name: string }[] =>
 
 const agentName = (id: AgentId): string => repo.agents.find((a) => a.id === id)?.name ?? (id === 'claude' ? 'Claude Code' : 'Codex');
 
-/** The activity braidd started for an AI step that's running, to cancel. */
-export function runningSince(since: number): string | null {
-  const a = app.activities.find((x) => x.state === 'running' && x.repo === app.repo && x.started >= since - 2000);
-  return a?.id ?? null;
-}
-
-export async function cancelSince(since: number): Promise<void> {
-  const id = runningSince(since);
-  if (!id) return;
+/** Stops an AI step, by the ID it was started under: git may be running too,
+ * and that isn't what the person wants to stop. */
+export async function cancelAi(activity: string): Promise<void> {
   try {
-    await cancelActivity(id);
-  } catch (e) {
-    repo.problem = failure(e);
+    await cancelActivity(activity);
+  } catch {
+    // It ended just before: nothing left to stop.
   }
 }
 
 /** A commit message from the agent, for the person to edit; null when it
- * failed or was cancelled (the problem says why). */
-export async function aiMessage(agent: AgentId, amend: boolean): Promise<string | null> {
+ * failed (the problem says why) or was cancelled. */
+export async function aiMessage(agent: AgentId, amend: boolean, activity: string): Promise<string | null> {
   const a = repo.api;
   if (!a) return null;
   try {
-    const r = await a.aiMessage(agent, amend);
+    const r = await a.aiMessage(agent, amend, activity);
     return r.message.trim() || null;
   } catch (e) {
-    repo.problem = failure(e);
+    const why = failure(e);
+    if (why.cancelled) repo.say(`Stopped ${agentName(agent)}. Your message is as it was.`);
+    else repo.problem = why;
     return null;
   }
 }
@@ -626,15 +663,15 @@ export async function aiReview(agent: AgentId, branch: string | null = null): Pr
   if (!a) return;
   const name = agentName(agent);
   const what = branch ?? repo.state?.head.branch ?? short(repo.state?.head.sha);
-  const started = Date.now();
-  repo.panel = { kind: 'review', title: `${name}’s review of ${what}`, text: null, error: null, started };
+  const activity = newActivity();
+  repo.panel = { kind: 'review', title: `${name}’s review of ${what}`, text: null, error: null, activity };
   try {
-    const r = await a.aiReview(agent, null);
+    const r = await a.aiReview(agent, null, branch, activity);
     const p = repo.panel;
-    if (p?.kind === 'review' && p.started === started) repo.panel = { ...p, text: r.review.trim() || 'The agent had nothing to say.' };
+    if (p?.kind === 'review' && p.activity === activity) repo.panel = { ...p, text: r.review.trim() || 'The agent had nothing to say.' };
   } catch (e) {
     const p = repo.panel;
-    if (p?.kind === 'review' && p.started === started) repo.panel = { ...p, error: failure(e).message };
+    if (p?.kind === 'review' && p.activity === activity) repo.panel = { ...p, error: failure(e).message };
   }
 }
 
@@ -663,35 +700,82 @@ export function dropMenu(x: Dragged, y: DropTarget, at: { x: number; y: number }
 }
 
 /** Carries out a drop: the merge and rebase dialogs show what will happen
- * (conflict prediction included) before anything does. */
-export async function dropRun(action: DropAction, x: string, y: string): Promise<void> {
+ * (conflict prediction included) before anything does. False when it
+ * didn't get that far. */
+export async function dropRun(action: DropAction, x: string, y: string): Promise<boolean> {
   switch (action) {
     case 'merge':
       act.merge(x);
-      return;
+      return true;
     case 'rebase':
       act.rebaseOnto(x);
-      return;
+      return true;
     case 'checkout-merge':
     case 'checkout-rebase': {
-      const r = await repo.write('Check out', 'checkout', { rev: y }, `On ${y} now.`);
-      if (!r || repo.state?.head.branch !== y) return;
-      if (action === 'checkout-merge') act.merge(x);
-      else act.rebaseOnto(x);
-      return;
+      return act.switchTo('checkout', { rev: y }, y, () => (action === 'checkout-merge' ? act.merge(x) : act.rebaseOnto(x)));
     }
     case 'ff':
-      await repo.write('Fast-forward', 'branch/ff', { branch: y, to: x }, `Fast-forwarded ${y} to ${x}.`);
-      return;
+      return !!(await repo.write('Fast-forward', 'branch/ff', { branch: y, to: x }, `Fast-forwarded ${y} to ${x}.`));
   }
 }
 
-/** Checks out `y`, then opens the merge (or rebase) dialog on it. */
-export async function checkoutThen(y: string, then: 'merge' | 'rebase'): Promise<void> {
-  const r = await repo.write('Check out', 'checkout', { rev: y }, `On ${y} now.`);
-  if (!r || repo.state?.head.branch !== y) return;
-  if (then === 'merge') act.merge();
-  else act.rebaseOnto();
+/** Every drop, by keyboard: which branch, onto which other one, and what to
+ * do with them. Either can be filled in already. */
+export function bring(from: string | null, onto: string | null = null): void {
+  const all = repo.refs?.branches ?? [];
+  const free = all.filter((x) => !x.worktree && x.name !== from);
+  const first = free.find((x) => x.name === onto) ?? free.find((x) => x.current) ?? free.find((x) => x.name === repo.defaultBranch) ?? free[0];
+  if (!first) {
+    repo.say(from ? `There is no other branch to bring ${from} to in this checkout.` : 'There is no branch to bring another to in this checkout.');
+    return;
+  }
+  const to = (v: Values) => all.find((x) => x.name === s(v, 'to')) ?? first;
+  const action = (v: Values): DropAction => {
+    const how = s(v, 'how');
+    if (how === 'ff') return 'ff';
+    return `${to(v).current ? '' : 'checkout-'}${how}` as DropAction;
+  };
+  repo.ask({
+    title: from ? `Bring ${from} to another branch` : `Bring another branch to ${first.name}`,
+    fields: [
+      {
+        kind: 'text',
+        id: 'from',
+        label: 'Bring',
+        value: from ?? '',
+        mono: true,
+        list: [...all.map((x) => x.name), ...(repo.refs?.remotes.flatMap((r) => r.branches.map((x) => x.full)) ?? [])],
+        validate: (v, vals) => (!v.trim() ? 'Name a branch.' : v.trim() === s(vals, 'to') ? 'Choose two different branches.' : null),
+      },
+      { kind: 'select', id: 'to', label: 'To', value: first.name, options: free.map((x) => ({ value: x.name, label: x.current ? `${x.name} (checked out)` : x.name })) },
+      {
+        kind: 'select',
+        id: 'how',
+        label: 'How',
+        value: 'merge',
+        options: [
+          { value: 'merge', label: 'Merge it in' },
+          { value: 'rebase', label: 'Rebase the branch onto it' },
+          { value: 'ff', label: 'Fast-forward the branch to it' },
+        ],
+      },
+      {
+        kind: 'note',
+        id: 'what',
+        text: (v) => {
+          const [x, y] = [s(v, 'from').trim() || '…', to(v)];
+          if (s(v, 'how') === 'ff') return `${y.name} moves up to ${x}, without a new commit. It’s refused if ${y.name} has commits ${x} doesn’t.`;
+          const next = s(v, 'how') === 'merge' ? `merging ${x} into ${y.name}` : `rebasing ${y.name} onto ${x}`;
+          return `${y.current ? 'You' : `Braid checks out ${y.name}, then you`} choose how ${next} goes, and see whether it conflicts, before anything is changed.`;
+        },
+      },
+    ],
+    submit: (v) => {
+      if (s(v, 'how') === 'ff') return `Fast-forward ${to(v).name}`;
+      return `${to(v).current ? '' : `Check out ${to(v).name} and `}${to(v).current ? 'Choose' : 'choose'} the ${s(v, 'how')}`;
+    },
+    run: async (v) => dropRun(action(v), s(v, 'from').trim(), to(v).name),
+  });
 }
 
 // Ignore-file templates ---------------------------------------------------------

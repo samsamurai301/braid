@@ -1,4 +1,5 @@
 import type { Graph } from './graph.ts';
+import { changedIn, type Mapped } from './map/mapped.ts';
 import { isContainer, type MapNode } from './types.ts';
 
 const numbers = new Intl.NumberFormat('en');
@@ -15,11 +16,20 @@ function share(n: MapNode): string | null {
   return `${Math.round((n.ai / n.lines) * 100)}% by agents`;
 }
 
+/** "340 lines changed in 24 h", or in the commit or comparison shown. */
+function changed(n: MapNode, mapped: Mapped | null): string {
+  const c = changedIn(n, mapped);
+  const where = mapped?.request.name ?? '24 h';
+  if (c.lines) return `${formatCount(c.lines, 'line')} changed in ${where}`;
+  if (c.files) return `changed in ${where}, no lines counted`;
+  return `no change in ${where}`;
+}
+
 /** "1,204 lines · 38 files · 340 lines changed in 24 h · 12% by agents" */
-export function facts(n: MapNode): string {
+export function facts(n: MapNode, mapped: Mapped | null = null): string {
   const parts = [formatCount(n.lines, 'line')];
   if (isContainer(n.kind)) parts.push(formatCount(n.files, 'file'));
-  parts.push(n.changes ? `${formatCount(n.changes, 'line')} changed in 24 h` : 'no change in 24 h');
+  parts.push(changed(n, mapped));
   const s = share(n);
   if (s) parts.push(s);
   if (n.binary) parts.push('binary');
@@ -27,11 +37,11 @@ export function facts(n: MapNode): string {
 }
 
 /** One line a screen reader announces for the selection. */
-export function describe(graph: Graph, n: MapNode): string {
+export function describe(graph: Graph, n: MapNode, mapped: Mapped | null = null): string {
   const parts = [graph.displayPath(n.id), n.kind];
   if (isContainer(n.kind)) parts.push(formatCount(n.files, 'file'));
   else parts.push(formatCount(n.lines, 'line'));
-  parts.push(n.changes ? `${formatCount(n.changes, 'line')} changed in 24 h` : 'no change in 24 h');
+  parts.push(changed(n, mapped));
   const s = share(n);
   if (s) parts.push(s);
   return parts.join(' · ');

@@ -28,7 +28,7 @@ export type NodeData =
   | { kind: 'stash'; stash: Stash }
   | { kind: 'worktree'; worktree: WorktreeRef }
   | { kind: 'submodule'; submodule: Submodule }
-  | { kind: 'section'; name: 'branches' | 'lfs' | 'flow' | 'other' }
+  | { kind: 'section'; name: 'branches' | 'remotes' | 'stashes' | 'submodules' | 'lfs' | 'flow' | 'other' }
   | { kind: 'lfs-pattern'; pattern: string }
   | { kind: 'lfs-file'; path: string; downloaded: boolean }
   | { kind: 'flow'; flow: FlowKind; name: string; branch: string }
@@ -47,11 +47,6 @@ export interface TreeNode {
 }
 
 const none: NodeData = { kind: 'none' };
-
-/** Natural version order, newest first: v1.10 above v1.9. */
-export function versionSort(names: string[]): string[] {
-  return [...names].sort((a, b) => b.localeCompare(a, 'en', { numeric: true, sensitivity: 'base' }));
-}
 
 /** Leaves grouped into folders by `/` in their names. Folders first, then
  * leaves, each alphabetical. */
@@ -167,10 +162,9 @@ export function sidebar({ refs, changes, filter, lfs = null, flow = null }: Side
       ),
     }),
   );
-  const tagOrder = versionSort(refs.tags.map((t) => t.name));
-  const tagsByName = new Map(refs.tags.map((t) => [t.name, t]));
+  // braidd has them by version, newest first.
   const tags = folderize(
-    tagOrder.map((n) => tagsByName.get(n) as Tag),
+    refs.tags,
     (t) => t.name,
     (t, label, level) => ({ id: `t:${t.name}`, label, kind: 'tag', level, children: [], data: { kind: 'tag', tag: t } }),
     't:',
@@ -179,7 +173,8 @@ export function sidebar({ refs, changes, filter, lfs = null, flow = null }: Side
   );
   const stashes = refs.stashes.map(
     (s): TreeNode => ({
-      id: `s:${s.index}`,
+      // The commit too: an index names another stash once one is added.
+      id: `s:${s.index}:${s.sha}`,
       label: s.message || `stash@{${s.index}}`,
       kind: 'stash',
       level: 2,
@@ -207,6 +202,14 @@ export function sidebar({ refs, changes, filter, lfs = null, flow = null }: Side
       data: { kind: 'submodule', submodule: s },
     }),
   );
+  const SECTIONS: Record<string, (NodeData & { kind: 'section' })['name']> = {
+    'sec:branches': 'branches',
+    'sec:remotes': 'remotes',
+    'sec:stashes': 'stashes',
+    'sec:submodules': 'submodules',
+    'sec:lfs': 'lfs',
+    'sec:flow': 'flow',
+  };
   const section = (id: string, label: string, children: TreeNode[], count: number): TreeNode => ({
     id,
     label,
@@ -215,7 +218,7 @@ export function sidebar({ refs, changes, filter, lfs = null, flow = null }: Side
     children,
     data: {
       kind: 'section',
-      name: id === 'sec:branches' ? 'branches' : id === 'sec:lfs' ? 'lfs' : id === 'sec:flow' ? 'flow' : 'other',
+      name: SECTIONS[id] ?? 'other',
     },
     count,
   });

@@ -120,6 +120,14 @@ fn main() -> ExitCode {
         _ => {}
     }
     let cli = Cli::parse();
+    // Where the person starts, and where they look when something is off.
+    let start = matches!(
+        cli.command,
+        Command::Init(_) | Command::Ws { .. } | Command::Open { .. } | Command::Status
+    );
+    if start && let Some(why) = braid_git::version::check().problem {
+        eprintln!("{why}");
+    }
     let result = match cli.command {
         Command::Init(args)
         | Command::Ws {

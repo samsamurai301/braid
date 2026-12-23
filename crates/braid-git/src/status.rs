@@ -2,7 +2,7 @@
 //! paths (`git status --porcelain=v2`), the branch and its upstream, and
 //! the operation in progress (merge, rebase, cherry-pick, revert, bisect).
 
-use std::path::Path;
+use std::time::SystemTime;
 
 use serde::Serialize;
 
@@ -58,16 +58,39 @@ pub struct OpState {
     /// `merge`, `rebase`, `cherry-pick`, `revert` or `bisect`.
     pub kind: String,
     pub step: Option<u32>,
+    /// The steps of a rebase; how many commits a bisect is left with when
+    /// it can't tell them apart.
     pub total: Option<u32>,
     /// The branch being rebased.
     pub head_name: Option<String>,
-    /// Rebase: the commit it replays onto; merge, cherry-pick, revert: the
-    /// incoming commit.
+    /// Rebase: the commit it replays onto, None from the first commit;
+    /// merge, cherry-pick, revert: the incoming commit; bisect: the commit
+    /// it was looking for, once found.
     pub onto: Option<String>,
-    /// The incoming side's name, when git recorded one.
+    /// The name of what comes in, or what a rebase replays onto, when a
+    /// branch is there or git recorded one.
     pub label: Option<String>,
-    /// The prepared commit message.
+    /// The prepared commit message; bisect: what it found, by its subject.
     pub message: Option<String>,
+    /// Bisect: `good` or `bad`, when it still needs that mark and what's
+    /// checked out has the other one, so another commit has to get it.
+    pub waits_for: Option<String>,
+}
+
+/// Where the operation in progress began, from the files git keeps for it,
+/// so it's right whoever started it and however many times it has stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpStart {
+    /// `merge`, `rebase`, `cherry-pick` or `revert`.
+    pub kind: String,
+    /// The branch it moves; None when HEAD was detached.
+    pub branch: Option<String>,
+    /// Where that branch was.
+    pub sha: String,
+    /// What it merges or replays onto, by name when a branch is there.
+    pub incoming: Option<String>,
+    /// The other branches a rebase moves when it ends, and where they were.
+    pub refs: Vec<(String, String)>,
 }
 
 impl Repo {
@@ -85,6 +108,34 @@ impl Repo {
             "--ignore-submodules=dirty",
         ])?;
         parse_status_v2(&out)
+    }
+
+    /// When git's index was last written, and its size: another pair means
+    /// another index.
+    pub fn index_stamp(&self) -> Option<(SystemTime, u64)> {
+        let m = std::fs::metadata(self.git_dir().ok()?.join("index")).ok()?;
+        Some((m.modified().ok()?, m.len()))
+    }
+
+    /// Lets git note which files are unchanged after all, as `git status`
+    /// in a terminal does. Right after a clone or a checkout git reads every
+    /// file again to be sure, and [`Repo::status`] never writes down what it
+    /// found, because that takes the lock other commands need.
+    pub fn refresh_index(&self) -> Result<()> {
+        let args = ["status", "--porcelain", "--untracked-files=no"];
+        let out = self
+            .command(&args)
+            .env("GIT_OPTIONAL_LOCKS", "1")
+            .output()
+            .map_err(Error::Spawn)?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(Error::Failed {
+            repo: self.root().to_path_buf(),
+            args: args.join(" "),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        })
     }
 
     /// The operation in progress, read from the git directory.
@@ -112,14 +163,22 @@ impl Repo {
                 (get("next"), get("last"))
             };
             let head_name = get("head-name").map(|h| short_ref(&h));
+            // From the first commit: git replays onto an empty commit of
+            // its own, which says nothing to anyone.
+            let onto = get("onto").filter(|o| get("squash-onto").as_ref() != Some(o));
+            let label = match &onto {
+                Some(onto) => self.branch_at(onto)?,
+                None => None,
+            };
             return Ok(Some(OpState {
                 kind: "rebase".into(),
                 step: step.and_then(|s| s.parse().ok()),
                 total: total.and_then(|s| s.parse().ok()),
                 head_name,
-                onto: get("onto"),
-                label: None,
+                onto,
+                label,
                 message,
+                waits_for: None,
             }));
         }
         let incoming = |kind: &str, head: &str| -> Option<OpState> {
@@ -132,6 +191,7 @@ impl Repo {
                 onto: Some(sha.lines().next().unwrap_or_default().to_string()),
                 label: None,
                 message: message.clone(),
+                waits_for: None,
             })
         };
         if let Some(mut op) = incoming("merge", "MERGE_HEAD") {
@@ -150,15 +210,41 @@ impl Repo {
         if let Some(op) = incoming("revert", "REVERT_HEAD") {
             return Ok(Some(op));
         }
-        if dir_has(&dir, "BISECT_LOG") {
+        // Several commits, with the one it stopped at committed by hand:
+        // only the list of what's left says more are to come.
+        let kind = match read("sequencer/todo").as_deref().and_then(first_word) {
+            Some("pick" | "p") => Some("cherry-pick"),
+            Some("revert") => Some("revert"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
             return Ok(Some(OpState {
-                kind: "bisect".into(),
+                kind: kind.into(),
                 step: None,
                 total: None,
-                head_name: read("BISECT_START"),
+                head_name: None,
                 onto: None,
                 label: None,
                 message: None,
+                waits_for: None,
+            }));
+        }
+        if let Ok(log) = std::fs::read(dir.join("BISECT_LOG")) {
+            let (found, total) = bisect_end(&String::from_utf8_lossy(&log));
+            let (onto, message) = found.unzip();
+            let waits_for = match (&onto, total) {
+                (None, None) => self.bisect_waits_for()?,
+                _ => None,
+            };
+            return Ok(Some(OpState {
+                kind: "bisect".into(),
+                step: None,
+                total,
+                head_name: read("BISECT_START"),
+                onto,
+                label: None,
+                message,
+                waits_for,
             }));
         }
         Ok(None)
@@ -166,8 +252,119 @@ impl Repo {
 }
 
 impl Repo {
+    fn bisect_waits_for(&self) -> Result<Option<String>> {
+        let marks = self.bisect_marks()?;
+        let has = |kind: &str| marks.iter().any(|(_, m)| m.kind == kind);
+        let waits = match (has("bisect-good"), has("bisect-bad")) {
+            (true, false) => "bad",
+            (false, true) => "good",
+            _ => return Ok(None),
+        };
+        let head = self.commit_sha("HEAD")?;
+        let marked = marks.iter().any(|(sha, _)| *sha == head);
+        Ok(marked.then(|| waits.to_string()))
+    }
+}
+
+/// What a bisect's log ends with: the commit it found, with its subject, or
+/// how many it's left with when the rest were skipped. A mark after that
+/// starts it again.
+fn bisect_end(log: &str) -> (Option<(String, String)>, Option<u32>) {
+    let mut left = 0;
+    for line in log.lines().rev().take_while(|l| l.starts_with("# ")) {
+        // `# first bad commit: [<sha>] <subject>`, with the person's words.
+        let Some((what, commit)) = line.split_once(" commit: [") else {
+            continue;
+        };
+        if what.starts_with("# possible first ") {
+            left += 1;
+        } else if what.starts_with("# first ")
+            && let Some((sha, subject)) = commit.split_once("] ")
+        {
+            return (Some((sha.to_string(), subject.to_string())), None);
+        }
+    }
+    (None, (left > 0).then_some(left))
+}
+
+impl Repo {
+    /// Where the merge, rebase, cherry-pick or revert in progress began.
+    pub fn op_start(&self) -> Result<Option<OpStart>> {
+        let Some(op) = self.op_state()? else {
+            return Ok(None);
+        };
+        let dir = self.git_dir()?;
+        let read = |name: &str| -> Option<String> {
+            std::fs::read_to_string(dir.join(name))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let start = match op.kind.as_str() {
+            "rebase" => {
+                let at = |f: &str| {
+                    read(&format!("rebase-merge/{f}"))
+                        .or_else(|| read(&format!("rebase-apply/{f}")))
+                };
+                let Some(sha) = at("orig-head") else {
+                    return Ok(None);
+                };
+                OpStart {
+                    kind: op.kind,
+                    branch: at("head-name")
+                        .and_then(|h| h.strip_prefix("refs/heads/").map(str::to_string)),
+                    sha,
+                    incoming: op.onto,
+                    refs: at("update-refs").map_or_else(Vec::new, |t| moved_refs(&t)),
+                }
+            }
+            "merge" | "cherry-pick" | "revert" => {
+                let head = self.head()?;
+                let many = (op.kind != "merge")
+                    .then(|| read("sequencer/head"))
+                    .flatten();
+                let Some(sha) = many.or(head.sha) else {
+                    return Ok(None);
+                };
+                OpStart {
+                    kind: op.kind,
+                    branch: head.branch,
+                    sha,
+                    incoming: op.label.or(op.onto),
+                    refs: Vec::new(),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(start))
+    }
+
+    /// Local branches HEAD contains that no worktree has checked out: the
+    /// ones a rebase may move along, as (full ref, SHA).
+    pub fn branches_in_head(&self) -> Result<Vec<(String, String)>> {
+        if self.head()?.sha.is_none() {
+            return Ok(Vec::new());
+        }
+        let out = self.run(&[
+            "for-each-ref",
+            "--merged=HEAD",
+            "--format=%(refname)%00%(objectname)%00%(worktreepath)",
+            "refs/heads",
+        ])?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split('\0');
+                let (name, sha, worktree) = (f.next()?, f.next()?, f.next()?);
+                worktree
+                    .is_empty()
+                    .then(|| (name.to_string(), sha.to_string()))
+            })
+            .collect())
+    }
+
     /// A local branch, else a remote branch, whose tip is `sha`.
-    fn branch_at(&self, sha: &str) -> Result<Option<String>> {
+    pub fn branch_at(&self, sha: &str) -> Result<Option<String>> {
         if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(None);
         }
@@ -186,8 +383,23 @@ impl Repo {
     }
 }
 
-fn dir_has(dir: &Path, name: &str) -> bool {
-    dir.join(name).exists()
+fn first_word(text: &str) -> Option<&str> {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))?
+        .split(' ')
+        .next()
+}
+
+/// `rebase-merge/update-refs`: a ref, its SHA before and its SHA after, a
+/// line each.
+fn moved_refs(text: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    lines
+        .chunks_exact(3)
+        .filter(|c| c[0].starts_with("refs/heads/") && c[1].bytes().any(|b| b != b'0'))
+        .map(|c| (c[0].to_string(), c[1].to_string()))
+        .collect()
 }
 
 fn short_ref(r: &str) -> String {

@@ -4,6 +4,7 @@
   import { ago } from '../../format.ts';
   import { failure } from '../api.ts';
   import { repo } from '../store.svelte.ts';
+  import CommitAuthorship from './CommitAuthorship.svelte';
   import Linked from './Linked.svelte';
   import { plural, short } from '../text.ts';
   import type { CommitDetail } from '../types.ts';
@@ -48,9 +49,7 @@
       {d.author} · {ago(d.time)} · <span class="mono">{short(d.sha)}</span> · {plural(d.files.length, 'file')}
       <span class="bd-add">+{added}</span> <span class="bd-del">−{removed}</span>
     </p>
-    {#if d.ai}
-      <p class="meta"><span class="bd-auth bd-auth--ai" aria-hidden="true"></span> {plural(d.ai.ai_lines, 'line')} written by an agent</p>
-    {/if}
+    {#if d.authorship}<CommitAuthorship of={d.authorship} merge={d.parents.length > 1} />{/if}
     <p class="faint">Space or Escape closes this.</p>
   {/if}
 </div>

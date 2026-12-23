@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::redact::permission_summary;
+use crate::redact::{detail, permission_summary};
 use crate::{
     Agent, EditBase, EventKind, FileEdit, HookEvent, Result, ToolCall, absolute, net_lines, patch,
     required, str_field,
@@ -76,17 +76,20 @@ pub fn parse(v: &Value) -> Result<HookEvent> {
         _ => None,
     };
 
+    let detail = tool.as_deref().and_then(|t| detail(t, &input));
+
     Ok(HookEvent {
         agent: Agent::Codex,
         session_id,
         cwd,
         kind,
         model: str_field(v, "model").map(str::to_string),
-        transcript: None,
+        transcript: str_field(v, "transcript_path").map(PathBuf::from),
         tool,
         call: ToolCall::from_payload(v),
         files,
         edits,
+        detail,
         summary,
     })
 }

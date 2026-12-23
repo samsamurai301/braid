@@ -7,16 +7,17 @@
   import { listMove } from '../keys.ts';
   import { showBlame } from '../menus.ts';
   import { repo } from '../store.svelte.ts';
-  import { plural, short } from '../text.ts';
+  import { plural, short, spotText } from '../text.ts';
   import type { DiffFile, History } from '../types.ts';
-  import DiffView from './DiffView.svelte';
+  import DiffPane from './DiffPane.svelte';
 
   let { path }: { path: string } = $props();
 
   let history = $state.raw<History | null>(null);
   let error = $state<string | null>(null);
   let at = $state(0);
-  let diff = $state.raw<DiffFile | null>(null);
+  let shown = $state.raw<{ file: DiffFile | null } | null>(null);
+  let diffError = $state<string | null>(null);
   let full = $state(false);
 
   const entry = $derived(history?.commits[at] ?? null);
@@ -25,7 +26,9 @@
     const api = repo.api;
     const p = path;
     const lines = repo.lines;
-    void repo.version;
+    // Lines counted on disk or as staged stay the ones picked: editing the
+    // file since doesn't change which commits they came from.
+    if (!lines || (lines.rev !== 'WORK' && lines.rev !== 'INDEX')) void repo.version;
     if (!api) return;
     let gone = false;
     error = null;
@@ -47,19 +50,22 @@
   $effect(() => {
     const api = repo.api;
     const e = entry;
-    const q = { ws: repo.ws, context: repo.context, full };
+    // The next older entry has the path before a rename.
+    const older = history?.commits[at + 1]?.path;
+    const q = { orig: older && older !== e?.path ? older : null, ws: repo.ws, context: repo.context, full };
     if (!api || !e) {
-      diff = null;
+      shown = null;
       return;
     }
     let gone = false;
+    diffError = null;
     api
       .diff({ from: 'commit', sha: e.sha, path: e.path, ...q })
       .then((d) => {
-        if (!gone) diff = d.files.find((f) => f.path === e.path) ?? d.files[0] ?? null;
+        if (!gone) shown = { file: d.files.find((f) => f.path === e.path) ?? d.files[0] ?? null };
       })
-      .catch(() => {
-        if (!gone) diff = null;
+      .catch((x: unknown) => {
+        if (!gone) diffError = failure(x).message;
       });
     return () => {
       gone = true;
@@ -76,10 +82,10 @@
   }
 </script>
 
-<section class="fh" aria-label={repo.lines ? `History of lines ${repo.lines[0]} to ${repo.lines[1]} of ${path}` : `History of ${path}`}>
+<section class="fh" aria-label={repo.lines ? `History of ${spotText(repo.lines)} of ${path}` : `History of ${path}`}>
   <header>
     {#if repo.lines}
-      <h2>History of lines {repo.lines[0]}–{repo.lines[1]} of <span class="mono">{path}</span></h2>
+      <h2>History of {spotText(repo.lines)} of <span class="mono">{path}</span></h2>
       <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (repo.lines = null)}>Whole file</button>
     {:else}
       <h2>History of <span class="mono">{path}</span></h2>
@@ -110,11 +116,13 @@
           >
             <span class="subject">{c.subject}</span>
             <span class="meta">
-              <span class="mono">{short(c.sha)}</span> · {c.author} · {ago(c.time)}{#if c.path !== path} · as <span class="mono">{c.path}</span>{/if}
+              <span class="mono">{short(c.sha)}</span> · {c.author} · {ago(c.time)}{#if c.path !== path}{' '}· as <span class="mono">{c.path}</span>{/if}
             </span>
           </li>
         {:else}
-          <li class="none" role="presentation">No commits touch this file.</li>
+          <li class="none" role="presentation">
+            {repo.lines ? 'No commit has these lines yet: they’re only in your local changes.' : 'No commits touch this file.'}
+          </li>
         {/each}
       </ul>
       <div class="right">
@@ -127,8 +135,8 @@
             </button>
           </div>
         {/if}
-        {#if diff && entry}
-          <DiffView file={diff} oldRev={entry.parents[0] ?? null} newRev={entry.sha} onLoadAll={() => (full = true)} />
+        {#if entry}
+          <DiffPane {shown} error={diffError} oldRev={entry.parents[0] ?? null} newRev={entry.sha} onLoadAll={() => (full = true)} />
         {/if}
       </div>
     </div>
@@ -213,8 +221,8 @@
     white-space: nowrap;
   }
   .right {
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     min-width: 0;
   }

@@ -3,55 +3,57 @@
   // and unstage by key, button, double click or drag), the diff of the
   // file picked with line and hunk staging, and the commit box.
   import Sparkles from '@lucide/svelte/icons/sparkles';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { discard, push, stashPush } from '../actions.ts';
-  import { failure } from '../api.ts';
-  import { aiMessage, cancelSince, installedAgents } from '../extras.ts';
+  import { failure, newActivity } from '../api.ts';
+  import { aiMessage, cancelAi, installedAgents } from '../extras.ts';
+  import { sameDiff } from '../diff.ts';
   import { listMove } from '../keys.ts';
-  import { changeMenu } from '../menus.ts';
+  import { joinMessage, messageGap, pastMessages, recentMessages, rememberMessage, splitMessage, startOf, unwritten } from '../message.ts';
+  import { changeMenu, changesMenu } from '../menus.ts';
+  import { menuFor, pick, type Keys } from '../picks.ts';
   import { repo } from '../store.svelte.ts';
   import {
     conflicted,
-    joinMessage,
     plural,
-    recentMessages,
-    rememberMessage,
-    splitMessage,
+    renamedFrom,
     splitPath,
     staged,
     statusLetter,
     statusWord,
     unstaged,
   } from '../text.ts';
-  import type { DiffFile, FileStatus } from '../types.ts';
-  import DiffView from './DiffView.svelte';
+  import type { DiffFile, FileStatus, MessageHelp } from '../types.ts';
+  import DiffPane from './DiffPane.svelte';
 
   type Side = 'work' | 'index';
 
   let picks = $state<{ work: Set<string>; index: Set<string> }>({ work: new Set(), index: new Set() });
   let anchor = $state<{ work: string | null; index: string | null }>({ work: null, index: null });
-  let subject = $state('');
-  let body = $state('');
-  let amend = $state(false);
+  const draft = $derived(repo.draft);
+  let help = $state.raw<MessageHelp | null>(null);
   let signoff = $state(false);
   let sign = $state<'config' | 'yes' | 'no'>('config');
   let noVerify = $state(false);
   let committing = $state(false);
-  let diff = $state.raw<DiffFile | null>(null);
+  /** The diff last fetched and what it was asked for. No file in it means
+   * nothing to show (only whitespace changed), not that it's loading. */
+  let shown = $state.raw<{ path: string; from: Side; file: DiffFile | null } | null>(null);
   let diffError = $state<string | null>(null);
   let full = $state(false);
   let dragFrom = $state<Side | null>(null);
-  /** An agent writing the message now: which, and since when. */
-  let writing = $state<{ name: string; started: number } | null>(null);
+  /** An agent writing the message now: which, and as which activity. */
+  let writing = $state<{ name: string; activity: string } | null>(null);
 
   const work = $derived(unstaged(repo.files));
   const index = $derived(staged(repo.files));
   const conflicts = $derived(conflicted(repo.files));
-  const recent = $derived(repo.api ? recentMessages(repo.api.repo) : []);
+  const recent = $derived(pastMessages(repo.api ? recentMessages(repo.api.repo) : [], help?.recent ?? []));
   const head = $derived(repo.state?.head);
   const up = $derived(repo.state?.upstream ?? null);
-  const pushed = $derived(amend && !!up && up.ahead === 0 && !up.gone);
-  const canCommit = $derived(!!subject.trim() && (index.length > 0 || amend) && !committing && !repo.state?.counts.conflicted);
+  const pushed = $derived(draft.amend && !!up && up.ahead === 0 && !up.gone);
+  const gap = $derived(messageGap(draft, help));
+  const canCommit = $derived(!gap && (index.length > 0 || draft.amend) && !repo.state?.counts.conflicted);
 
   const sideOf = (f: FileStatus, side: Side): FileStatus['work'] => (side === 'work' ? (f.index === '?' ? '?' : f.work) : f.index);
   const listOf = (side: Side): FileStatus[] => (side === 'work' ? work : index);
@@ -79,15 +81,19 @@
     const q = { ws: repo.ws, context: repo.context, full };
     void repo.version;
     if (!api || !c) {
-      diff = null;
+      shown = null;
       return;
     }
     let gone = false;
     diffError = null;
     api
-      .diff({ from: c.from, path: c.path, ...q })
+      .diff({ from: c.from, path: c.path, orig: untrack(() => renamedFrom(repo.files, c.path, c.from)), ...q })
       .then((d) => {
-        if (!gone) diff = d.files.find((f) => f.path === c.path) ?? d.files[0] ?? null;
+        if (gone) return;
+        const file = d.files.find((f) => f.path === c.path) ?? d.files[0] ?? null;
+        // Read again with nothing new in it: a long one isn't drawn again.
+        if (file && shown?.file && shown.path === c.path && shown.from === c.from && sameDiff(shown.file, file)) return;
+        shown = { path: c.path, from: c.from, file };
       })
       .catch((e: unknown) => {
         if (!gone) diffError = failure(e).message;
@@ -97,38 +103,85 @@
     };
   });
 
-  // Amending starts from the last commit's message.
+  // The template and past messages; an empty box starts as the template.
   $effect(() => {
-    if (!amend || subject.trim() || !head?.sha || !repo.api) return;
-    void repo.api.commit(head.sha).then((d) => {
-      if (amend && !subject.trim()) {
-        subject = d.subject;
-        body = d.body.trim();
-      }
-    });
+    const api = repo.api;
+    void repo.version;
+    if (!api) return;
+    let gone = false;
+    api.message().then(
+      (h) => {
+        if (gone) return;
+        untrack(() => {
+          // Only on the way in, or when the template itself changed: a box
+          // the person emptied stays empty.
+          const changed = help !== null && help.template?.text !== h.template?.text;
+          if (!draft.amend && (changed || help === null) && unwritten(draft, help ?? h)) Object.assign(repo.draft, startOf(h));
+          help = h;
+        });
+      },
+      () => {
+        // Without them the box still works.
+      },
+    );
+    return () => {
+      gone = true;
+    };
   });
 
-  function select(side: Side, path: string, e?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }): void {
-    const list = listOf(side);
-    const set = new Set(e?.metaKey || e?.ctrlKey ? picks[side] : []);
-    const a = anchor[side];
-    if (e?.shiftKey && a) {
-      const i = list.findIndex((f) => f.path === a);
-      const j = list.findIndex((f) => f.path === path);
-      if (i >= 0 && j >= 0) for (const f of list.slice(Math.min(i, j), Math.max(i, j) + 1)) set.add(f.path);
-    } else if ((e?.metaKey || e?.ctrlKey) && set.has(path)) set.delete(path);
-    else set.add(path);
-    if (!e?.shiftKey) anchor = { ...anchor, [side]: path };
-    picks = { ...picks, [side]: set, [side === 'work' ? 'index' : 'work']: new Set<string>() };
+  // What is written stays while the person looks elsewhere.
+  $effect(() => {
+    repo.saveDraft(draft.amend || !unwritten(draft, help));
+  });
+
+  /** Amending starts from the last commit's message; changing one's mind
+   * takes it out again, unless it was edited. */
+  let amended: { subject: string; body: string } | null = null;
+  async function setAmend(on: boolean): Promise<void> {
+    draft.amend = on;
+    if (!on) {
+      if (amended && draft.subject === amended.subject && draft.body === amended.body) Object.assign(repo.draft, startOf(help));
+      amended = null;
+      return;
+    }
+    const api = repo.api;
+    if (!api || !head?.sha || !unwritten(draft, help)) return;
+    try {
+      const d = await api.commit(head.sha);
+      if (repo.api !== api || !draft.amend || !unwritten(draft, help)) return;
+      amended = { subject: d.subject, body: d.body.trim() };
+      Object.assign(repo.draft, amended);
+    } catch (e) {
+      repo.problem = failure(e);
+    }
+  }
+
+  function select(side: Side, path: string, e?: Keys): void {
+    const next = pick(listOf(side).map((f) => f.path), picks[side], anchor[side], path, e);
+    anchor = { ...anchor, [side]: next.anchor };
+    picks = { work: new Set(), index: new Set(), [side]: next.set };
     full = false;
     repo.change = { path, from: side };
   }
 
   /** The files an action applies to: the picked ones, else the current. */
   function chosen(side: Side): string[] {
-    const set = picks[side];
-    if (set.size) return [...set];
+    const set = listOf(side).filter((f) => picks[side].has(f.path));
+    if (set.length) return set.map((f) => f.path);
     return repo.change?.from === side ? [repo.change.path] : [];
+  }
+  /** What is picked when that is more than one file. */
+  const several = $derived.by((): string[] => {
+    const c = [...chosen('work'), ...chosen('index')];
+    return c.length > 1 ? c : [];
+  });
+
+  /** The menu of a file, or of every picked file when it is one of them. */
+  function openMenu(side: Side, f: FileStatus, at: HTMLElement | { x: number; y: number }): void {
+    const paths = menuFor(listOf(side).map((x) => x.path), picks[side], f.path);
+    if (!picks[side].has(f.path)) select(side, f.path);
+    if (paths.length > 1) repo.openMenu(plural(paths.length, 'file'), changesMenu(listOf(side).filter((x) => paths.includes(x.path)), side), at);
+    else repo.openMenu(f.path, changeMenu(f.path, side, f.index === '?', f.orig), at);
   }
 
   async function stage(paths: string[]): Promise<void> {
@@ -156,6 +209,12 @@
       }
       return;
     }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a' && list.length) {
+      e.preventDefault();
+      picks = { work: new Set(), index: new Set(), [side]: new Set(list.map((f) => f.path)) };
+      if (repo.change?.from !== side && list[0]) repo.change = { path: list[0].path, from: side };
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if ((e.key === 's' || e.key === 'Enter' || e.key === ' ') && side === 'work') {
       e.preventDefault();
@@ -175,32 +234,35 @@
       if (!c || c.from !== side) return;
       const f = list.find((x) => x.path === c.path);
       const el = document.getElementById(`ch-${side}-${CSS.escape(c.path)}`);
-      if (f && el) repo.openMenu(c.path, changeMenu(c.path, side, f.index === '?'), el);
+      if (f && el) openMenu(side, f, el);
     }
   }
 
   async function commit(andPush: boolean): Promise<void> {
-    if (!canCommit) return;
+    if (committing) return;
     committing = true;
-    const message = joinMessage(subject, body);
+    const api = repo.api;
     try {
+      // Asked for right after "Stage": what it stages is on its way.
+      if (!canCommit) await repo.idle();
+      if (!canCommit || repo.api !== api) return;
+      const message = joinMessage(draft.subject, draft.body);
       const r = await repo.write(
-        amend ? 'Amend' : 'Commit',
+        draft.amend ? 'Amend' : 'Commit',
         'commit',
         {
           message,
-          amend,
+          amend: draft.amend,
           signoff,
           sign: sign === 'config' ? null : sign === 'yes',
           no_verify: noVerify,
         },
-        amend ? 'Amended the last commit.' : `Committed ${plural(index.length, 'file')}.`,
+        draft.amend ? 'Amended the last commit.' : `Committed ${plural(index.length, 'file')}.`,
       );
       if (!r) return;
       if (repo.api) rememberMessage(repo.api.repo, message);
-      subject = '';
-      body = '';
-      amend = false;
+      amended = null;
+      Object.assign(repo.draft, startOf(help), { amend: false });
       if (andPush) {
         const u = repo.state?.upstream;
         const branch = repo.state?.head.branch;
@@ -232,18 +294,17 @@
    * editing and is never committed by itself. */
   async function writeWith(id: 'claude' | 'codex', name: string): Promise<void> {
     if (writing) return;
-    if (!index.length && !amend) {
+    if (!index.length && !draft.amend) {
       repo.say('Stage the changes first: the agent writes the message from the staged diff.');
       return;
     }
     const go = async (): Promise<void> => {
-      writing = { name, started: Date.now() };
+      const activity = newActivity();
+      writing = { name, activity };
       try {
-        const m = await aiMessage(id, amend);
+        const m = await aiMessage(id, draft.amend, activity);
         if (m) {
-          const sp = splitMessage(m);
-          subject = sp.subject;
-          body = sp.body;
+          Object.assign(repo.draft, splitMessage(m));
           repo.say(`${name} wrote a message. Read it and edit it before you commit.`);
           await tick();
           document.getElementById('commit-subject')?.focus();
@@ -252,7 +313,7 @@
         writing = null;
       }
     };
-    if (subject.trim() || body.trim()) {
+    if (!unwritten(draft, help)) {
       repo.confirm('Replace the message', `Replace what you’ve written with ${name}’s message?`, 'Replace it', go, false);
     } else await go();
   }
@@ -266,9 +327,7 @@
   }
 
   function useRecent(m: string): void {
-    const s = splitMessage(m);
-    subject = s.subject;
-    body = s.body;
+    Object.assign(repo.draft, splitMessage(m));
     void tick().then(() => document.getElementById('commit-subject')?.focus());
   }
 
@@ -322,8 +381,7 @@
         ondblclick={() => (side === 'work' ? void stage([f.path]) : void unstage([f.path]))}
         oncontextmenu={(e) => {
           e.preventDefault();
-          select(side, f.path);
-          repo.openMenu(f.path, changeMenu(f.path, side, f.index === '?'), { x: e.clientX, y: e.clientY });
+          openMenu(side, f, { x: e.clientX, y: e.clientY });
         }}
         onkeydown={() => {}}
       >
@@ -373,7 +431,9 @@
         Unstaged <span class="n">{work.length}</span>
         <span class="grow"></span>
         {#if work.length}
-          <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => stashPush()}>Stash</button>
+          <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => stashPush(several.length ? several : undefined)}>
+            {several.length ? `Stash ${plural(several.length, 'file')}…` : 'Stash all…'}
+          </button>
           <button class="bd-btn bd-btn--sm" onclick={() => void repo.write('Stage all', 'stage', { paths: [], all: true })}>
             Stage all
           </button>
@@ -413,24 +473,32 @@
         <input
           id="commit-subject"
           type="text"
-          placeholder={amend ? 'Subject of the amended commit' : 'Subject: what this commit does'}
-          bind:value={subject}
+          placeholder={draft.amend ? 'Subject of the amended commit' : 'Subject: what this commit does'}
+          bind:value={draft.subject}
           onkeydown={messageKey}
           spellcheck="true"
           autocomplete="off"
           aria-keyshortcuts="Meta+Enter Control+Enter"
           aria-describedby="subject-count"
         />
-        <span id="subject-count" class="count" class:long={subject.length > 72}>
-          {subject.length}<span class="sr-only"> characters{subject.length > 72 ? ', long subjects are cut off in many tools' : ''}</span>
+        <span id="subject-count" class="count" class:long={draft.subject.length > 72}>
+          {draft.subject.length}<span class="sr-only"> characters{draft.subject.length > 72 ? ', long subjects are cut off in many tools' : ''}</span>
         </span>
       </label>
       <label>
         <span class="sr-only">Description</span>
-        <textarea rows="3" placeholder="Description (optional)" bind:value={body} onkeydown={messageKey} spellcheck="true"></textarea>
+        <textarea rows="3" placeholder="Description (optional)" bind:value={draft.body} onkeydown={messageKey} spellcheck="true"></textarea>
       </label>
+      {#if help?.template?.problem}
+        <p class="hint">The commit template {help.template.path} can’t be read: {help.template.problem}.</p>
+      {:else if help?.template?.notes}
+        <details class="notes">
+          <summary>Notes in the commit template</summary>
+          <p>{help.template.notes}</p>
+        </details>
+      {/if}
       <div class="opts">
-        <label><input type="checkbox" bind:checked={amend} /> Amend last commit</label>
+        <label><input type="checkbox" checked={draft.amend} onchange={(e) => void setAmend(e.currentTarget.checked)} /> Amend last commit</label>
         <label><input type="checkbox" bind:checked={signoff} /> Sign off</label>
         <label><input type="checkbox" bind:checked={noVerify} /> Skip hooks</label>
         <label class="sel">
@@ -443,7 +511,7 @@
         </label>
         {#if writing}
           <span class="ai" role="status">Writing with {writing.name}…</span>
-          <button type="button" class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => writing && void cancelSince(writing.started)}>Cancel</button>
+          <button type="button" class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => writing && void cancelAi(writing.activity)}>Cancel</button>
         {:else if agents.length === 1}
           {@const a = agents[0]}
           {#if a}
@@ -480,35 +548,40 @@
               }}
             >
               <option value="">Recent messages</option>
-              {#each recent as m (m)}<option value={m}>{m.split('\n')[0]}</option>{/each}
+              {#each recent as g (g.label)}
+                <optgroup label={g.label}>
+                  {#each g.messages as m (m)}<option value={m}>{m.split('\n')[0]}</option>{/each}
+                </optgroup>
+              {/each}
             </select>
           </label>
         {/if}
       </div>
       <div class="buttons">
-        <button type="submit" class="bd-btn bd-btn--primary" aria-disabled={canCommit ? undefined : 'true'}>
-          {committing ? 'Committing…' : amend ? 'Amend last commit' : `Commit ${plural(index.length, 'file')}`}
+        <button type="submit" class="bd-btn bd-btn--primary" aria-disabled={canCommit && !committing ? undefined : 'true'}>
+          {committing ? 'Committing…' : draft.amend ? 'Amend last commit' : `Commit ${plural(index.length, 'file')}`}
           <kbd class="bd-kbd">⌘↵</kbd>
         </button>
-        <button type="button" class="bd-btn" aria-disabled={canCommit ? undefined : 'true'} onclick={() => void commit(true)}>
+        <button type="button" class="bd-btn" aria-disabled={canCommit && !committing ? undefined : 'true'} onclick={() => void commit(true)}>
           Commit and push
         </button>
       </div>
-      {#if !index.length && !amend && subject.trim()}
+      {#if !index.length && !draft.amend && !gap}
         <p class="hint">Stage the changes to commit first.</p>
+      {:else if index.length && gap && !unwritten(draft, null)}
+        <p class="hint">{gap}</p>
       {/if}
     </form>
   </div>
 
   <div class="right">
-    {#if diffError}
-      <p class="msg" role="alert">{diffError}</p>
-    {:else if diff && repo.change}
-      <DiffView
-        file={diff}
-        side={repo.change.from}
-        oldRev={repo.change.from === 'work' ? 'INDEX' : (repo.state?.head.sha ?? null)}
-        newRev={repo.change.from === 'work' ? 'WORK' : 'INDEX'}
+    {#if repo.change}
+      <DiffPane
+        {shown}
+        error={diffError}
+        side={shown?.from}
+        oldRev={shown?.from === 'work' ? 'INDEX' : (repo.state?.head.sha ?? null)}
+        newRev={shown?.from === 'work' ? 'WORK' : 'INDEX'}
         onLoadAll={() => (full = true)}
       />
     {:else if !repo.files.length}
@@ -717,6 +790,16 @@
     margin: 0;
     font: var(--body-sm);
     color: var(--warn);
+  }
+  .notes {
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  .notes p {
+    margin: var(--space-1) 0 0;
+    max-height: 120px;
+    overflow: auto;
+    white-space: pre-wrap;
   }
   .hint {
     margin: 0;

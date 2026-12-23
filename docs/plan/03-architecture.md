@@ -81,9 +81,9 @@ Each kind of data lives where it is naturally shared: derived data stays in a lo
 | Intent notes, tasks, criteria (v1) | `.braid/intents/<id>.md` in the repo concerned, or the meta-repo for cross-repo work | Markdown with YAML front matter | Git; reviewed in pull requests like code | Plans travel with the code and diff cleanly |
 | Canvas geometry (v1) | Loro document in the daemon; readable `.braid/canvas.json` written on save | Loro, JSON snapshot | Git now; live sync in v2 | The CRDT merges concurrent edits after a pull |
 | Search index | `~/.braid/.../search/` | tantivy | Local | Fly-to search |
-| Settings | `~/.config/braid/config.toml`; tokens in the OS keychain | TOML | Local | Privacy |
+| Settings | `~/.braid/settings.toml`; tokens in the OS keychain | TOML | Local | Privacy. Edited by hand or from the app: every writer keeps the keys and comments it doesn't know |
 
-Nothing in `~/.braid` is hard to replace except unsealed provenance and local session history: deleting it costs a re-index and that history, never code, sealed authorship or plans, which all live in git.
+Nothing in `~/.braid` is hard to replace except unsealed provenance, local session history and the settings: deleting it costs a re-index and those, never code, sealed authorship or plans, which all live in git.
 
 ## Event pipeline
 
@@ -335,7 +335,7 @@ The budgets that agents depend on are already met by v0.1; the open risk is the 
 | Saved file to map update | Under 1 s | Not measured |
 | Map pan and zoom, 100,000-file workspace | 60 fps, at most about 20,000 tiles drawn at once | Not measured |
 | Lens switch | Under 100 ms | Not measured |
-| Collision check per pair | Under 50 ms | Not measured separately |
+| Collision check per pair | Under 50 ms | 39 ms with 40 shared files (23 Dec 2026) |
 | Daemon memory with 50 repos | Under 400 MB; idle CPU near zero | Not measured |
 | Initial UI download | Under 500 KB gzipped | Not built |
 

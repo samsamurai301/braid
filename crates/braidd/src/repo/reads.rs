@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path};
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::Json;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -12,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use braid_git::Repo;
 use braid_git::diff::{DiffOpts, DiffSpec, Whitespace};
 use braid_git::log::{LogCommit, LogQuery};
+use braid_git::show::ChangedFile;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -20,6 +22,8 @@ use crate::state::AppState;
 
 /// Log windows are at most this long.
 const LOG_MAX: usize = 5_000;
+/// Commits to push and to pull, looked at for the marks in the log.
+const UNSYNCED_MAX: usize = 20_000;
 /// Blobs larger than this aren't sent.
 const BLOB_MAX: u64 = 20 << 20;
 
@@ -82,6 +86,7 @@ pub async fn state(
         let mut op = r.op_state()?;
         if let Some(o) = op.as_mut()
             && o.label.is_none()
+            && o.kind != "rebase"
         {
             o.label = o.head_name.clone();
         }
@@ -107,6 +112,96 @@ pub async fn state(
     .await
 }
 
+/// One repo of a workspace at a glance, for the Repository view's tabs.
+#[derive(Serialize)]
+struct RepoBrief {
+    id: String,
+    name: String,
+    branch: Option<String>,
+    sha: Option<String>,
+    /// Paths with uncommitted changes, conflicts and new files included.
+    changed: usize,
+    conflicted: usize,
+    ahead: u64,
+    behind: u64,
+    /// Why its status couldn't be read.
+    error: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct BriefParams {
+    /// Only this repo.
+    repo: Option<String>,
+}
+
+/// `git status` of several repos at once is bounded by the disk, not the
+/// CPU: a few at a time.
+const BRIEFS_AT_ONCE: usize = 8;
+
+/// Every repo of the workspace, read from git now.
+pub async fn briefs(
+    State(app): State<Arc<AppState>>,
+    UrlPath(ws): UrlPath<String>,
+    Query(p): Query<BriefParams>,
+) -> Response {
+    let Some(h) = app.find(&ws).await else {
+        return err(StatusCode::NOT_FOUND, "No such workspace.");
+    };
+    let only = some(p.repo);
+    let repos: Vec<braid_graph::RepoInfo> = h
+        .lock()
+        .ws
+        .repos()
+        .into_iter()
+        .filter(|r| r.error.is_none())
+        .filter(|r| only.as_ref().is_none_or(|o| r.id.to_string() == *o))
+        .collect();
+    let gate = Arc::new(tokio::sync::Semaphore::new(BRIEFS_AT_ONCE));
+    let jobs: Vec<_> = repos
+        .into_iter()
+        .map(|r| {
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                let _turn = gate.acquire_owned().await;
+                tokio::task::spawn_blocking(move || brief(r)).await
+            })
+        })
+        .collect();
+    let mut out = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        if let Ok(Ok(b)) = job.await {
+            out.push(b);
+        }
+    }
+    Json(json!({ "repos": out })).into_response()
+}
+
+fn brief(r: braid_graph::RepoInfo) -> RepoBrief {
+    let mut out = RepoBrief {
+        id: r.id.to_string(),
+        name: r.name,
+        branch: None,
+        sha: None,
+        changed: 0,
+        conflicted: 0,
+        ahead: 0,
+        behind: 0,
+        error: None,
+    };
+    match Repo::open(&r.root).and_then(|repo| repo.status()) {
+        Ok(s) => {
+            out.branch = s.branch;
+            out.sha = s.sha;
+            out.changed = s.files.len();
+            out.conflicted = s.files.iter().filter(|f| f.conflict.is_some()).count();
+            out.ahead = s.ahead;
+            out.behind = s.behind;
+        }
+        Err(e) => out.error = Some(e.to_string()),
+    }
+    out
+}
+
 pub async fn status(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo)): UrlPath<(String, String)>,
@@ -116,7 +211,14 @@ pub async fn status(
         Ok(t) => t,
         Err(r) => return r,
     };
-    read(&t, |r| Ok(json!({ "files": r.status()?.files }))).await
+    let checkout = t.at.clone();
+    read(&t, move |r| {
+        let started = Instant::now();
+        let files = r.status()?.files;
+        app.repos.after_status(&checkout, r, started.elapsed());
+        Ok(json!({ "files": files }))
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -157,6 +259,7 @@ pub async fn refs(
             .collect();
         Ok(json!({
             "head": r.head()?.branch,
+            "default_branch": r.default_branch()?,
             "branches": r.branches()?,
             "remotes": r.remotes()?,
             "tags": r.tags()?,
@@ -174,13 +277,21 @@ pub struct LogParams {
     limit: Option<usize>,
     order: Option<String>,
     scope: Option<String>,
+    /// With `scope=refs`: full ref names, separated by spaces, which no ref
+    /// name can hold.
     refs: Option<String>,
+    /// Refs left out of `scope=all`, the same way; `refs/remotes/x/*` hides
+    /// a whole remote.
+    hide: Option<String>,
     first_parent: Option<String>,
     reflog: Option<String>,
     q: Option<String>,
     author: Option<String>,
     path: Option<String>,
     content: Option<String>,
+    /// A commit to list whatever the scope and however old, with its
+    /// neighbours: `skip` says how many newer ones were left out.
+    at: Option<String>,
     /// Merges to collapse: SHAs separated by commas, or `all`.
     collapse: Option<String>,
 }
@@ -193,6 +304,32 @@ fn some(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+const STASHES: &str = "refs/stash";
+/// Commits listed around one that was asked for by its SHA.
+const AROUND: usize = 50;
+
+/// The one commit whose SHA starts with `text`.
+fn commit_named(r: &Repo, text: &str) -> Option<String> {
+    let hex = text.len() >= 4 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    // A branch can have such a name as well.
+    r.commit_sha(text)
+        .ok()
+        .filter(|sha| hex && sha.starts_with(&text.to_ascii_lowercase()))
+}
+
+/// Whether hex text is meant as a SHA: `added` and `facade` are words.
+fn reads_as_sha(text: &str) -> bool {
+    text.len() >= 7 || text.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// Ref names separated by spaces.
+fn names(list: Option<&str>) -> Vec<String> {
+    list.unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
 pub async fn log(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo)): UrlPath<(String, String)>,
@@ -202,26 +339,31 @@ pub async fn log(
         Ok(t) => t,
         Err(r) => return r,
     };
-    let refs = match p.scope.as_deref() {
+    let mut refs = match p.scope.as_deref() {
         Some("head") => Some(Vec::new()),
-        Some("refs") => Some(
-            p.refs
-                .as_deref()
-                .unwrap_or_default()
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect(),
-        ),
+        Some("refs") => Some(names(p.refs.as_deref())),
         _ => None,
+    };
+    let hide = names(p.hide.as_deref());
+    // Stashes are picked and hidden like a ref, as `refs/stash`.
+    let stashes = match &mut refs {
+        None => !hide.iter().any(|h| h == STASHES),
+        Some(picked) => {
+            let before = picked.len();
+            picked.retain(|r| r != STASHES);
+            picked.len() < before
+        }
     };
     let q = some(p.q.clone());
     let collapse = some(p.collapse.clone());
-    let query = LogQuery {
+    let at = some(p.at);
+    let mut query = LogQuery {
         limit: p.limit.unwrap_or(500).clamp(1, LOG_MAX),
         date_order: p.order.as_deref() == Some("date"),
         refs,
+        hide,
+        stashes,
+        also: None,
         first_parent: flag(&p.first_parent),
         reflog: flag(&p.reflog),
         grep: q.clone(),
@@ -229,18 +371,62 @@ pub async fn log(
         path: some(p.path),
         content: some(p.content),
     };
-    let filtered = query.grep.is_some()
-        || query.author.is_some()
-        || query.path.is_some()
-        || query.content.is_some();
     let app2 = app.clone();
     read(&t, move |r| {
-        let (mut commits, more) = r.log(&query)?;
-        // A SHA prefix finds its commit even when no message matches.
-        if let Some(q) = q.as_deref()
-            && q.len() >= 4
-            && q.bytes().all(|b| b.is_ascii_hexdigit())
-            && let Ok(sha) = r.commit_sha(q)
+        // A SHA in the search finds its commit in the whole history: the
+        // filters step aside for it.
+        let named = q.as_deref().and_then(|q| commit_named(r, q));
+        if let (Some(q), Some(_)) = (&q, &named)
+            && reads_as_sha(q)
+        {
+            query.grep = None;
+            query.author = None;
+            query.path = None;
+            query.content = None;
+        }
+        let filtered = query.grep.is_some()
+            || query.author.is_some()
+            || query.path.is_some()
+            || query.content.is_some();
+        let found = if filtered {
+            None
+        } else {
+            named
+                .clone()
+                .or_else(|| at.as_deref().and_then(|at| r.commit_sha(at).ok()))
+        };
+        query.also = found.clone();
+        // What to push and pull and which commits have notes are read
+        // while git lists the commits.
+        let (listed, marks, unsynced) = std::thread::scope(|s| {
+            let marks = s.spawn(|| app2.repos.ai_marks(r));
+            let unsynced = s.spawn(|| r.unsynced(UNSYNCED_MAX));
+            let started = Instant::now();
+            let listed = r.log(&query);
+            if matches!(listed, Ok((_, true))) && !filtered {
+                app2.repos.after_log(r, started.elapsed());
+            }
+            (listed, marks.join(), unsynced.join())
+        });
+        let (mut commits, mut more) = listed?;
+        let marks = marks.unwrap_or_default();
+        let (mut push, mut pull) = unsynced.unwrap_or_else(|_| Ok(Default::default()))?;
+        let mut skip = 0;
+        if let Some(sha) = &found
+            && !commits.iter().any(|c| c.sha == *sha)
+            && let Some(at) = r.log_position(&query, sha)?
+        {
+            // The list reaches down to it or, far down, starts just above it.
+            if at + AROUND >= LOG_MAX {
+                skip = at.saturating_sub(AROUND);
+            }
+            query.limit = (at + AROUND).max(skip + query.limit);
+            (commits, more) = r.log(&query)?;
+        }
+        // A word such as "added" can be a SHA's start too: that commit goes
+        // on top of the messages that match.
+        if filtered
+            && let Some(sha) = named
             && !commits.iter().any(|c| c.sha == sha)
         {
             let one = LogQuery {
@@ -252,7 +438,6 @@ pub async fn log(
                 commits.splice(0..0, found);
             }
         }
-        let marks = app2.repos.ai_marks(r);
         for c in &mut commits {
             c.ai = marks.contains(&c.sha);
         }
@@ -272,7 +457,10 @@ pub async fn log(
                     .map(str::to_string)
                     .collect()
             });
-            let (hidden, counts) = braid_git::lanes::collapse(&pairs, named.as_ref());
+            let (mut hidden, mut counts) = braid_git::lanes::collapse(&pairs, named.as_ref());
+            if found.as_ref().is_some_and(|sha| hidden.contains(sha)) {
+                (hidden, counts) = Default::default();
+            }
             commits.retain(|c| !hidden.contains(&c.sha));
             for c in &mut commits {
                 if let Some(n) = counts.get(&c.sha) {
@@ -290,55 +478,106 @@ pub async fn log(
             }));
             (Some(rows), width)
         };
-        Ok(json!({ "commits": commits, "graph": graph, "width": width, "more": more }))
+        // Lanes need every row above; the answer doesn't.
+        commits.drain(..skip.min(commits.len()));
+        let (graph, width) = match graph {
+            Some(mut rows) if skip > 0 => {
+                rows.drain(..skip.min(rows.len()));
+                let width = braid_git::lanes::width(&rows);
+                (Some(rows), width)
+            }
+            graph => (graph, width),
+        };
+        let listed: HashSet<&str> = commits.iter().map(|c| c.sha.as_str()).collect();
+        push.retain(|s| listed.contains(s.as_str()));
+        pull.retain(|s| listed.contains(s.as_str()));
+        Ok(json!({
+            "commits": commits,
+            "graph": graph,
+            "width": width,
+            "more": more,
+            "skip": skip,
+            "found": found,
+            "push": push,
+            "pull": pull,
+        }))
     })
     .await
 }
 
-#[derive(Serialize)]
-struct AiSummary {
-    ai_lines: u64,
-    agents: Vec<String>,
-    sessions: usize,
-}
-
-fn ai_summary(repo: &Repo, sha: &str) -> Option<AiSummary> {
-    let text = repo.note(braid_prov::AI_REF, sha).ok().flatten()?;
-    let log = braid_prov::AuthorshipLog::parse(&text).ok()?;
-    let mut ai_lines = 0u64;
-    let mut agents: Vec<String> = Vec::new();
-    let mut sessions: HashSet<String> = HashSet::new();
-    for (_, _, key) in log.lines() {
-        if let Some(braid_prov::gitai::Author::Agent(a)) = log.author(key) {
-            ai_lines += 1;
-            let name = a.tool_name();
-            if !agents.contains(&name) {
-                agents.push(name);
+/// Who wrote what a commit adds. None when it adds no lines, and for a
+/// merge nothing in its own note speaks for: the commits it brings in carry
+/// theirs. A line without evidence is unknown, never human.
+fn authorship(
+    share: Option<braid_prov::CommitShare>,
+    merge: bool,
+    files: &[ChangedFile],
+) -> Option<braid_prov::CommitShare> {
+    match share {
+        Some(mut share) => {
+            if merge {
+                share.lines.unknown = 0;
             }
-            sessions.insert(braid_prov::gitai::session_of(key).to_string());
+            Some(share)
+        }
+        None if merge => None,
+        None => {
+            let unknown = files.iter().filter_map(|f| f.added).sum();
+            (unknown > 0).then(|| braid_prov::CommitShare {
+                lines: braid_prov::Counts {
+                    unknown,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
         }
     }
-    (ai_lines > 0).then_some(AiSummary {
-        ai_lines,
-        agents,
-        sessions: sessions.len(),
-    })
+}
+
+#[derive(Deserialize, Default)]
+pub struct CommitParams {
+    wt: Option<String>,
+    /// Which parent `files` compares with, from 1.
+    parent: Option<usize>,
 }
 
 pub async fn commit(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo, sha)): UrlPath<(String, String, String)>,
-    Query(at): Query<At>,
+    Query(p): Query<CommitParams>,
 ) -> Response {
-    let t = match target(&app, &ws, &repo, at.wt).await {
+    let t = match target(&app, &ws, &repo, p.wt).await {
         Ok(t) => t,
         Err(r) => return r,
     };
+    let app2 = app.clone();
+    let nth = p.parent.unwrap_or(1).max(1);
     read(&t, move |r| {
         let info = r.commit_info(&sha, true)?;
-        let files = r.changed_files(&info.sha, None)?;
-        let children = r.children_of(&info.sha, 20_000)?;
-        let ai = ai_summary(r, &info.sha);
+        let base = info.parents.get(nth - 1).map(String::as_str);
+        if base.is_none() && nth > 1 {
+            return Err(braid_git::Error::Invalid(format!(
+                "{sha} has no parent {nth}."
+            )));
+        }
+        let (files, share, sessions, children) = std::thread::scope(|s| {
+            let children = s.spawn(|| r.children_of(&info.sha, info.commit_time, 20_000));
+            let share = s.spawn(|| {
+                let parent = info.parents.first().map(String::as_str);
+                braid_prov::commit_share(r, &info.sha, parent)
+                    .ok()
+                    .flatten()
+            });
+            let sessions = s.spawn(|| crate::sessions::in_commit(&app2, r, &info.sha));
+            (
+                r.changed_files(&info.sha, base),
+                share.join().ok().flatten(),
+                sessions.join().unwrap_or_default(),
+                children.join().unwrap_or_else(|_| Ok(Vec::new())),
+            )
+        });
+        let (files, children) = (files?, children?);
+        let authorship = authorship(share, info.parents.len() > 1, &files);
         Ok(json!({
             "sha": info.sha,
             "parents": info.parents,
@@ -354,7 +593,8 @@ pub async fn commit(
             "refs": info.refs,
             "files": files,
             "signature": info.signature,
-            "ai": ai,
+            "authorship": authorship,
+            "sessions": sessions,
         }))
     })
     .await
@@ -365,6 +605,9 @@ pub struct DiffParams {
     wt: Option<String>,
     from: Option<String>,
     path: Option<String>,
+    /// Where a renamed file was before: without it, git sees only a new
+    /// file at `path`.
+    orig: Option<String>,
     sha: Option<String>,
     base: Option<String>,
     index: Option<u32>,
@@ -372,6 +615,38 @@ pub struct DiffParams {
     ws: Option<String>,
     context: Option<u32>,
     full: Option<String>,
+}
+
+/// What `from` and its companions ask to compare.
+pub fn spec_of(
+    from: &str,
+    sha: Option<String>,
+    base: Option<String>,
+    index: Option<u32>,
+    parent: Option<usize>,
+) -> Result<DiffSpec, String> {
+    Ok(match from {
+        "work" => DiffSpec::Work,
+        "index" => DiffSpec::Index,
+        "commit" => DiffSpec::Commit {
+            sha: sha.ok_or("Name the commit.")?,
+            parent: parent.unwrap_or(1),
+        },
+        "range" => match (base, sha) {
+            (Some(base), Some(sha)) => DiffSpec::Range { base, sha },
+            _ => return Err("Name both ends of the range.".into()),
+        },
+        "tree" => DiffSpec::Tree {
+            base: base.ok_or("Name what to compare your files with.")?,
+        },
+        "stash" => DiffSpec::Stash {
+            index: index.unwrap_or(0),
+        },
+        "stash-work" => DiffSpec::StashWork {
+            index: index.unwrap_or(0),
+        },
+        other => return Err(format!("Braid can't diff from {other}.")),
+    })
 }
 
 pub async fn diff(
@@ -383,38 +658,16 @@ pub async fn diff(
         Ok(t) => t,
         Err(r) => return r,
     };
-    let sha = some(p.sha.clone());
-    let spec = match p.from.as_deref().unwrap_or("work") {
-        "work" => DiffSpec::Work,
-        "index" => DiffSpec::Index,
-        "commit" => match sha {
-            Some(sha) => DiffSpec::Commit {
-                sha,
-                parent: p.parent.unwrap_or(1),
-            },
-            None => return err(StatusCode::UNPROCESSABLE_ENTITY, "Name the commit."),
-        },
-        "range" => match (some(p.base.clone()), sha) {
-            (Some(base), Some(sha)) => DiffSpec::Range { base, sha },
-            _ => {
-                return err(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Name both ends of the range.",
-                );
-            }
-        },
-        "stash" => DiffSpec::Stash {
-            index: p.index.unwrap_or(0),
-        },
-        other => {
-            return err(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                &format!("Braid can't diff from {other}."),
-            );
-        }
+    let from = p.from.as_deref().unwrap_or("work");
+    let (sha, base) = (some(p.sha.clone()), some(p.base.clone()));
+    let spec = match spec_of(from, sha, base, p.index, p.parent) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
+    let path = some(p.path.clone());
+    let orig = some(p.orig.clone()).filter(|_| path.is_some());
     let opts = DiffOpts {
-        paths: some(p.path.clone()).into_iter().collect(),
+        paths: orig.into_iter().chain(path).collect(),
         whitespace: match p.ws.as_deref() {
             Some("all") => Whitespace::All,
             Some("change") => Whitespace::Change,
@@ -425,6 +678,33 @@ pub async fn diff(
         full: flag(&p.full),
     };
     read(&t, move |r| Ok(json!({ "files": r.diff(&spec, &opts)? }))).await
+}
+
+#[derive(Deserialize)]
+pub struct CompareParams {
+    wt: Option<String>,
+    from: String,
+    to: String,
+}
+
+/// Two revisions: their commits, and how many each has that the other
+/// doesn't, which says how to read their diff.
+pub async fn compare(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<CompareParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    read(&t, move |r| {
+        let from = r.commit_sha(p.from.trim())?;
+        let to = r.commit_sha(p.to.trim())?;
+        let (only_to, only_from) = r.ahead_behind(&from, &to)?;
+        Ok(json!({ "from": from, "to": to, "only_from": only_from, "only_to": only_to }))
+    })
+    .await
 }
 
 #[derive(Deserialize, Default)]
@@ -618,25 +898,14 @@ pub async fn history(
             }
         }
     };
+    // Where the lines were counted; `WORK` and `INDEX` for local changes.
+    let rev = some(p.rev.clone()).unwrap_or_else(|| "HEAD".into());
     let app2 = app.clone();
     read(&t, move |r| {
-        if let Some((start, end)) = lines {
-            let marks = app2.repos.ai_marks(r);
-            let commits: Vec<serde_json::Value> = r
-                .line_history(&path, start, end, limit)?
-                .into_iter()
-                .map(|mut c| {
-                    c.ai = marks.contains(&c.sha);
-                    let mut v = serde_json::to_value(c).unwrap_or_default();
-                    if let Some(o) = v.as_object_mut() {
-                        o.insert("path".into(), serde_json::Value::String(path.clone()));
-                    }
-                    v
-                })
-                .collect();
-            return Ok(json!({ "commits": commits }));
-        }
-        let mut commits = r.file_history(&path, limit)?;
+        let mut commits = match lines {
+            Some(range) => r.line_history(&path, range, &rev, limit)?,
+            None => r.file_history(&path, limit)?,
+        };
         let marks = app2.repos.ai_marks(r);
         for c in &mut commits {
             c.commit.ai = marks.contains(&c.commit.sha);
@@ -674,6 +943,9 @@ fn short(sha: &str) -> String {
     sha.chars().take(7).collect()
 }
 
+/// A side nothing says more about.
+const INCOMING: &str = "incoming";
+
 /// Names for the two sides of a conflict, from the operation in progress.
 fn conflict_labels(r: &Repo) -> (String, String) {
     let head = r
@@ -695,23 +967,23 @@ fn conflict_labels(r: &Repo) -> (String, String) {
                 .onto
                 .as_deref()
                 .map(|s| branch_at(s).unwrap_or_else(|| short(s)))
-                .unwrap_or_else(|| "upstream".into());
+                .unwrap_or_else(|| "the commits before".into());
             (onto, o.head_name.unwrap_or_else(|| "your commit".into()))
         }
         Some(o) if o.kind == "merge" => (
             head,
             o.label
                 .or_else(|| o.onto.as_deref().map(short))
-                .unwrap_or_else(|| "incoming".into()),
+                .unwrap_or_else(|| INCOMING.into()),
         ),
         Some(o) => (
             head,
             o.onto
                 .as_deref()
                 .map(short)
-                .unwrap_or_else(|| "incoming".into()),
+                .unwrap_or_else(|| INCOMING.into()),
         ),
-        None => (head, "incoming".into()),
+        None => (head, INCOMING.into()),
     }
 }
 
@@ -729,7 +1001,13 @@ pub async fn conflict(
     };
     read(&t, move |r| {
         let sides = r.conflict(&path)?;
-        let (ours, theirs) = conflict_labels(r);
+        let (ours, mut theirs) = conflict_labels(r);
+        // No operation is in progress after a stash that didn't fit: only
+        // git's marker says what came in.
+        let from_stash = |text: &String| text.contains("\n>>>>>>> Stashed changes");
+        if theirs == INCOMING && sides.merged.as_ref().is_some_and(from_stash) {
+            theirs = "the stash".into();
+        }
         Ok(json!({
             "path": sides.path,
             "kind": sides.kind,
@@ -737,6 +1015,9 @@ pub async fn conflict(
             "ours": sides.ours,
             "theirs": sides.theirs,
             "merged": sides.merged,
+            "diff3": sides.diff3,
+            "has_ours": sides.has_ours,
+            "has_theirs": sides.has_theirs,
             "ours_label": ours,
             "theirs_label": theirs,
             "binary": sides.binary,
@@ -763,51 +1044,72 @@ pub async fn rebase_plan(
     let onto = some(p.onto.clone());
     let app2 = app.clone();
     read(&t, move |r| {
+        let moves = r.rebase_moves(onto.as_deref())?;
         let (onto, mut commits): (String, Vec<LogCommit>) = r.rebase_plan(onto.as_deref())?;
         let marks = app2.repos.ai_marks(r);
         for c in &mut commits {
             c.ai = marks.contains(&c.sha);
         }
-        Ok(json!({ "onto": onto, "commits": commits }))
+        Ok(json!({ "onto": onto, "commits": commits, "moves": moves }))
     })
     .await
 }
 
-#[derive(Deserialize, Default)]
-pub struct PatchParams {
-    wt: Option<String>,
-    sha: Option<String>,
-    base: Option<String>,
-    staged: Option<String>,
-}
-
-pub async fn patch(
+/// The commit template and past messages, for the commit box.
+pub async fn message(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo)): UrlPath<(String, String)>,
-    Query(p): Query<PatchParams>,
+    Query(at): Query<At>,
 ) -> Response {
-    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
-        Ok(t) => t,
-        Err(r) => return r,
-    };
-    let (sha, base, staged) = (some(p.sha.clone()), some(p.base.clone()), flag(&p.staged));
-    let at = t.at.clone();
-    let made = tokio::task::spawn_blocking(move || {
-        Repo::open(&at).and_then(|r| r.patch(sha.as_deref(), base.as_deref(), staged))
-    })
-    .await;
-    // Plain text, ready to save as a .patch file or copy.
-    match made {
-        Ok(Ok(text)) => {
-            let mut res = text.into_response();
-            res.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/plain; charset=utf-8"),
-            );
-            res
+    match target(&app, &ws, &repo, at.wt).await {
+        Ok(t) => read(&t, |r| r.message_help()).await,
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct FilesParams {
+    q: String,
+    #[serde(default = "a_few")]
+    limit: usize,
+    wt: Option<String>,
+}
+
+fn a_few() -> usize {
+    20
+}
+
+/// Files of the checkout by name, for the palette.
+pub async fn files(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<FilesParams>,
+) -> Response {
+    match target(&app, &ws, &repo, p.wt).await {
+        Ok(t) => {
+            read(&t, move |r| {
+                Ok(json!({ "files": r.find_files(&p.q, p.limit.min(200))? }))
+            })
+            .await
         }
-        Ok(Err(e)) => git_err(e, None),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct IgnoreParams {
+    pattern: String,
+    wt: Option<String>,
+}
+
+pub async fn ignore_match(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<IgnoreParams>,
+) -> Response {
+    match target(&app, &ws, &repo, p.wt).await {
+        Ok(t) => read(&t, move |r| r.ignore_match(&p.pattern)).await,
+        Err(r) => r,
     }
 }
 
@@ -822,15 +1124,18 @@ pub async fn undo_list(
     };
     let entries = app.repos.undo.list(&t.at);
     read(&t, move |r| {
+        let now = super::undo::Now::new(r);
         Ok(entries
             .into_iter()
-            .enumerate()
-            .map(|(i, e)| super::undo::WireEntry {
-                // Only the newest can be undone, and only if nothing moved.
-                available: i == 0 && super::undo::available(r, &e.action),
-                id: e.id,
-                title: e.title,
-                time: e.time,
+            .map(|e| {
+                let why = now.blocked(&e.action);
+                super::undo::WireEntry {
+                    available: why.is_none(),
+                    why,
+                    id: e.id,
+                    title: e.title,
+                    time: e.time,
+                }
             })
             .collect::<Vec<_>>())
     })

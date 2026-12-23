@@ -10,7 +10,7 @@ export const STRIDE = 12;
 
 export const Pattern = { solid: 0, hatch: 1, dots: 2, hollow: 3 } as const;
 export const Outline = { none: 0, line: 1, strong: 2 } as const;
-export const Ring = { none: 0, selected: 1, hover: 2, warn: 3 } as const;
+export const Ring = { none: 0, selected: 1, hover: 2, warn: 3, crit: 4 } as const;
 
 const VERT = `#version 300 es
 layout(location = 0) in vec2 a_corner;
@@ -51,6 +51,7 @@ uniform vec4 u_line;
 uniform vec4 u_line_strong;
 uniform vec4 u_accent;
 uniform vec4 u_warn;
+uniform vec4 u_crit;
 uniform vec4 u_raised;
 out vec4 out_color;
 
@@ -91,7 +92,9 @@ void main() {
   // A raised line inside the accent keeps selection visible on lens-5 fills.
   else if (ring == 1 && d > -3.0) color = u_raised;
   else if (ring == 2 && side >= 4.0 && d > -1.5) color = u_line_strong;
-  else if (ring == 3 && d > -2.0) color = u_warn;
+  // Overlaps: the raised line keeps them clear of the selection around them.
+  else if (ring >= 3 && side >= 6.0 && d > -2.0) color = ring == 4 ? u_crit : u_warn;
+  else if (ring >= 3 && side >= 6.0 && d > -3.0) color = u_raised;
 
   float a = color.a * coverage;
   out_color = vec4(color.rgb * a, a);
@@ -142,8 +145,11 @@ export class Renderer {
     }
     this.program = program;
     this.uniforms.clear();
-    for (const name of ['u_offset', 'u_scale', 'u_viewport', 'u_dpr', 'u_line', 'u_line_strong', 'u_accent', 'u_warn', 'u_raised']) {
-      this.uniforms.set(name, gl.getUniformLocation(program, name));
+    // Asked of the shader itself, so none can be left out of a list here.
+    const uniforms = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) as number;
+    for (let i = 0; i < uniforms; i++) {
+      const name = gl.getActiveUniform(program, i)?.name;
+      if (name) this.uniforms.set(name, gl.getUniformLocation(program, name));
     }
 
     const vao = gl.createVertexArray();
@@ -205,6 +211,7 @@ export class Renderer {
     gl.uniform4fv(u('u_line_strong'), p.lineStrong);
     gl.uniform4fv(u('u_accent'), p.accent);
     gl.uniform4fv(u('u_warn'), p.warn);
+    gl.uniform4fv(u('u_crit'), p.crit);
     gl.uniform4fv(u('u_raised'), p.raised);
     gl.bindVertexArray(this.vao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);

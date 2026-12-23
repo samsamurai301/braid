@@ -87,7 +87,7 @@
     {#if pick}
       {@const [a, b] = pick}
       <span class="picked" aria-live="polite">{a === b ? `Line ${a}` : `Lines ${a}–${b}`}</span>
-      <button class="bd-btn bd-btn--sm" onclick={() => showLineHistory(path, a, b)}>History of {a === b ? 'this line' : 'these lines'}</button>
+      <button class="bd-btn bd-btn--sm" onclick={() => showLineHistory({ path, from: a, to: b, rev: rev ?? 'WORK' })}>History of {a === b ? 'this line' : 'these lines'}</button>
       <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => void openIn('editor', path, a)}>Open in editor at line {a}</button>
     {:else}
       <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => void openIn('editor', path)}>Open in editor</button>
@@ -156,8 +156,8 @@
 
 <style>
   .blame {
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     min-width: 0;
     background: var(--surface-raised);
@@ -195,6 +195,7 @@
     color: var(--ink-muted);
   }
   .scroll {
+    flex: 1;
     overflow: auto;
     min-height: 0;
     scrollbar-color: var(--line-strong) transparent;

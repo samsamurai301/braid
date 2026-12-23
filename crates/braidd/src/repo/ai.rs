@@ -129,32 +129,25 @@ async fn ask(
         );
     };
     let bin = bin.display().to_string();
-    let act = app.repos.activities.start(
-        &app.repos.events,
-        ws,
-        repo,
-        &title,
-        &format!("{agent} (prompt on stdin)"),
-    );
+    let act = app
+        .repos
+        .activities
+        .start(&app.repos.events, ws, repo, &title);
     let worker = act.clone();
     let done = tokio::task::spawn_blocking(move || {
         let line = |l: &str| worker.line(l);
         let env = [("BRAID_NO_CAPTURE", "1"), ("NO_COLOR", "1")];
         let attempt = |plain: bool| -> braid_git::Result<braid_git::run::Output> {
             let args = agent_args(&agent, plain).unwrap_or_default();
-            run_program(
-                &bin,
-                &args,
-                &at,
-                Exec {
-                    input: Some(prompt.as_bytes()),
-                    env: &env,
-                    live: Live {
-                        line: Some(&line),
-                        cancel: Some(&worker.cancel),
-                    },
+            let exec = Exec {
+                input: Some(prompt.as_bytes()),
+                env: &env,
+                live: Live {
+                    line: Some(&line),
+                    cancel: Some(&worker.cancel),
                 },
-            )
+            };
+            worker.watch(|| run_program(&bin, &args, &at, exec))
         };
         let mut out = attempt(false)?;
         let refused = |t: &str| {
@@ -346,8 +339,12 @@ fn render(files: &[braid_git::diff::DiffFile]) -> String {
 #[derive(Deserialize)]
 pub struct ReviewIn {
     agent: String,
+    /// What to compare with; the default branch when not given.
     #[serde(default)]
     base: Option<String>,
+    /// The branch to review; the one checked out when not given.
+    #[serde(default)]
+    branch: Option<String>,
 }
 
 pub async fn review(
@@ -368,6 +365,7 @@ pub async fn review(
     }
     let at_path = t.at.clone();
     let base_in = b.base.clone().filter(|s| !s.trim().is_empty());
+    let branch_in = b.branch.clone().filter(|s| !s.trim().is_empty());
     let gathered =
         tokio::task::spawn_blocking(move || -> braid_git::Result<(String, String, String)> {
             let r = braid_git::Repo::open(&at_path)?;
@@ -378,7 +376,7 @@ pub async fn review(
                 })?,
             };
             let base_sha = r.commit_sha(&base)?;
-            let head = r.commit_sha("HEAD")?;
+            let head = r.commit_sha(branch_in.as_deref().unwrap_or("HEAD"))?;
             let fork = r.merge_base(&base_sha, &head)?.unwrap_or(base_sha);
             let files = r.diff(
                 &braid_git::diff::DiffSpec::Range {
@@ -387,7 +385,10 @@ pub async fn review(
                 },
                 &braid_git::diff::DiffOpts::default(),
             )?;
-            let branch = r.head()?.branch.unwrap_or_else(|| "HEAD".into());
+            let branch = match branch_in {
+                Some(b) => b,
+                None => r.head()?.branch.unwrap_or_else(|| "HEAD".into()),
+            };
             Ok((base, branch, render(&files)))
         })
         .await;

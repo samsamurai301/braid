@@ -145,8 +145,8 @@
 
 <style>
   .prs {
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     min-width: 0;
     background: var(--surface-raised);
@@ -179,6 +179,8 @@
     font: var(--body-sm);
   }
   ul {
+    flex: 1;
+    min-height: 0;
     list-style: none;
     margin: 0;
     padding: 0;

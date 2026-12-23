@@ -4,15 +4,25 @@
   import Check from '@lucide/svelte/icons/check';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { tick } from 'svelte';
-  import { initialValues, invalid, type DialogSpec, type Values } from '../dialogs.ts';
+  import { initialValues, invalid, type DialogSpec, type Field, type Tried, type Values } from '../dialogs.ts';
   import { repo } from '../store.svelte.ts';
+  import ChooseField from './ChooseField.svelte';
 
   let { spec }: { spec: DialogSpec } = $props();
 
   let dialog = $state<HTMLDialogElement>();
   let values = $state<Values>({});
   let running = $state(false);
+  /** Running long enough to offer leaving it in the background. */
+  let slow = $state(false);
+  let stopping = $state(false);
+  /** It didn't work, and the dialog stayed open to try again. */
+  let failed = $state(false);
   let tried = $state(false);
+  /** The test that's running, and how the last one went, for the values it
+   * was given: others say nothing yet. */
+  let testing = $state(false);
+  let tested = $state<(Tried & { of: string }) | null>(null);
   let from: HTMLElement | null = null;
 
   $effect(() => {
@@ -20,6 +30,11 @@
     values = initialValues(spec.fields);
     tried = false;
     running = false;
+    slow = false;
+    stopping = false;
+    failed = false;
+    testing = false;
+    tested = null;
     from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     void tick().then(() => {
       if (dialog && !dialog.open) dialog.showModal();
@@ -31,6 +46,7 @@
 
   const why = $derived(invalid(spec.fields, values));
   const label = $derived(spec.submit(values));
+  const answer = $derived(tested?.of === JSON.stringify(values) ? tested : null);
 
   function close(): void {
     if (dialog?.open) dialog.close();
@@ -40,19 +56,53 @@
     });
   }
 
+  /** Cancel, or Escape: closes the dialog, or stops git first when it's
+   * running; the dialog goes once git has ended. */
+  function cancel(): void {
+    if (!running) {
+      if (testing) void repo.cancel();
+      close();
+      return;
+    }
+    if (stopping) return;
+    stopping = true;
+    void repo.cancel();
+  }
+
+  async function test(f: Field & { kind: 'test' }): Promise<void> {
+    if (testing || running) return;
+    const mine = spec;
+    const of = JSON.stringify(values);
+    testing = true;
+    tested = null;
+    const how = await f.run($state.snapshot(values));
+    if (spec !== mine) return;
+    testing = false;
+    tested = { ...how, of };
+  }
+
   async function submit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     tried = true;
     if (why || running) return;
+    if (testing) await repo.cancel();
     running = true;
+    failed = false;
     const mine = spec;
+    const wait = setTimeout(() => (slow = true), 700);
     try {
       const keep = await mine.run(values);
-      if (keep === false) return;
+      if (keep === false) {
+        failed = true;
+        return;
+      }
       // The action may have opened another dialog in this one's place.
       if (repo.dialog === mine) close();
     } finally {
+      clearTimeout(wait);
       running = false;
+      slow = false;
+      stopping = false;
     }
   }
 
@@ -70,7 +120,7 @@
   }}
   oncancel={(e) => {
     e.preventDefault();
-    close();
+    cancel();
   }}
 >
   <form onsubmit={submit}>
@@ -90,13 +140,30 @@
           </p>
         {/if}
       {:else if f.kind === 'code'}
-        <div class="field">
-          <span class="lab" id="code-{f.id}">{f.label}</span>
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <pre class="code" tabindex="0" aria-labelledby="code-{f.id}">{typeof f.text === 'function' ? f.text(values) : f.text}</pre>
-        </div>
+        {@const text = typeof f.text === 'function' ? f.text(values) : f.text}
+        {#if text}
+          <div class="field">
+            <span class="lab" id="code-{f.id}">{f.label}</span>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <pre class="code" tabindex="0" aria-labelledby="code-{f.id}">{text}</pre>
+          </div>
+        {/if}
       {:else if f.kind === 'link'}
         <p class="note"><a href={f.url} target="_blank" rel="noopener noreferrer">{f.label}</a></p>
+      {:else if f.kind === 'test'}
+        <div class="test">
+          <button type="button" class="bd-btn bd-btn--sm" aria-disabled={testing || running ? 'true' : undefined} onclick={() => void test(f)}>
+            {testing ? 'Testing…' : f.label}
+          </button>
+          <p class="note" class:crit={answer && !answer.ok} role="status">
+            {#if answer}
+              {#if answer.ok}<Check size={16} strokeWidth={1.5} aria-hidden="true" />{:else}<TriangleAlert size={16} strokeWidth={1.5} aria-hidden="true" />{/if}
+              <span>{answer.text}</span>
+            {/if}
+          </p>
+        </div>
+      {:else if f.kind === 'choose'}
+        <ChooseField field={f} value={str(f.id)} error={tried && !str(f.id) ? f.missing : null} onpick={(v) => (values[f.id] = v)} />
       {:else if f.kind === 'check'}
         {#if !f.show || f.show(values)}
           <label class="check">
@@ -149,6 +216,13 @@
             }}
           />
         </label>
+        {#if f.picks?.length}
+          <div class="picks" role="group" aria-label="{f.label}: suggestions">
+            {#each f.picks as p (p.value)}
+              <button type="button" class="bd-btn bd-btn--sm" aria-pressed={str(f.id) === p.value} onclick={() => (values[f.id] = p.value)}>{p.label}</button>
+            {/each}
+          </div>
+        {/if}
         {#if f.list?.length}
           <datalist id="dl-{f.id}">
             {#each f.list as o (o)}<option value={o}></option>{/each}
@@ -161,8 +235,14 @@
         {/if}
       {/if}
     {/each}
+    {#if failed && repo.problem}<p class="error" role="alert">{repo.problem.message}</p>{/if}
     <div class="actions">
-      <button type="button" class="bd-btn bd-btn--ghost" onclick={close}>Cancel</button>
+      {#if running && slow && !stopping}
+        <button type="button" class="bd-btn bd-btn--ghost" onclick={close}>Keep running in the background</button>
+      {/if}
+      <button type="button" class="bd-btn bd-btn--ghost" aria-disabled={stopping ? 'true' : undefined} onclick={cancel}>
+        {stopping ? 'Stopping…' : running ? 'Stop' : 'Cancel'}
+      </button>
       <button
         type="submit"
         class="go bd-btn"
@@ -202,6 +282,19 @@
   .field {
     display: grid;
     gap: var(--space-1);
+  }
+  .picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .picks button {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .picks button[aria-pressed='true'] {
+    border-color: var(--accent);
+    background: var(--surface-sunken);
   }
   .lab {
     font: var(--label);
@@ -262,6 +355,15 @@
     text-underline-offset: 2px;
     overflow-wrap: anywhere;
   }
+  .test {
+    display: grid;
+    gap: var(--space-2);
+    justify-items: start;
+  }
+  .test .bd-btn[aria-disabled='true'] {
+    opacity: 0.6;
+    cursor: default;
+  }
   .code {
     margin: 0;
     max-height: 260px;
@@ -285,6 +387,7 @@
   }
   .actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--space-2);
     margin-top: var(--space-2);

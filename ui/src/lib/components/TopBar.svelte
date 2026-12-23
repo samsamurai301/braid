@@ -20,11 +20,21 @@
       .filter((n) => n.kind !== 'workspace' && !(n.kind === 'group' && hidden));
   });
 
-  /** Long paths keep the repo and the last two steps. */
-  const shown = $derived.by((): (MapNode | null)[] =>
-    crumbs.length > 4 ? [crumbs[0] ?? null, null, ...crumbs.slice(-2)] : crumbs,
-  );
-  const hiddenPath = $derived(crumbs.slice(1, -2).map((c) => c.name).join(' / '));
+  /** The room between the view switch and the search. */
+  let room = $state(0);
+  /** About how wide the crumbs come out: a letter, a crumb's padding, a "/". */
+  const wide = (list: (MapNode | null)[]): number =>
+    list.reduce((w, c) => w + (c?.name.length ?? 1) * 7.5 + 8, 0) + (list.length - 1) * 12;
+  /** The whole path when it fits; else its ends, the file last of all to go. */
+  const shown = $derived.by((): (MapNode | null)[] => {
+    const first = crumbs[0] ?? null;
+    const ways: (MapNode | null)[][] = [crumbs];
+    if (crumbs.length > 3) ways.push([first, null, ...crumbs.slice(-2)]);
+    if (crumbs.length > 2) ways.push([first, null, ...crumbs.slice(-1)]);
+    if (crumbs.length > 1) ways.push([null, ...crumbs.slice(-1)]);
+    return ways.find((w) => wide(w) <= room) ?? ways.at(-1) ?? [];
+  });
+  const hiddenPath = $derived(crumbs.filter((c) => !shown.includes(c)).map((c) => c.name).join(' / '));
 
   const root = $derived.by(() => {
     void app.rev;
@@ -36,7 +46,9 @@
     app.controls?.flyTo(n.id);
   }
 
-  const waiting = $derived(app.sessions.filter((s) => s.inbox).length);
+  // What's in the inbox: agents waiting on you, and overlaps to look at.
+  const waiting = $derived(app.sessions.filter((s) => s.inbox).length + app.loudOverlaps.length);
+  const conflict = $derived(app.loudOverlaps.some((o) => o.level === 'conflict'));
   const live = $derived(app.sessions.filter((s) => s.state !== 'ended').length);
 
   function toggleAgents(): void {
@@ -89,9 +101,9 @@
     </div>
   {/if}
 
-  <nav class="crumbs" aria-label="Location" class:gone={app.view === 'repo'}>
+  <nav class="crumbs" aria-label="Location" class:gone={app.view === 'repo'} bind:clientWidth={room}>
     {#each shown as c, i (c?.id ?? 'more')}
-      <span class="sep" aria-hidden="true">/</span>
+      {#if i > 0}<span class="sep" aria-hidden="true">/</span>{/if}
       {#if c}
         <button
           class="crumb"
@@ -121,15 +133,10 @@
       <button
         class="bd-lens"
         aria-pressed={app.lens === lens.id}
-        aria-disabled={lens.unavailable ? 'true' : undefined}
-        aria-describedby={lens.unavailable ? `why-${lens.id}` : undefined}
-        title={lens.unavailable ?? `${lens.label} (${i + 1})`}
-        aria-keyshortcuts={lens.unavailable ? undefined : `${i + 1}`}
-        onclick={() => {
-          if (!lens.unavailable) app.lens = lens.id;
-        }}>{lens.label}</button
+        title="{lens.label} ({i + 1})"
+        aria-keyshortcuts={`${i + 1}`}
+        onclick={() => (app.lens = lens.id)}>{lens.label}</button
       >
-      {#if lens.unavailable}<span id="why-{lens.id}" class="sr-only">{lens.unavailable}</span>{/if}
     {/each}
   </div>
 
@@ -147,13 +154,13 @@
         aria-pressed={app.agents}
         aria-label={waiting > 0 ? `Agents panel, ${waiting} need${waiting === 1 ? 's' : ''} you` : 'Agents panel'}
         aria-keyshortcuts="A"
-        title="Agents: inbox and fleet (A)"
+        title="Agents: inbox, fleet, usage and worktrees (A)"
         onclick={toggleAgents}
       >
         <InboxIcon size={20} strokeWidth={1.5} aria-hidden="true" />
         <span class="agents-label">Agents</span>
         {#if waiting > 0}
-          <span class="bd-badge bd-badge--warn">{waiting} need{waiting === 1 ? 's' : ''} you</span>
+          <span class="bd-badge bd-badge--{conflict ? 'crit' : 'warn'}">{waiting} need{waiting === 1 ? 's' : ''} you</span>
         {:else if live > 0}
           <span class="live">{live} live</span>
         {/if}
@@ -279,14 +286,13 @@
   .gone {
     display: none !important;
   }
+  .crumbs:not(:empty) + .search {
+    flex-basis: 220px;
+  }
   .crumbs.gone + .search {
     margin-left: auto;
   }
-  .bd-lens[aria-disabled='true'] {
-    cursor: not-allowed;
-    color: var(--ink-muted);
-  }
-  .bd-lens:not([aria-disabled='true']):not([aria-pressed='true']):hover {
+  .bd-lens:not([aria-pressed='true']):hover {
     color: var(--ink);
   }
   .end {
