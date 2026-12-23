@@ -101,8 +101,9 @@ pub fn watch_commands<T>(seen: impl Fn(&str) + 'static, f: impl FnOnce() -> T) -
     f()
 }
 
-/// Tells whoever is watching that a command is about to run.
-pub(crate) fn note(program: &str, args: &[&str]) {
+/// Tells whoever is watching that a command is about to run. Files Braid
+/// writes or deletes itself are told as `edit` and `rm`.
+pub fn note(program: &str, args: &[&str]) {
     if let Some(seen) = SEEN.with(|s| s.borrow().clone()) {
         seen(&command_line(program, args));
     }
@@ -225,7 +226,7 @@ pub fn run_program(
 /// How often a running command is checked for a cancel.
 const CHECK: Duration = Duration::from_millis(25);
 
-fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output> {
+pub(crate) fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output> {
     for (k, v) in opts.env {
         cmd.env(k, v);
     }

@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::history::EMPTY_TREE;
 use crate::log::{RefLabel, parse_decorations};
-use crate::run::Live;
+use crate::run::{Live, note};
 use crate::{Error, Repo, Result, split_z};
 
 const US: char = '\u{1f}';
@@ -380,11 +380,9 @@ impl Repo {
                 (None, None) => continue,
             });
         }
-        self.run_with_input(
-            &["update-ref", "-m", msg, "-z", "--stdin"],
-            text.as_bytes(),
-            &[0],
-        )?;
+        let args = ["update-ref", "-m", msg, "-z", "--stdin"];
+        note("git", &args);
+        self.run_with_input(&args, text.as_bytes(), &[0])?;
         Ok(())
     }
 

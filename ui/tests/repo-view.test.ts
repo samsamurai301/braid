@@ -223,7 +223,7 @@ describe('git activity', () => {
     app.activities = [activity({ title: 'Remove worktree x', command: 'git worktree remove -- /x', can_cancel: false })];
     expect(render(ActivityPanel).body).not.toContain('Cancel</button>');
     app.activities = [activity({ state: 'failed', command: '' })];
-    expect(text(render(ActivityPanel).body)).toContain('No git command ran.');
+    expect(text(render(ActivityPanel).body)).toContain('No command changed anything.');
     app.activities = [];
   });
 });

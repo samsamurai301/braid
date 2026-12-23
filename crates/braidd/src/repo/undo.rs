@@ -647,6 +647,21 @@ fn files_back(
     let made = files
         .iter()
         .filter(|(_, was, now)| was.is_none() && now.is_some());
+    let gone: Vec<&str> = made
+        .clone()
+        .chain(links.iter().filter(|(_, was, _)| was.is_none()))
+        .map(|(p, ..)| p.as_str())
+        .collect();
+    let mut back: Vec<&str> = content.iter().map(|(p, _)| p.as_str()).collect();
+    back.extend(links.iter().filter(|l| l.1.is_some()).map(|l| l.0.as_str()));
+    back.extend(exec.iter().map(|(p, _)| p.as_str()));
+    back.sort_unstable();
+    back.dedup();
+    for (what, paths) in [("rm", &gone), ("edit", &back)] {
+        if !paths.is_empty() {
+            braid_git::run::note(what, paths);
+        }
+    }
     for (p, ..) in made.chain(links.iter().filter(|(_, _, now)| now.is_some())) {
         std::fs::remove_file(at(p)).map_err(|e| format!("Braid can't remove {p}: {e}"))?;
     }

@@ -83,7 +83,7 @@
         {#if a.command}
           <code class="cmd">{a.command}</code>
         {:else if a.state !== 'running'}
-          <span class="cmd">No git command ran.</span>
+          <span class="cmd">No command changed anything.</span>
         {/if}
         {#if a.state === 'running' && a.progress !== null}
           <progress max="1" value={a.progress} aria-label="{a.title} progress"></progress>

@@ -183,6 +183,11 @@ impl Daemon {
         let (status, v) = self.post(rest, body).await;
         assert_eq!(status, StatusCode::OK, "POST {rest}: {v}");
         assert_eq!(v["ok"], true, "POST {rest}: {v}");
+        // Whatever a write did, the activity list names the command.
+        if let Some(id) = v["activity"].as_str() {
+            let act = self.activity(id).await.unwrap();
+            assert_ne!(act["command"], "", "POST {rest} lists nothing: {act}");
+        }
         v
     }
 

@@ -48,7 +48,7 @@ impl Repo {
 
     /// Adds a checkout at `path` of the local branch `branch`.
     pub fn add_worktree_on(&self, path: &Path, branch: &str) -> Result<()> {
-        self.run(&["worktree", "add", "--quiet", "--", utf8(path)?, branch])?;
+        self.run_noted(&["worktree", "add", "--quiet", "--", utf8(path)?, branch])?;
         Ok(())
     }
 
@@ -56,7 +56,7 @@ impl Repo {
     /// (`origin/feat`).
     pub fn add_worktree_tracking(&self, path: &Path, branch: &str, remote: &str) -> Result<()> {
         let path = utf8(path)?;
-        self.run(&[
+        self.run_noted(&[
             "worktree", "add", "--quiet", "--track", "-b", branch, "--", path, remote,
         ])?;
         Ok(())

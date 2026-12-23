@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::run::{Exec, Output};
+use crate::run::{Exec, Output, exec_command};
 use crate::{Error, Repo, Result};
 
 /// An index file in a folder nothing else uses, gone when this is.
@@ -58,7 +58,9 @@ impl Repo {
     }
 
     /// Runs a command that reads and writes `index` in place of the
-    /// person's. Its exit code is left to the caller.
+    /// person's. Its exit code is left to the caller. Whoever watches isn't
+    /// told: `git add -u` in a list would say everything was staged. The few
+    /// that write files say so themselves.
     pub(crate) fn exec_in(
         &self,
         index: &TempIndex,
@@ -70,7 +72,7 @@ impl Repo {
             env: &[("GIT_INDEX_FILE", index.file.as_str())],
             ..Exec::default()
         };
-        self.exec(args, opts)
+        exec_command(self.command(args), opts)
     }
 
     /// As [`Repo::exec_in`], where a failure is an error.

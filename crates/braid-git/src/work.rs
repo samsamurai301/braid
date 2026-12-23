@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::index::TempIndex;
 use crate::ops::Outcome;
-use crate::run::{Exec, Live};
+use crate::run::{Exec, Live, note};
 use crate::{Error, Repo, Result, split_z};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,10 +73,10 @@ impl Repo {
         match branch {
             Some(b) => {
                 let full = format!("refs/heads/{b}");
-                self.run(&["symbolic-ref", "-m", "braid undo", "HEAD", &full])?;
+                self.run_noted(&["symbolic-ref", "-m", "braid undo", "HEAD", &full])?;
             }
             None => {
-                self.run(&["update-ref", "--no-deref", "-m", "braid undo", "HEAD", sha])?;
+                self.run_noted(&["update-ref", "--no-deref", "-m", "braid undo", "HEAD", sha])?;
             }
         }
         Ok(())
@@ -146,7 +146,9 @@ impl Repo {
         let index = self.index_of_disk()?;
         let now = self.on_index(&index, &["write-tree"], None)?.out();
         // The files first: this checks every one before it writes any.
-        self.on_index(&index, &["read-tree", "-m", "-u", &now, &to.disk], None)?;
+        let files = ["read-tree", "-m", "-u", &now, &to.disk];
+        note("git", &files);
+        self.on_index(&index, &files, None)?;
         self.restage(staged, live)
     }
 
@@ -182,6 +184,8 @@ impl Repo {
         }
         let index = TempIndex::empty()?;
         self.on_index(&index, &["read-tree", &files.tree], None)?;
+        let paths: Vec<&str> = files.paths.iter().map(String::as_str).collect();
+        note("edit", &paths);
         self.on_index(
             &index,
             &["checkout-index", "-z", "--stdin"],
@@ -223,6 +227,10 @@ impl Repo {
 
     /// Deletes files, and the folders that leaves empty.
     pub fn remove_files(&self, paths: &[String]) -> Result<()> {
+        if !paths.is_empty() {
+            let gone: Vec<&str> = paths.iter().map(String::as_str).collect();
+            note("rm", &gone);
+        }
         for p in paths {
             let full = self.root().join(p);
             std::fs::remove_file(&full)

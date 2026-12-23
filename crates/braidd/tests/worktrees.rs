@@ -384,6 +384,12 @@ async fn a_branch_that_exists_gets_a_worktree() {
         (&json!("feat-login"), &json!("feat/login"))
     );
     assert_eq!(wt["braid"], false, "the branch isn't Braid's to delete");
+    let (_, acts) = d
+        .call("GET", &format!("/v1/activity?ws={}", d.ws), None)
+        .await;
+    let made = acts.as_array().unwrap().last().unwrap();
+    let ran = made["command"].as_str().unwrap();
+    assert!(ran.starts_with("git worktree add "), "{made}");
     assert_eq!(wt["setup"], "running", "set up like any other");
     d.until("setup finished", |l| {
         l.first().is_some_and(|w| w["setup"] == "ok")
