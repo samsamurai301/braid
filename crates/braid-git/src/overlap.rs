@@ -64,6 +64,9 @@ impl Repo {
             "core.quotePath=false",
             "diff",
             "-U0",
+            // A person's `diff.interHunkContext` joins hunks around lines
+            // nobody changed.
+            "--inter-hunk-context=0",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
@@ -248,6 +251,8 @@ fn snapshot(
             "--add",
             "--remove",
             "--replace",
+            // Outside a sparse checkout a file isn't on disk, and isn't gone.
+            "--ignore-skip-worktree-entries",
             "-z",
             "--stdin",
         ],

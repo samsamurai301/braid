@@ -161,6 +161,50 @@ fn finds_shared_files_touching_lines_and_real_conflicts() {
     assert_eq!(conflicts, ["src/dir name/ü.ts", "src/new.ts"]);
 }
 
+/// Both changed `src/b.ts` in different places, and one no longer has it on
+/// disk: a file outside a sparse checkout isn't a deleted one.
+#[test]
+fn a_sparse_checkout_hasnt_deleted_what_it_leaves_out() {
+    let p = Pair::new();
+    write(&p.main, "app/c.ts", &numbered());
+    git(&p.main, &["add", "-A"]);
+    git(&p.main, &["commit", "-qm", "app"]);
+    git(&p.wt, &["merge", "-q", "main"]);
+    for (dir, at) in [(&p.main, 3), (&p.wt, 25)] {
+        change(dir, "src/b.ts", at, 1, &["mine"]);
+        git(dir, &["commit", "-qam", "b"]);
+    }
+    change(&p.wt, "app/c.ts", 5, 1, &["feat"]);
+    git(&p.main, &["sparse-checkout", "set", "app"]);
+    assert!(!p.main.join("src/b.ts").exists());
+    change(&p.main, "app/c.ts", 5, 1, &["main"]);
+
+    let (_, conflicts) = p.look();
+    assert_eq!(conflicts.unwrap(), ["app/c.ts"]);
+}
+
+/// The person's own git settings don't change what Braid reads.
+#[test]
+fn hunks_a_setting_would_join_are_still_told_apart() {
+    let p = Pair::new();
+    git(&p.main, &["config", "diff.interHunkContext", "10"]);
+    for dir in [&p.main, &p.wt] {
+        change(dir, "src/a.ts", 5, 1, &["same"]);
+        change(dir, "src/a.ts", 9, 1, &["same"]);
+    }
+    change(&p.main, "src/b.ts", 7, 1, &["main"]);
+    change(&p.wt, "src/b.ts", 7, 1, &["feat"]);
+    let print = Repo::open(&p.main).unwrap().footprint("HEAD").unwrap();
+    let Some(Touched::Lines(changes)) = print.files.get("src/a.ts") else {
+        panic!("{print:?}");
+    };
+    assert_eq!(
+        changes.iter().map(|c| c.new).collect::<Vec<_>>(),
+        [(5, 1), (9, 1)]
+    );
+    assert_eq!(p.look().1.unwrap(), ["src/b.ts"]);
+}
+
 #[test]
 fn the_same_change_twice_is_shared_but_no_conflict() {
     let p = Pair::new();
