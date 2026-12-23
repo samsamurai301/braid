@@ -163,6 +163,8 @@ class RepoStore {
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private pulseTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The repo whose first load is done. */
+  private loaded = '';
   private seq = 0;
 
   get repoName(): string {
@@ -175,6 +177,7 @@ class RepoStore {
     const key = `${ws}/${repo}/${wt ?? ''}`;
     if (key === this.key) return;
     this.key = key;
+    this.loaded = '';
     this.api = new RepoApi(ws, repo, wt);
     this.state = null;
     this.files = [];
@@ -248,12 +251,17 @@ class RepoStore {
       );
     if (parts.includes('log')) jobs.push(this.loadLog());
     if (this.compare) jobs.push(this.recompare(api, this.compare));
-    if (parts.includes('refs')) this.loadExtras(api, key);
     const results = await Promise.allSettled(jobs);
     const bad = results.find((r) => r.status === 'rejected');
     if (this.key !== key) return;
+    // After the parts that fill the view, which would wait for them: a
+    // browser asks one place six things at a time.
+    if (parts.includes('refs')) this.loadExtras(api, key);
     this.loadError = bad && bad.status === 'rejected' ? failure(bad.reason).message : null;
-    this.version++;
+    // What opened with the repo has just been read: only what comes after
+    // may have changed it.
+    if (this.loaded === key) this.version++;
+    else this.loaded = key;
   }
 
   /** The forge, LFS, Git Flow and commands. Each fails quietly: a daemon

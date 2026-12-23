@@ -1,5 +1,5 @@
 import { render } from 'svelte/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import CommitList from '../src/lib/repo/components/CommitList.svelte';
 import DiffView from '../src/lib/repo/components/DiffView.svelte';
 import { rowsDrawn } from '../src/lib/repo/diff.ts';
@@ -57,5 +57,34 @@ describe('long lists and diffs', () => {
     const html = render(CommitList).body;
     expect(count(html, /role="option"/g)).toBeGreaterThan(10);
     expect(count(html, /role="option"/g)).toBeLessThan(80);
+  });
+});
+
+describe('opening a repo', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('asks for each part once, and lets nothing it opened with read again', async () => {
+    const asked: string[] = [];
+    const head = { sha: 'b'.repeat(40), parents: [], author: '', email: '', time: 0, subject: '', refs: [{ kind: 'branch', name: 'main', current: true }], ai: false, collapsed: 0 };
+    const answers: Record<string, object> = {
+      status: { files: [] },
+      refs: { head: 'main', default_branch: 'main', branches: [], remotes: [], tags: [], stashes: [], worktrees: [], submodules: [] },
+      log: { commits: [head], graph: [{ lane: 0, color: 0, lines: [] }], width: 1, more: false, skip: 0, found: null, push: [], pull: [] },
+    };
+    vi.stubGlobal('fetch', (url: string) => {
+      const part = /\/r\/([a-z]+)/.exec(url)?.[1] ?? '';
+      asked.push(part);
+      return Promise.resolve(new Response(JSON.stringify(answers[part] ?? {}), { headers: { 'content-type': 'application/json' } }));
+    });
+    const before = repo.version;
+    repo.open('w', 'r', null);
+    await vi.waitFor(() => expect(repo.log).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 10));
+    expect(repo.selected).toBe(head.sha);
+    for (const part of ['state', 'status', 'refs', 'log']) expect(asked.filter((a) => a === part)).toHaveLength(1);
+    // The details of HEAD's commit read again whenever this moves.
+    expect(repo.version).toBe(before);
+    await repo.refresh();
+    expect(repo.version).toBe(before + 1);
   });
 });
