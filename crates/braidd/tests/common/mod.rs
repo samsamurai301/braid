@@ -236,6 +236,23 @@ impl Daemon {
         git(&self.web, args)
     }
 
+    /// Makes a bare repo to push to, as the remote `name`, and gives it
+    /// `main`, tracked when it's the first remote.
+    pub fn remote(&self, name: &str) -> PathBuf {
+        let bare = self.root.join(format!("{name}.git"));
+        let path = bare.display().to_string();
+        self.git(&["init", "-q", "--bare", "-b", "main", &path]);
+        let first = self.git(&["remote"]).is_empty();
+        self.git(&["remote", "add", name, &path]);
+        let track = if first { "-qu" } else { "-q" };
+        self.git(&["push", track, name, "main"]);
+        bare
+    }
+
+    pub fn origin(&self) -> PathBuf {
+        self.remote("origin")
+    }
+
     pub fn tip(&self, rev: &str) -> String {
         git(&self.web, &["rev-parse", rev])
     }

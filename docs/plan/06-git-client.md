@@ -286,7 +286,7 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `lines` | `{ path, from: 'work'|'index', action: 'stage'|'unstage'|'discard', key, lines: [hunk, line][] }` |
 | `commit` | `{ message, amend?, signoff?, sign?: bool|null, no_verify?, allow_empty? }` |
 | `checkout` | `{ rev, create?: string, track?: bool }` |
-| `branch/create`, `branch/rename`, `branch/delete`, `branch/upstream`, `branch/ff` | `{ name, at, checkout? }`, `{ from, to }`, `{ names, force? }` (all of them or none; 409 with `unmerged: { name, commits }[]` when some have commits no other branch has), `{ branch, upstream: string|null }`, `{ branch, to? }` |
+| `branch/create`, `branch/rename`, `branch/delete`, `branch/upstream`, `branch/ff` | `{ name, at, checkout? }`, `{ from, to, on_remote?: "origin/feat" }`, `{ names, force?, on_remotes?: ["origin/feat"] }` (with the branches they track on remotes, refused when one changed since the last fetch or another branch tracks it; all of them or none; 409 with `unmerged: { name, commits }[]` when some have commits no other branch has), `{ branch, upstream: string|null }`, `{ branch, to? }` |
 | `tag/create`, `tag/delete` | `{ name, at, message?, sign? }`, `{ names }` |
 | `merge` | `{ rev, ff: 'auto'|'no'|'only', squash?, no_commit?, message? }` |
 | `rebase` | `{ onto, steps?: Step[], autostash?, update_refs?, autosquash? }` |

@@ -45,11 +45,11 @@ describe('push', () => {
   });
 });
 
-describe('deleting branches', () => {
-  /** braidd's answer when some branches have commits of their own. */
-  const refuse = (lost: { name: string; commits: number }[]) => (body: Record<string, unknown>) =>
-    body.force ? { body: { ok: true, activity: 'a' } } : { status: 409, body: { error: 'x', activity: 'a', unmerged: lost } };
+/** braidd's answer when some branches have commits of their own. */
+const refuse = (lost: { name: string; commits: number }[]) => (body: Record<string, unknown>) =>
+  body.force ? { body: { ok: true, activity: 'a' } } : { status: 409, body: { error: 'x', activity: 'a', unmerged: lost } };
 
+describe('deleting branches', () => {
   it('asks again, with the count, before one with commits of its own goes', async () => {
     const x = branch('x', 'f00');
     client.show({ refs: { branches: [...refs().branches, x] } });
@@ -60,8 +60,8 @@ describe('deleting branches', () => {
     expect(repo.problem).toBeNull();
     await client.submit();
     expect(client.sent.map((s) => s.body)).toEqual([
-      { names: ['x'], force: false },
-      { names: ['x'], force: true },
+      { names: ['x'], force: false, on_remotes: [] },
+      { names: ['x'], force: true, on_remotes: [] },
     ]);
   });
 
@@ -72,10 +72,58 @@ describe('deleting branches', () => {
     client.pick(branchesMenu(), 'Clean up branches…');
     await vi.waitFor(() => client.dialog);
     await client.submit({ 'b:c': true, 'b:d': true });
-    expect(client.sent).toEqual([{ path: 'branch/delete', body: { names: ['a', 'b', 'c', 'd'], force: false } }]);
+    expect(client.sent).toEqual([{ path: 'branch/delete', body: { names: ['a', 'b', 'c', 'd'], force: false, on_remotes: [] } }]);
     expect(client.button()).toBe('Delete 2 branches');
     await client.submit({ 'b:d': true });
-    expect(client.sent[1]).toEqual({ path: 'branch/delete', body: { names: ['a', 'b', 'd'], force: true } });
+    expect(client.sent[1]).toEqual({ path: 'branch/delete', body: { names: ['a', 'b', 'd'], force: true, on_remotes: [] } });
+  });
+});
+
+describe('a branch and its copy on a remote', () => {
+  const feat = branch('feat', 'f00', { upstream: 'origin/feat' });
+  const show = (more = [feat]): void =>
+    client.show({ refs: { remotes: [remote('origin', ['main', 'feat'])], branches: [branch('main', 'abc', { current: true, upstream: 'origin/main' }), ...more] } });
+
+  it('are renamed together only when asked, saying what that does to others', async () => {
+    show();
+    client.pick(branchMenu(feat), 'Rename feat…');
+    expect(client.words({ to: 'new' })).toBe('');
+    expect(client.button({ to: 'new' })).toBe('Rename to new');
+    expect(client.words({ to: 'new', remote: true })).toContain('origin/feat goes and origin/new takes its place');
+    expect(client.button({ to: 'new', remote: true })).toBe('Rename to new here and on origin');
+    await client.submit({ to: 'new', remote: true });
+    expect(client.sent).toEqual([{ path: 'branch/rename', body: { from: 'feat', to: 'new', on_remote: 'origin/feat' } }]);
+    expect(repo.notice).toBe('Renamed feat to new here and on origin.');
+    show();
+    client.pick(branchMenu(feat), 'Rename feat…');
+    await client.submit({ to: 'new' });
+    expect(client.sent[0]?.body).toEqual({ from: 'feat', to: 'new', on_remote: null });
+  });
+
+  it('are deleted together only when asked, also after the question about unmerged work', async () => {
+    show();
+    client.on('branch/delete', refuse([{ name: 'feat', commits: 2 }]));
+    client.pick(branchMenu(feat), 'Delete feat…');
+    expect(client.words()).toContain('Remote branches stay.');
+    expect(client.words({ remote: true })).toContain('Everyone who uses origin loses it there.');
+    expect(client.button({ remote: true })).toBe('Delete feat here and on origin');
+    await client.submit({ remote: true });
+    expect(client.words()).toContain('Braid can undo the deletion here, not on origin.');
+    await client.submit();
+    expect(client.sent.map((x) => x.body)).toEqual([
+      { names: ['feat'], force: false, on_remotes: ['origin/feat'] },
+      { names: ['feat'], force: true, on_remotes: ['origin/feat'] },
+    ]);
+  });
+
+  it('are not offered together when another branch tracks that one, or it’s gone', () => {
+    for (const br of [branch('from-main', 'f00', { upstream: 'origin/main' }), branch('old', 'f00', { upstream: 'origin/old', gone: true })]) {
+      show([br]);
+      client.pick(branchMenu(br), `Delete ${br.name}…`);
+      expect(client.field('remote')).toBeUndefined();
+      client.pick(branchMenu(br), `Rename ${br.name}…`);
+      expect(client.field('remote')).toBeUndefined();
+    }
   });
 });
 

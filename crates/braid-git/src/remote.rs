@@ -6,7 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::ops::Outcome;
-use crate::run::Live;
+use crate::refs::RemoteBranch;
+use crate::run::{Exec, Live};
 use crate::{Error, Repo, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +250,185 @@ impl Repo {
         args.extend(full.iter().map(String::as_str));
         let out = self.exec_checked(&args, live)?;
         self.outcome(out.text)
+    }
+
+    /// Renames a branch here and `there`, the branch on a remote it tracks
+    /// (`origin/feat`). That one keeps its commits: what isn't pushed yet
+    /// stays unpushed. The remote goes first, so when it refuses nothing has
+    /// changed here either.
+    pub fn branch_rename_both(
+        &self,
+        from: &str,
+        to: &str,
+        there: &str,
+        live: Live<'_>,
+    ) -> Result<Outcome> {
+        self.can_rename(from, to)?;
+        let copy = self
+            .copies(&[from.to_string()], &[there.to_string()])?
+            .remove(0);
+        if copy.name == to {
+            return self.branch_rename(from, to, live);
+        }
+        let new = format!("{}/{to}", copy.remote);
+        if self.remote_branches()?.iter().any(|b| b.full == new) {
+            return Err(Error::Invalid(format!("There is a {new} already.")));
+        }
+        let mut text = self.push_seen(
+            &copy.remote,
+            &[
+                (to.to_string(), None, Some(copy.sha.clone())),
+                (copy.name.clone(), Some(copy.sha.clone()), None),
+            ],
+            live,
+        )?;
+        let done = self.branch_rename(from, to, live)?;
+        self.set_config(&format!("branch.{to}.merge"), &[format!("refs/heads/{to}")])?;
+        text.push_str(&done.output);
+        self.outcome(text)
+    }
+
+    /// Deletes branches here and the ones they track on remotes (`there`,
+    /// as `origin/feat`): the remotes' first, so when one refuses the
+    /// branches here stay.
+    pub fn branch_delete_both(
+        &self,
+        names: &[String],
+        there: &[String],
+        force: bool,
+        live: Live<'_>,
+    ) -> Result<Outcome> {
+        let copies = self.copies(names, there)?;
+        self.can_delete(names, there, force)?;
+        let mut text = String::new();
+        let mut gone: Vec<&str> = Vec::new();
+        let mut remotes: Vec<&str> = copies.iter().map(|c| c.remote.as_str()).collect();
+        remotes.dedup();
+        for remote in remotes {
+            let of: Vec<_> = copies.iter().filter(|c| c.remote == remote).collect();
+            let refs: Vec<_> = of
+                .iter()
+                .map(|c| (c.name.clone(), Some(c.sha.clone()), None))
+                .collect();
+            match self.push_seen(remote, &refs, live) {
+                Ok(t) => text.push_str(&t),
+                Err(e) if gone.is_empty() => return Err(e),
+                Err(e) => {
+                    return Err(Error::Invalid(format!(
+                        "Deleted {}, and nothing else: {e}",
+                        gone.join(", ")
+                    )));
+                }
+            }
+            gone.extend(of.iter().map(|c| c.full.as_str()));
+        }
+        text.push_str(&self.delete_branches(names, live)?.output);
+        self.outcome(text)
+    }
+
+    pub fn remote_branches(&self) -> Result<Vec<RemoteBranch>> {
+        Ok(self
+            .remotes()?
+            .into_iter()
+            .flat_map(|r| r.branches)
+            .collect())
+    }
+
+    /// The remote branches `there`, by remote. Each must be what one of the
+    /// branches `names` tracks and no other branch does: someone working on
+    /// main never means origin/main by "its copy" of a branch made from it.
+    fn copies(&self, names: &[String], there: &[String]) -> Result<Vec<RemoteBranch>> {
+        let (branches, on_remotes) = (self.branches()?, self.remote_branches()?);
+        let mut found = Vec::new();
+        for full in there {
+            let tracking = |stays: bool| {
+                branches
+                    .iter()
+                    .find(|b| b.upstream.as_ref() == Some(full) && names.contains(&b.name) != stays)
+            };
+            if tracking(false).is_none() {
+                return Err(Error::Invalid(format!(
+                    "{} doesn't track {full} any more.",
+                    names.join(", ")
+                )));
+            }
+            if let Some(b) = tracking(true) {
+                return Err(Error::Invalid(format!(
+                    "{} tracks {full} too, so it stays. Nothing was changed.",
+                    b.name
+                )));
+            }
+            let Some(copy) = on_remotes.iter().find(|b| b.full == *full) else {
+                return Err(Error::Invalid(format!("There is no {full}.")));
+            };
+            found.push(copy.clone());
+        }
+        found.sort_by(|a, b| (&a.remote, &a.name).cmp(&(&b.remote, &b.name)));
+        Ok(found)
+    }
+
+    /// Moves, makes and deletes branches on a remote, each `(name, where it
+    /// was at the last fetch, where it goes)`: all of them, or none when one
+    /// has changed since. A remote that can't promise that does them one by
+    /// one, in this order, up to the first it refuses.
+    fn push_seen(
+        &self,
+        remote: &str,
+        refs: &[(String, Option<String>, Option<String>)],
+        live: Live<'_>,
+    ) -> Result<String> {
+        self.check_remote(remote)?;
+        for (name, ..) in refs {
+            self.check_branch_name(name)?;
+        }
+        let push = |refs: &[(String, Option<String>, Option<String>)], atomic: bool| {
+            let mut args: Vec<String> = vec!["push".into(), "--progress".into()];
+            if atomic {
+                args.push("--atomic".into());
+            }
+            for (name, seen, _) in refs {
+                let seen = seen.as_deref().unwrap_or("");
+                args.push(format!("--force-with-lease=refs/heads/{name}:{seen}"));
+            }
+            args.push(remote.to_string());
+            for (name, _, to) in refs {
+                args.push(format!("{}:refs/heads/{name}", to.as_deref().unwrap_or("")));
+            }
+            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+            self.exec(
+                &argv,
+                Exec {
+                    live,
+                    ..Exec::default()
+                },
+            )
+        };
+        let mut out = push(refs, true)?;
+        if out.code != 0 && out.text.contains("does not support --atomic") {
+            for one in refs {
+                out = push(std::slice::from_ref(one), false)?;
+                if out.code != 0 {
+                    break;
+                }
+            }
+        }
+        if out.code != 0 && out.text.contains("(stale info)") {
+            let moved: Vec<String> = refs
+                .iter()
+                .map(|(n, ..)| n)
+                .filter(|n| {
+                    out.text
+                        .lines()
+                        .any(|l| l.contains("(stale info)") && l.contains(n.as_str()))
+                })
+                .map(|n| format!("{remote}/{n}"))
+                .collect();
+            return Err(Error::Invalid(format!(
+                "{} changed since the last fetch. Fetch to see what's new there, then try again.",
+                moved.join(", ")
+            )));
+        }
+        Ok(out.check(self, &["push", remote])?.text)
     }
 
     /// Checks a remote answers, without changing anything.

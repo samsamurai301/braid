@@ -258,15 +258,51 @@ export function newBranch(at?: string): void {
   });
 }
 
+/** The remote branch each of these tracks, when it's there and no branch
+ * that stays tracks it too: what can go, or be renamed, with them. */
+function copiesOf(names: string[]): string[] {
+  const all = repo.refs?.branches ?? [];
+  const there = new Set(repo.refs?.remotes.flatMap((r) => r.branches.map((b) => b.full)));
+  const up = (br: RepoBranch): string[] => (br.upstream && !br.gone && there.has(br.upstream) ? [br.upstream] : []);
+  const kept = new Set(all.filter((br) => !names.includes(br.name)).flatMap(up));
+  return [...new Set(all.filter((br) => names.includes(br.name)).flatMap(up))].filter((u) => !kept.has(u));
+}
+
+/** The remotes of remote branches: `origin`, or `origin and fork`. */
+const remotesOf = (full: string[]): string => [...new Set(full.map((f) => onRemote(f)?.remote ?? f))].join(' and ');
+
 export function renameBranch(from: string): void {
+  const [copy] = copiesOf([from]);
+  const remote = copy ? remotesOf([copy]) : '';
   repo.ask({
     title: `Rename ${from}`,
-    fields: [nameField('to', 'New name', from)],
-    submit: (v) => `Rename to ${s(v, 'to') || '…'}`,
+    fields: [
+      nameField('to', 'New name', from),
+      ...(copy
+        ? [
+            { kind: 'check', id: 'remote', label: `Rename ${copy} too`, value: false } as const,
+            {
+              kind: 'note',
+              id: 'warn',
+              text: (v: Values) =>
+                b(v, 'remote')
+                  ? `On ${remote}, ${copy} goes and ${remote}/${s(v, 'to').trim() || '…'} takes its place, for everyone who uses it. An open pull request from it closes. Commits you haven’t pushed stay here. Braid can undo the rename here, not on ${remote}.`
+                  : '',
+            } as const,
+          ]
+        : []),
+    ],
+    submit: (v) => `Rename to ${s(v, 'to') || '…'}${copy && b(v, 'remote') ? ` here and on ${remote}` : ''}`,
     run: async (v) => {
       const to = s(v, 'to').trim();
       if (to === from) return;
-      await repo.write('Rename branch', 'branch/rename', { from, to }, `Renamed ${from} to ${to}.`);
+      const both = copy !== undefined && b(v, 'remote');
+      await repo.write(
+        'Rename branch',
+        'branch/rename',
+        { from, to, on_remote: both ? copy : null },
+        `Renamed ${from} to ${to}${both ? ` here and on ${remote}` : ''}.`,
+      );
     },
   });
 }
@@ -278,31 +314,70 @@ export function deleteBranches(names: string[]): void {
     return;
   }
   const what = branchCount(names);
-  repo.confirm(`Delete ${what}`, `Delete ${what} from this repo? Remote branches stay. Braid can undo this.`, `Delete ${what}`, () => deleteNamed(names));
+  const copies = copiesOf(names);
+  const remote = remotesOf(copies);
+  const both = (v: Values): boolean => copies.length > 0 && b(v, 'remote');
+  repo.ask({
+    title: `Delete ${what}`,
+    fields: [
+      {
+        kind: 'note',
+        id: 'why',
+        text: (v) =>
+          both(v)
+            ? `Delete ${what} from this repo, and ${copies.join(', ')}? Everyone who uses ${remote} loses ${copies.length === 1 ? 'it' : 'them'} there. Braid can undo the deletion here, not on ${remote}.`
+            : `Delete ${what} from this repo? Remote branches stay. Braid can undo this.`,
+      },
+      ...(copies.length
+        ? [
+            {
+              kind: 'check',
+              id: 'remote',
+              label: `Delete ${copies.length === 1 ? copies[0] : `the ${copies.length} remote branches they track`} too`,
+              value: false,
+            } as const,
+          ]
+        : []),
+    ],
+    submit: (v) => `Delete ${what}${both(v) ? ` here and on ${remote}` : ''}`,
+    danger: true,
+    run: async (v) => {
+      await deleteNamed(names, both(v) ? copies : []);
+    },
+  });
 }
 
 /** One branch by name, more as a count. */
 const branchCount = (names: string[]): string => (names.length === 1 ? (names[0] ?? '') : plural(names.length, 'branch', 'branches'));
 
-/** Deletes branches. braidd deletes none when some have commits no other
- * branch has: then this asks which of those to delete anyway. */
-export async function deleteNamed(names: string[]): Promise<void> {
-  const del = (list: string[], force: boolean): Promise<unknown> =>
-    repo.write('Delete branches', 'branch/delete', { names: list, force }, `Deleted ${branchCount(list)}.`);
+/** Deletes branches, with the remote branches `copies` that they track.
+ * braidd deletes none when some have commits no other branch has: then this
+ * asks which of those to delete anyway. */
+export async function deleteNamed(names: string[], copies: string[] = []): Promise<void> {
+  const del = (list: string[], force: boolean): Promise<unknown> => {
+    const going = copies.filter((c) => list.some((n) => repo.refs?.branches.find((x) => x.name === n)?.upstream === c));
+    return repo.write(
+      'Delete branches',
+      'branch/delete',
+      { names: list, force, on_remotes: going },
+      `Deleted ${branchCount(list)}${going.length ? ` here and on ${remotesOf(going)}` : ''}.`,
+    );
+  };
   await del(names, false);
   const lost = repo.problem?.unmerged;
   if (!lost?.length) return;
   repo.problem = null;
+  const undoable = copies.length ? `Braid can undo the deletion here, not on ${remotesOf(copies)}.` : 'Braid can undo this.';
   const has = (u: { name: string; commits: number }): string => `${u.name} has ${plural(u.commits, 'commit')} that no other branch has`;
   if (names.length === 1 && lost[0]) {
-    repo.confirm('Delete unmerged work', `${has(lost[0])}. Delete it anyway? Braid can undo this.`, `Delete ${names[0]}`, () => del(names, true));
+    repo.confirm('Delete unmerged work', `${has(lost[0])}. Delete it anyway? ${undoable}`, `Delete ${names[0]}`, () => del(names, true));
     return;
   }
   const chosen = (v: Values): string[] => names.filter((n) => !lost.some((u) => u.name === n) || b(v, `b:${n}`));
   repo.ask({
     title: 'Delete unmerged work',
     fields: [
-      { kind: 'note', id: 'why', text: 'Nothing is deleted yet. Some of these have commits that no other branch has: tick the ones to delete anyway. Braid can undo this.' },
+      { kind: 'note', id: 'why', text: 'Nothing is deleted yet. Some of these have commits that no other branch has: tick the ones to delete anyway. ' + undoable },
       ...lost.map((u): Field => ({ kind: 'check', id: `b:${u.name}`, label: `${u.name} (${plural(u.commits, 'commit')} only here)`, value: false })),
     ],
     submit: (v) => (chosen(v).length ? `Delete ${branchCount(chosen(v))}` : 'Delete nothing'),

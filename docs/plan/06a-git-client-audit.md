@@ -24,7 +24,7 @@ Faults first. A1 can lose work.
 
 Missing:
 
-- [ ] **A14** Rename a branch on its remote too. Delete a branch here and on its remote together.
+- [x] **A14** Rename a branch on its remote too. Delete a branch here and on its remote together. (tests: `a_branch_is_renamed_here_and_on_its_remote`, `a_rename_the_remote_refuses_changes_nothing`, `branches_go_here_and_on_their_remotes_together`, `deleting_both_copies_counts_what_only_they_have`, `nothing_goes_when_the_remote_moved_or_another_branch_tracks_it`; UI: "a branch and its copy on a remote")
 - [ ] **A15** Pick many branches, tags or stashes in the sidebar and act on them together (delete, push, fast-forward, drop).
 - [ ] **A16** Check out a remote branch as a worktree: the menu item is dead, and the lifecycle can't start from an existing branch.
 - [ ] **A17** Rebase from the root.

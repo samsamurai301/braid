@@ -475,18 +475,10 @@ fn tracks(d: &Daemon, branch: &str) -> String {
     ])
 }
 
-/// A bare `origin` with `main` pushed and tracked.
-fn origin(d: &Daemon) {
-    let bare = d.root.join("origin.git");
-    d.git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
-    d.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
-    d.git(&["push", "-qu", "origin", "main"]);
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_branch_tracks_is_undone() {
     let d = Daemon::start().await;
-    origin(&d);
+    d.origin();
     d.git(&["branch", "feat"]);
     d.ok(
         "branch/upstream",

@@ -377,6 +377,9 @@ pub async fn branch_create(
 pub struct RenameIn {
     from: String,
     to: String,
+    /// The branch on a remote it tracks (`origin/feat`), to rename too.
+    #[serde(default)]
+    on_remote: Option<String>,
 }
 
 pub async fn branch_rename(
@@ -392,8 +395,15 @@ pub async fn branch_rename(
         from: b.from.clone(),
         to: to.clone(),
     };
-    run_write(app, t, w(title, "git branch -m", plan), move |r, live| {
-        r.branch_rename(&b.from, &to, live)
+    let command = match b.on_remote {
+        Some(_) => "git push, git branch -m",
+        None => "git branch -m",
+    };
+    run_write(app, t, w(title, command, plan), move |r, live| {
+        match &b.on_remote {
+            Some(there) => r.branch_rename_both(&b.from, &to, there, live),
+            None => r.branch_rename(&b.from, &to, live),
+        }
     })
     .await
 }
@@ -405,6 +415,10 @@ pub struct NamesIn {
     force: bool,
     #[serde(default)]
     remote: Option<String>,
+    /// The branches on remotes that these track (`origin/feat`), to delete
+    /// too.
+    #[serde(default)]
+    on_remotes: Vec<String>,
 }
 
 pub async fn branch_delete(
@@ -433,8 +447,17 @@ pub async fn branch_delete(
         many => format!("Delete {} branches", many.len()),
     };
     let plan = Plan::Refs(b.names.iter().map(|n| format!("refs/heads/{n}")).collect());
-    run_write(app, t, w(title, "git branch -d", plan), move |r, live| {
-        r.branch_delete(&b.names, b.force, live)
+    let command = if b.on_remotes.is_empty() {
+        "git branch -d"
+    } else {
+        "git push --delete, git branch -d"
+    };
+    run_write(app, t, w(title, command, plan), move |r, live| {
+        if b.on_remotes.is_empty() {
+            r.branch_delete(&b.names, b.force, live)
+        } else {
+            r.branch_delete_both(&b.names, &b.on_remotes, b.force, live)
+        }
     })
     .await
 }

@@ -508,13 +508,22 @@ impl Repo {
     }
 
     pub fn branch_rename(&self, from: &str, to: &str, live: Live<'_>) -> Result<Outcome> {
+        self.can_rename(from, to)?;
+        let out = self.write_checked(&["branch", "-m", from, to], None, live)?;
+        self.done(out)
+    }
+
+    pub(crate) fn can_rename(&self, from: &str, to: &str) -> Result<()> {
         self.check_branch_name(from)?;
         self.check_branch_name(to)?;
         if !self.local_branch_exists(from)? {
             return Err(Error::Invalid(format!("There is no branch {from}.")));
         }
-        let out = self.write_checked(&["branch", "-m", from, to], None, live)?;
-        self.done(out)
+        // Another case of the same letters is the same branch on some disks.
+        if !from.eq_ignore_ascii_case(to) && self.local_branch_exists(to)? {
+            return Err(Error::Invalid(format!("There is a branch {to} already.")));
+        }
+        Ok(())
     }
 
     /// Deletes local branches: all of them, or none when one can't go.
@@ -522,6 +531,18 @@ impl Repo {
     /// or on a remote, has. (git's own `branch -d` asks something else: whether
     /// the upstream or the checked-out branch has them.)
     pub fn branch_delete(&self, names: &[String], force: bool, live: Live<'_>) -> Result<Outcome> {
+        self.can_delete(names, &[], force)?;
+        self.delete_branches(names, live)
+    }
+
+    /// Whether these branches can go, with the copies on remotes that go
+    /// too (`origin/feat`).
+    pub(crate) fn can_delete(
+        &self,
+        names: &[String],
+        copies: &[String],
+        force: bool,
+    ) -> Result<()> {
         if names.is_empty() {
             return Err(Error::Invalid("No branch named.".into()));
         }
@@ -541,11 +562,15 @@ impl Repo {
             }
         }
         if !force {
-            let lost = self.unmerged(names)?;
+            let lost = self.unmerged(names, copies)?;
             if !lost.is_empty() {
                 return Err(Error::Unmerged(lost));
             }
         }
+        Ok(())
+    }
+
+    pub(crate) fn delete_branches(&self, names: &[String], live: Live<'_>) -> Result<Outcome> {
         let mut args = vec!["branch", "-D"];
         args.extend(names.iter().map(String::as_str));
         let out = self.write_checked(&args, None, live);
@@ -571,22 +596,28 @@ impl Repo {
         self.done(out?)
     }
 
-    /// The branches among `names` with commits that no branch outside
-    /// `names`, no remote branch and not HEAD has, and how many.
-    fn unmerged(&self, names: &[String]) -> Result<Vec<(String, usize)>> {
-        let mut args: Vec<String> = vec!["rev-list".into(), "--count".into()];
-        let mut rest = vec!["--not".to_string(), "HEAD".into()];
-        for n in names {
-            rest.push(format!("--exclude={n}"));
-        }
-        rest.extend(["--branches".into(), "--remotes".into()]);
-        args.push(String::new());
-        args.extend(rest);
+    /// The branches with commits that nothing which stays has, and how many.
+    /// `copies` go too, and their commits count for the branch tracking them.
+    fn unmerged(&self, names: &[String], copies: &[String]) -> Result<Vec<(String, usize)>> {
+        let mut stays = vec!["--not".to_string(), "HEAD".into()];
+        stays.extend(names.iter().map(|n| format!("--exclude={n}")));
+        stays.push("--branches".into());
+        stays.extend(copies.iter().map(|c| format!("--exclude={c}")));
+        stays.push("--remotes".into());
+        let branches = self.branches()?;
         let mut lost = Vec::new();
         for n in names {
-            args[2] = format!("refs/heads/{n}");
-            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-            let out = self.run(&argv)?;
+            let local = format!("refs/heads/{n}");
+            let copy = branches
+                .iter()
+                .find(|b| b.name == *n)
+                .and_then(|b| b.upstream.as_ref())
+                .filter(|u| copies.contains(u))
+                .map(|u| format!("refs/remotes/{u}"));
+            let mut args = vec!["rev-list", "--count", &local];
+            args.extend(copy.as_deref());
+            args.extend(stays.iter().map(String::as_str));
+            let out = self.run(&args)?;
             let count: usize = String::from_utf8_lossy(&out).trim().parse().unwrap_or(0);
             if count > 0 {
                 lost.push((n.clone(), count));
