@@ -9,7 +9,7 @@
 //! content block, and a resumed session copies its history. So each
 //! response has a key, and whoever stores it counts a key once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -102,8 +102,8 @@ pub struct Place {
 #[derive(Debug, Default)]
 pub struct Reader {
     places: HashMap<PathBuf, Place>,
-    /// Files whose place moved since [`Reader::moved`] last looked.
-    moved: HashSet<PathBuf>,
+    /// Files read since the last [`Reader::kept`], and where they were then.
+    moved: HashMap<PathBuf, Place>,
 }
 
 impl Reader {
@@ -111,16 +111,27 @@ impl Reader {
     pub fn resume(places: HashMap<PathBuf, Place>) -> Reader {
         Reader {
             places,
-            moved: HashSet::new(),
+            moved: HashMap::new(),
         }
     }
 
-    /// The places that moved since the last call, to be kept.
-    pub fn moved(&mut self) -> Vec<(PathBuf, Place)> {
+    /// The places that moved, to be kept with what was read on the way.
+    /// Say [`Reader::kept`] once they are, or [`Reader::put_back`].
+    pub fn moved(&self) -> Vec<(PathBuf, Place)> {
         self.moved
-            .drain()
-            .filter_map(|p| Some((p.clone(), self.places.get(&p)?.clone())))
+            .keys()
+            .filter_map(|p| Some((p.clone(), self.places.get(p)?.clone())))
             .collect()
+    }
+
+    /// What was read is stored: reading goes on from here.
+    pub fn kept(&mut self) {
+        self.moved.clear();
+    }
+
+    /// What was read couldn't be stored: the next read gives it again.
+    pub fn put_back(&mut self) {
+        self.places.extend(self.moved.drain());
     }
 
     /// New responses of a session. `transcript` is the path its hooks name.
@@ -136,12 +147,12 @@ impl Reader {
         let mut out = Vec::new();
         for path in session_files(agent, transcript) {
             let place = self.places.entry(path.clone()).or_default();
-            let before = place.offset;
+            let before = place.clone();
             // A file that can't be read is asked again on the next event,
             // from where reading stopped.
             let _ = read_file(agent, &path, session, place, prices, &mut out);
-            if place.offset != before {
-                self.moved.insert(path);
+            if *place != before {
+                self.moved.entry(path).or_insert(before);
             }
         }
         out
@@ -534,6 +545,29 @@ mod tests {
         // Cut short and rewritten: read again from the start.
         write(&file, &format!("{}\n", lines[1]));
         assert_eq!(r.read(Agent::ClaudeCode, &file, "s", &p).len(), 1);
+    }
+
+    #[test]
+    fn what_couldnt_be_stored_is_read_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("s.jsonl");
+        let lines: Vec<&str> = CLAUDE.lines().collect();
+        write(&file, &format!("{}\n", lines[1]));
+        let p = Prices::built_in();
+        let mut r = Reader::default();
+        assert_eq!(r.read(Agent::ClaudeCode, &file, "s", &p).len(), 1);
+        assert_eq!(r.moved().len(), 1);
+        r.kept();
+        assert!(r.moved().is_empty());
+        append(&file, &format!("{}\n", lines[4]));
+        for _ in 0..2 {
+            assert_eq!(r.read(Agent::ClaudeCode, &file, "s", &p).len(), 1);
+            r.put_back();
+            assert!(r.moved().is_empty());
+        }
+        assert_eq!(r.read(Agent::ClaudeCode, &file, "s", &p).len(), 1);
+        r.kept();
+        assert_eq!(r.read(Agent::ClaudeCode, &file, "s", &p).len(), 0);
     }
 
     #[test]

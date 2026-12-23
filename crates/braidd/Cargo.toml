@@ -30,6 +30,8 @@ ulid.workspace = true
 
 [dev-dependencies]
 futures-util = "0.3"
+# Breaks the event log under the daemon, to see it recover.
+rusqlite = { version = "0.41", features = ["bundled"] }
 tempfile.workspace = true
 # Drives the router in-process, without a socket.
 tower = { version = "0.5", features = ["util"] }

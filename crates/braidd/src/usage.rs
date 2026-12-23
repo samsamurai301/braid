@@ -21,6 +21,9 @@ const BURST: Duration = Duration::from_millis(250);
 /// An agent may write a response down after its last hook: look once more.
 const LATE: Duration = Duration::from_secs(3);
 
+/// Its usage couldn't be stored: try again after this long.
+const RETRY: Duration = Duration::from_secs(30);
+
 /// A session whose file may have grown.
 #[derive(Clone, Debug)]
 pub struct Read {
@@ -137,19 +140,25 @@ fn run(app: &AppState, rx: &Receiver<Read>) {
             !late
         });
         if app.agents.usage.on() {
-            for job in due.values() {
-                read_one(app, &mut reader, &prices, job);
+            for job in due.into_values() {
+                if !read_one(app, &mut reader, &prices, &job) {
+                    again.insert(job.key.clone(), (job, Instant::now() + RETRY));
+                }
             }
         }
     }
 }
 
-fn read_one(app: &AppState, reader: &mut Reader, prices: &Prices, job: &Read) {
+/// Reads what a session's file gained and stores it. Returns false when it
+/// couldn't be stored: it is then read again next time.
+fn read_one(app: &AppState, reader: &mut Reader, prices: &Prices, job: &Read) -> bool {
     let found = reader.read(job.agent, &job.transcript, &job.key, prices);
     let places = reader.moved();
     let total = {
         let store = lock(&app.agents.store);
-        let Some(store) = store.as_ref() else { return };
+        let Some(store) = store.as_ref() else {
+            return true;
+        };
         let repo = job.repo.as_ref().map(|r| r.display().to_string());
         let added = if found.is_empty() && places.is_empty() {
             Ok(false)
@@ -163,16 +172,18 @@ fn read_one(app: &AppState, reader: &mut Reader, prices: &Prices, job: &Read) {
                 now_ms(),
             )
         };
+        if let Err(e) = &added {
+            tracing::warn!("can't keep usage: {e}");
+            reader.put_back();
+            return false;
+        }
+        reader.kept();
         match added {
             // A session Braid already knew when it started has a total too.
             Ok(new) if new || !lock(&app.agents.fleet).usage.contains_key(&job.id) => {
                 store.usage_of(&job.key).ok().flatten()
             }
-            Ok(_) => None,
-            Err(e) => {
-                tracing::warn!("can't keep usage: {e}");
-                None
-            }
+            _ => None,
         }
     };
     if let Some(t) = total {
@@ -182,5 +193,54 @@ fn read_one(app: &AppState, reader: &mut Reader, prices: &Prices, job: &Read) {
         if let Some(ws) = &job.ws {
             let _ = app.agents.changed.send(ws.clone());
         }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_write_loses_no_usage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = AppState::new(tmp.path().to_path_buf(), "t".into(), 1, false);
+        let transcript = tmp.path().join("s.jsonl");
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"type":"assistant","timestamp":"2026-12-23T10:00:00.000Z","requestId":"r1","#,
+                r#""message":{"id":"m1","model":"claude-opus-5-6","role":"assistant","content":[],"#,
+                r#""usage":{"input_tokens":10,"output_tokens":20}}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let job = Read {
+            agent: Agent::ClaudeCode,
+            id: "01J".into(),
+            key: "s_1".into(),
+            transcript,
+            repo: None,
+            ws: None,
+        };
+        let other = rusqlite::Connection::open(tmp.path().join("events.db")).unwrap();
+        let mut reader = Reader::default();
+        let mut read = || read_one(&app, &mut reader, &Prices::built_in(), &job);
+
+        other
+            .execute_batch("ALTER TABLE usage RENAME TO away")
+            .unwrap();
+        assert!(!read());
+        other
+            .execute_batch("ALTER TABLE away RENAME TO usage")
+            .unwrap();
+        assert!(read());
+        let kept = || lock(&app.agents.store).as_ref().unwrap().usage_of("s_1");
+        assert_eq!(kept().unwrap().unwrap().tokens.output, 20);
+        // Stored once, and not read again.
+        assert!(read());
+        assert_eq!(kept().unwrap().unwrap().requests, 1);
+        assert_eq!(lock(&app.agents.fleet).usage["01J"].output, 20);
     }
 }
