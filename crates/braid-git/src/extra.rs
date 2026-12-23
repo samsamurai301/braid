@@ -337,6 +337,18 @@ impl Repo {
         self.stash_store(&sha, message, live)
     }
 
+    /// Refuses, with what to set, when git has no tool of this `kind`
+    /// ("diff" or "merge").
+    pub fn external_tool_set(&self, kind: &str) -> Result<()> {
+        let key = format!("{kind}.tool");
+        if self.config(&key)?.is_none() && self.config(&format!("{kind}.guitool"))?.is_none() {
+            return Err(Error::Invalid(format!(
+                "No {kind} tool is set. Set {key} in your git config (for example `git config --global {key} opendiff`), then try again."
+            )));
+        }
+        Ok(())
+    }
+
     /// Opens a file in the diff tool or merge tool git config names. Fails
     /// plainly when none is set.
     pub fn external_tool(
@@ -347,21 +359,6 @@ impl Repo {
         sha: Option<&str>,
         live: Live<'_>,
     ) -> Result<Outcome> {
-        let key = if kind == "merge" {
-            "merge.tool"
-        } else {
-            "diff.tool"
-        };
-        let gui = if kind == "merge" {
-            "merge.guitool"
-        } else {
-            "diff.guitool"
-        };
-        if self.config(key)?.is_none() && self.config(gui)?.is_none() {
-            return Err(Error::Invalid(format!(
-                "No {kind} tool is set. Set {key} in your git config (for example `git config --global {key} opendiff`), then try again."
-            )));
-        }
         let mut args: Vec<String> = Vec::new();
         if kind == "merge" {
             args.extend(["mergetool".into(), "-y".into(), "--no-prompt".into()]);

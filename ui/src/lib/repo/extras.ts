@@ -41,10 +41,11 @@ export async function openIn(what: 'files' | 'terminal' | 'editor', path: string
 /** The file manager's name here. */
 export const filesName = (): string => (/Mac/i.test(navigator.platform) ? 'Finder' : 'the file manager');
 
-/** git difftool or mergetool with the tool git config names. */
+/** git difftool or mergetool with the tool git config names. braidd
+ * answers once it's open, not when it's closed. */
 export function externalTool(kind: 'diff' | 'merge', path: string, from: 'work' | 'index' | 'commit' | null = null, sha: string | null = null): void {
   const title = kind === 'diff' ? `Open ${path} in the diff tool` : `Open ${path} in the merge tool`;
-  void repo.write(title, 'external', { kind, path, from, sha });
+  void repo.write(title, 'external', { kind, path, from, sha }, `Opened ${path} in your ${kind} tool. You can keep working here meanwhile.`);
 }
 
 // Line history -----------------------------------------------------------

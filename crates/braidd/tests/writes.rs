@@ -398,3 +398,88 @@ async fn a_path_with_brackets_is_that_file_only() {
     .await;
     assert!(!d.web.join("app/[id].tsx").exists() && d.web.join("app/i.tsx").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_diff_or_merge_tool_holds_nothing_up() {
+    let d = Daemon::start().await;
+    d.commit("a.txt", "one\n", "a file");
+    d.git(&["switch", "-qc", "feat"]);
+    d.commit("a.txt", "feat\n", "on feat");
+    d.git(&["switch", "-q", "main"]);
+    d.commit("a.txt", "main\n", "on main");
+
+    let (status, v) = d
+        .post(
+            "external",
+            json!({ "kind": "diff", "path": "a.txt", "from": "work", "sha": null }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("No diff tool is set")
+    );
+
+    // One that can't start says so.
+    d.git(&["config", "diff.tool", "gone"]);
+    d.git(&["config", "difftool.gone.cmd", "exit 127"]);
+    d.git(&["config", "difftool.trustExitCode", "true"]);
+    d.write("a.txt", "changed\n");
+    let diff = json!({ "kind": "diff", "path": "a.txt", "from": "work", "sha": null });
+    let (status, v) = d.post("external", diff.clone()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+
+    // A tool that stays open until the test closes it.
+    let closed = d.home.join("closed");
+    let wait = format!("while [ ! -e '{}' ]; do sleep 0.05; done", closed.display());
+    d.git(&["config", "diff.tool", "slow"]);
+    d.git(&["config", "difftool.slow.cmd", &wait]);
+    d.git(&["config", "merge.tool", "slow"]);
+    d.git(&["config", "mergetool.keepBackup", "false"]);
+    let merge = format!("{wait}; echo merged > \"$MERGED\"");
+    d.git(&["config", "mergetool.slow.cmd", &merge]);
+    d.git(&["config", "mergetool.slow.trustExitCode", "true"]);
+    let running = async |d: &Daemon| {
+        let (_, acts) = d
+            .call("GET", &format!("/v1/activity?ws={}", d.ws), None)
+            .await;
+        acts.as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["state"] == "running")
+            .count()
+    };
+    let ended = async |d: &Daemon| {
+        for _ in 0..200 {
+            if running(d).await == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("the tool never ended");
+    };
+
+    d.write("b.txt", "new\n");
+    d.ok("external", diff).await;
+    assert_eq!(running(&d).await, 1, "the tool is still open");
+    d.ok("stage", json!({ "paths": ["a.txt"] })).await;
+    d.ok("commit", json!({ "message": "while it's open" }))
+        .await;
+    std::fs::write(&closed, "").unwrap();
+    ended(&d).await;
+
+    std::fs::remove_file(&closed).unwrap();
+    d.stops("merge", json!({ "rev": "feat" })).await;
+    d.ok(
+        "external",
+        json!({ "kind": "merge", "path": "a.txt", "from": null, "sha": null }),
+    )
+    .await;
+    d.ok("stage", json!({ "paths": ["b.txt"] })).await;
+    std::fs::write(&closed, "").unwrap();
+    ended(&d).await;
+    assert_eq!(d.read("a.txt"), "merged\n");
+    assert_eq!(d.get("state").await["counts"]["conflicted"], 0);
+}

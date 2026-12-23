@@ -18,6 +18,7 @@ mod writes;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
@@ -470,16 +471,7 @@ where
             .into_response()
         }
         Ok(Err(e)) => {
-            let state = if matches!(e, braid_git::Error::Cancelled) {
-                "cancelled"
-            } else {
-                "failed"
-            };
-            let text = match &e {
-                braid_git::Error::Failed { stderr, .. } => Some(stderr.clone()),
-                other => Some(other.to_string()),
-            };
-            act.finish(state, text.as_deref());
+            finish_with(&act, &e);
             git_err(e, Some(id))
         }
         Err(_) => {
@@ -487,6 +479,79 @@ where
             err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped.")
         }
     }
+}
+
+/// How long a program that runs beside the client has to fail before Braid
+/// answers that it's open.
+const OPENING: Duration = Duration::from_millis(1500);
+
+/// Runs something that stays open until the person closes it, like a diff or
+/// merge tool: an activity with output and cancel, but no lock and no undo,
+/// so everything else keeps working meanwhile. Answers once it has opened, or
+/// has ended before that.
+pub async fn run_beside<F>(app: Arc<AppState>, t: Target, w: Write, f: F) -> Response
+where
+    F: FnOnce(&Repo, Live<'_>) -> braid_git::Result<Outcome> + Send + 'static,
+{
+    let act = app
+        .repos
+        .activities
+        .start(&app.repos.events, &t.ws, &t.repo, &w.title, &w.command);
+    let id = act.id();
+    let (tell, told) = tokio::sync::oneshot::channel();
+    // A thread of its own: the daemon can stop while the tool is open.
+    std::thread::spawn(move || {
+        let line = |l: &str| act.line(l);
+        let live = Live {
+            line: Some(&line),
+            cancel: Some(&act.cancel),
+        };
+        let done = Repo::open(&t.at).and_then(|r| f(&r, live));
+        match &done {
+            Ok(out) => act.finish(if out.ok { "ok" } else { "failed" }, Some(&out.output)),
+            Err(e) => finish_with(&act, e),
+        }
+        // A merge tool leaves a resolved file behind.
+        app.repos.changed(&t.ws, &t.repo);
+        let _ = tell.send(done);
+    });
+    let out = match tokio::time::timeout(OPENING, told).await {
+        Ok(Ok(Err(e))) => return git_err(e, Some(id)),
+        Ok(Ok(Ok(out))) if !out.ok => {
+            let e = braid_git::Error::Failed {
+                repo: PathBuf::new(),
+                args: w.command,
+                stderr: out.output,
+            };
+            return git_err(e, Some(id));
+        }
+        Ok(Ok(Ok(out))) => out.output,
+        // Still open.
+        _ => String::new(),
+    };
+    Json(WriteOut {
+        ok: true,
+        activity: id,
+        sha: None,
+        conflicts: Vec::new(),
+        undo: None,
+        output: out,
+    })
+    .into_response()
+}
+
+/// Ends an activity with what went wrong.
+fn finish_with(act: &activity::Act, e: &braid_git::Error) {
+    let state = if matches!(e, braid_git::Error::Cancelled) {
+        "cancelled"
+    } else {
+        "failed"
+    };
+    let text = match e {
+        braid_git::Error::Failed { stderr, .. } => stderr.clone(),
+        other => other.to_string(),
+    };
+    act.finish(state, Some(&text));
 }
 
 /// Runs a read off the async threads.

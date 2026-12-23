@@ -21,6 +21,8 @@
   let result = $state('');
   let edited = $state(false);
   let at = $state(0);
+  /** Resolving it here says so itself. */
+  let resolving = $state(false);
 
   const blocks = $derived(conflicts(parts));
   const left = $derived(choices.filter((c) => !c).length);
@@ -53,6 +55,15 @@
     };
   });
 
+  // Resolved elsewhere (a merge tool, the terminal), or the merge aborted:
+  // what's shown here is no longer the file.
+  $effect(() => {
+    if (!data || resolving || repo.files.some((f) => f.path === path && f.conflict)) return;
+    repo.say(`${path} has no conflict any more.`);
+    repo.mode = 'changes';
+    repo.path = null;
+  });
+
   function choose(i: number, c: Choice): void {
     const next = [...choices];
     next[i] = next[i] === c ? null : c;
@@ -79,7 +90,9 @@
 
   async function resolve(content: string | null, take: 'ours' | 'theirs' | null, del = false): Promise<void> {
     const body = del ? { path, delete: true } : take ? { path, take } : { path, content };
+    resolving = true;
     const r = await repo.write('Resolve', 'resolve', body, `Resolved ${path}.`);
+    resolving = false;
     if (r) {
       repo.mode = 'changes';
       repo.path = null;

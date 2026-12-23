@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::undo::Plan;
-use super::{At, Target, Write, err, git_err, read, run_write, target};
+use super::{At, Target, Write, err, git_err, read, run_beside, run_write, target};
 use crate::state::AppState;
 
 type Ids = UrlPath<(String, String)>;
@@ -332,7 +332,15 @@ pub async fn external(
     let kind = if b.kind == "merge" { "merge" } else { "diff" };
     let title = format!("Open {} in the {kind} tool", b.path);
     let command = format!("git {kind}tool");
-    run_write(app, t, w(title, command, Plan::None), move |r, live| {
+    // Said at once, not from an activity that ends straight away.
+    let at = t.at.clone();
+    let set = tokio::task::spawn_blocking(move || Repo::open(&at)?.external_tool_set(kind)).await;
+    match set {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return git_err(e, None),
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+    }
+    run_beside(app, t, w(title, command, Plan::None), move |r, live| {
         r.external_tool(
             kind,
             &b.path,

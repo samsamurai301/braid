@@ -702,6 +702,7 @@ interface Stats {
 // --- G6: open in, external tools, line history, stale branches, conflict prediction ---
 // POST open { what: 'files' | 'terminal' | 'editor', path?: string, line?: number } → { ok, message }
 // POST external { kind: 'diff' | 'merge', path, from?: 'work' | 'index' | 'commit', sha? }
+//   Answers once the tool is open; its activity runs until it's closed, and holds no lock.
 //   git difftool / mergetool with the tool git config names; 422 when none is set.
 // GET history?path=&lines=<start>,<end>&rev=   → History: the commits that changed those
 //   lines, counted in the file at rev (a commit, WORK, INDEX; default HEAD)
