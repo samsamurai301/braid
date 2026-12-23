@@ -120,9 +120,13 @@
     if (rows > drawn) progress = { of: drawing, rows };
   }
 
+  /** Changes only when the diff does. Every read brings a new `file`, and
+   * one comes each time anything in the repo moves: what is picked stays. */
+  const version = $derived(file.key);
+
   // A different file, or the same file changed: drop the selection.
   $effect(() => {
-    void file.key;
+    void version;
     void picks;
     sel = new Set();
     anchor = null;
