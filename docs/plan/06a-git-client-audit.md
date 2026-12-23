@@ -28,7 +28,7 @@ Missing:
 - [x] **A15** Pick many branches, tags or stashes in the sidebar and act on them together (delete, push, fast-forward, drop). (tests: `several_branches_are_pushed_each_to_its_own_place`, `a_push_refused_for_one_branch_says_which_went`, `several_branches_fast_forward_together_or_not_at_all`, `tags_are_pushed_and_deleted_together`, `remote_branches_are_deleted_together_as_last_seen`, `stashes_are_dropped_only_when_they_are_still_the_ones_shown`; UI: "several rows of the sidebar")
 - [x] **A16** Check out a remote branch as a worktree: the menu item is dead, and the lifecycle can't start from an existing branch. (tests: `a_remote_branch_gets_a_worktree_on_a_local_branch_that_tracks_it`, `a_branch_that_exists_is_checked_out_and_stays_when_the_worktree_goes`, `a_branch_that_exists_gets_a_worktree`, `an_existing_branch_is_checked_out_from_the_cli`; UI: "a worktree of a branch that exists")
 - [x] **A17** Rebase from the root. (test: `a_rebase_can_start_from_the_first_commit`; UI: "asks for the commit it lands on, or the first commit when there is none", "edits from any commit on, the first one too")
-- [ ] **A18** Keyboard equivalent of every drag: merge into, rebase onto and fast-forward another branch, with the source filled in.
+- [x] **A18** Keyboard equivalent of every drag: merge into, rebase onto and fast-forward another branch, with the source filled in. (UI: "every drag, by key" (3 tests))
 - [ ] **A19** Conflict warning before a rebase, before several cherry-picks, and with the chosen mainline.
 - [ ] **A20** Tag details: tagger, date, message and signature. Version sort puts `v1.0.0-rc1` before `v1.0.0`.
 - [ ] **A21** Compare a stash with local changes. Stash and reapply around a checkout.

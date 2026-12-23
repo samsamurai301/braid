@@ -111,6 +111,11 @@ class Client {
     repo.mode = 'history';
   }
 
+  /** What a write did to the repo: the next read sees it. */
+  now(over: { state?: Partial<RepoState>; refs?: Partial<Refs> }): void {
+    this.fixtures = { ...this.fixtures, state: { ...this.fixtures.state, ...over.state }, refs: { ...this.fixtures.refs, ...over.refs } };
+  }
+
   /** What a path answers from now on. */
   on(path: string, answer: Answer | Answering): void {
     this.answers.set(path, typeof answer === 'function' ? answer : () => answer);

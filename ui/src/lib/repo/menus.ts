@@ -49,14 +49,11 @@ export function branchMenu(b: Branch): MenuItem[] {
       { label: `Merge ${b.name} into ${current()}`, run: () => act.merge(b.name) },
       { label: `Rebase ${current()} onto ${b.name}`, run: () => act.rebaseOnto(b.name) },
     );
-    // What dropping another branch on this one offers, by key.
-    if (!b.worktree) {
-      items.push({
-        label: `Check out ${b.name}, then merge into it…`,
-        run: () => void ex.checkoutThen(b.name, 'merge'),
-      });
-    }
   }
+  // What dragging this branch onto another offers, and another onto this
+  // one, by key.
+  items.push({ label: `Bring ${b.name} to another branch…`, run: () => ex.bring(b.name) });
+  if (!b.worktree) items.push({ label: `Bring another branch to ${b.name}…`, run: () => ex.bring(null, b.name) });
   items.push(
     sep,
     { label: `Push ${b.name}…`, run: () => act.push(b.name) },
@@ -145,6 +142,7 @@ export function remoteBranchMenu(rb: RemoteBranch): MenuItem[] {
     { label: 'Show its commits only', run: () => repo.setQuery({ scope: 'refs', refs: [rb.full] }) },
     { label: `Merge ${rb.full} into ${current()}`, run: () => act.merge(rb.full) },
     { label: `Rebase ${current()} onto ${rb.full}`, run: () => act.rebaseOnto(rb.full) },
+    { label: `Bring ${rb.full} to another branch…`, run: () => ex.bring(rb.full) },
     sep,
     { label: 'New branch from here…', run: () => act.newBranch(rb.full) },
     {

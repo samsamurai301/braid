@@ -8,7 +8,7 @@ import { repo } from '../src/lib/repo/store.svelte.ts';
 import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
 import type { RemoteBranch, UndoEntry } from '../src/lib/repo/types.ts';
 import { app } from '../src/lib/app.svelte.ts';
-import { branch, client, refs, remote } from './support/client.ts';
+import { branch, client, refs, remote, state } from './support/client.ts';
 
 describe('push', () => {
   const remotes = [remote('origin', ['main']), remote('fork', ['feat/x']), remote('fork/mirror', ['x'])];
@@ -201,6 +201,50 @@ describe('undo', () => {
     actionList().find((a) => a.label === 'Show what can be undone')?.run();
     expect(repo.panel).toEqual({ kind: 'undo' });
     expect(actionList().map((a) => a.label)).toContain('Undo the last git action');
+  });
+});
+
+describe('every drag, by key', () => {
+  const show = () =>
+    client.show({
+      refs: {
+        branches: [...refs().branches, branch('feat', 'f00'), branch('develop', 'f00'), branch('away', 'f00', { worktree: '/w/away' })],
+        remotes: [remote('origin', ['next'])],
+      },
+    });
+
+  it('merges a branch into the one checked out, filled in', async () => {
+    show();
+    client.pick(branchMenu(branch('feat', 'f00')), 'Bring feat to another branch…');
+    expect(client.field('to')).toMatchObject({ value: 'main', options: [{ value: 'main', label: 'main (checked out)' }, { value: 'develop', label: 'develop' }] });
+    await client.submit();
+    expect(client.sent).toEqual([]);
+    expect(client.dialog.title).toBe('Merge into main');
+    expect(client.field('rev')).toMatchObject({ value: 'feat' });
+  });
+
+  it('checks out another branch, then rebases it onto the one named', async () => {
+    show();
+    client.on('checkout', () => {
+      client.now({ state: { head: { ...state().head, branch: 'develop' } } });
+      return { body: { ok: true } };
+    });
+    client.pick(remoteBranchMenu(remote('origin', ['next']).branches[0] as RemoteBranch), 'Bring origin/next to another branch…');
+    expect(client.words({ to: 'develop', how: 'rebase' })).toContain('Braid checks out develop, then you choose how rebasing develop onto origin/next goes');
+    await client.submit({ to: 'develop', how: 'rebase' });
+    expect(client.sent).toEqual([{ path: 'checkout', body: { rev: 'develop' } }]);
+    expect(client.dialog.title).toBe('Rebase develop');
+    expect(client.field('onto')).toMatchObject({ value: 'origin/next' });
+  });
+
+  it('fast-forwards a branch to the one picked for it, and not to itself', async () => {
+    show();
+    client.pick(branchMenu(branch('develop', 'f00')), 'Bring another branch to develop…');
+    await expect(client.submit({ from: 'develop', how: 'ff' })).rejects.toThrow('Choose two different branches.');
+    await client.submit({ from: 'feat', how: 'ff' });
+    expect(client.sent).toEqual([{ path: 'branch/ff', body: { branch: 'develop', to: 'feat' } }]);
+    expect(repo.notice).toBe('Fast-forwarded develop to feat.');
+    expect(client.labels(branchMenu(branch('away', 'f00', { worktree: '/w/away' })))).not.toContain('Bring another branch to away…');
   });
 });
 
