@@ -35,7 +35,7 @@ Braid already knows who wrote each line and where every agent is working. This p
 
 Claude Code's subagents write their own files in `<session>/subagents/*.jsonl` beside the session file; they belong to the session. Entries of the `<synthetic>` model aren't responses and are skipped. The recorded Codex session behind our fixtures and this project's own Claude Code session (464 responses written as 1,070 entries) confirmed both shapes.
 
-**Reading.** After an event, a thread of its own reads what each file gained since the last read (a byte offset per file, whole lines only), and looks once more 3 seconds later, because an agent may write a response down after its last hook. A file that shrank or was replaced is read again from the start; keys keep that harmless. A first read of this project's own 24 MB session took 47 ms, a second look 0.3 ms.
+**Reading.** After an event, a thread of its own reads what each file gained since the last read (a byte offset per file, whole lines only), and looks once more 3 seconds later, because an agent may write a response down after its last hook. A file that shrank or was replaced is read again from the start; keys keep that harmless. If what was read can't be stored, reading goes back and tries again half a minute later. A first read of this project's own 24 MB session took 47 ms, a second look 0.3 ms.
 
 **Storing.** `events.db` gains `usage` (one row per response: its key, session, agent, repo, time, model, token counts, whether it was served fast or in the US, and its cost) and `usage_files` (where reading stopped). Both are kept 180 days, and so are sessions, so that an older day still names them. When a key comes again, the row with the larger output wins. `cost` is in millionths of a dollar, worked out per response, since some models charge by the size of each prompt; NULL means no price is known, and is priced later if a price is added.
 
@@ -61,7 +61,7 @@ A run of the same kind of step on the same file folds into one row ("Edited `use
 - **From a commit:** its details name each session that wrote lines in it, with agent, model, lines and evidence grade. Choosing one opens the session if Braid still has it, and says so if it doesn't.
 - **From a session:** the commits that hold its lines, newest first, each opening in the Repository view; and its **outcome**: lines it wrote, lines committed, lines not committed yet.
 
-Links come from the sealed notes (`refs/notes/ai` names the session key), so they survive amend, rebase, squash and cherry-pick with the notes, and they cover commits sealed before this was built. The way back is read from the same notes, once per change of the notes ref, instead of being kept in a second table that a rewrite could leave wrong. Only commits a branch, tag or worktree still reaches count. A line cherry-picked into two commits was written once, so committed never exceeds written.
+Links come from the sealed notes (`refs/notes/ai` names the session key), so they survive amend, rebase, squash and cherry-pick with the notes, and they cover commits sealed before this was built. The way back is read from the same notes, once per change of the notes ref, instead of being kept in a second table that a rewrite could leave wrong. Only commits a branch, tag or worktree still reaches count, and not one that a rebase or amend replaced while a remote branch still has it: the new commit's Braid note names the commits it `replaces`. Undo the rebase, and the old ones count again. A line cherry-picked into two commits was written once, so committed never exceeds written.
 
 **Accepted when** a commit made from two sessions' work links to both, and both links still hold after the commit is amended and rebased, tested against real git.
 
@@ -80,7 +80,7 @@ Two sessions **in the same checkout** can't be told apart by git. They warn from
 
 **Whose work.** What a worktree changed since it parted from the main checkout is its own. A file that two worktrees differ in only because one has newer commits from the main checkout isn't a meeting of those two.
 
-**When.** The watcher and the agents' hooks say which files changed; only the checkouts they're in are read again, and only their pairs compared. A trial merge runs only for a pair whose changes touch. Looks start at least 2 seconds apart, and at least five times as far apart as the last one took. A checkout in the middle of a merge or rebase keeps what was known of it until that ends. The daemon pushes `overlaps` frames. Folder, lines and conflict appear on the region, on both agents' cards and in the inbox; a dismissed one stays away, across restarts, until it gets worse, and is forgotten once it's over.
+**When.** The watcher and the agents' hooks say which files changed; only the checkouts they're in are read again, and only their pairs compared. A trial merge runs only for a pair whose changes touch. Looks start at least 2 seconds apart, and at least five times as far apart as the last one took. A checkout in the middle of a merge or rebase, or one git fails in, keeps what was known of it until that ends; after a failure Braid looks again within seconds. The daemon pushes `overlaps` frames. Folder, lines and conflict appear on the region, on both agents' cards and in the inbox; a dismissed one stays away, across restarts, until it gets worse, and is forgotten once it's over. Two sessions in one folder come and go with their turns, so that dismissal lasts as long as both sessions do.
 
 **Accepted when** overlapping edits in two worktrees warn within 5 seconds (the MVP criterion): about 2 seconds in the tests; a pair whose changes don't touch never reaches `merge-tree`; both checkouts, their indexes and the object store are byte-identical before and after a check; and a check of one pair stays under 50 ms: 39 ms with 40 shared files on an M-series Mac.
 
@@ -128,7 +128,7 @@ interface WireUsage {
 
 | Route | Answers |
 | --- | --- |
-| `GET /v1/sessions/{id}` | `{ session, ws, reading, prices_read, models: (WireUsage & { model })[], files: { path, added, removed, edits, last }[], commits: SessionCommit[], outcome: { written, committed, changed, pending } }`; `reading` is false when usage is switched off |
+| `GET /v1/sessions/{id}` | `{ session, ws, reading, prices_read, models: (WireUsage & { model })[], files: { path, repo: string \| null, repo_name: string \| null, added, removed, edits, last }[], commits: SessionCommit[], outcome: { written, committed, changed, pending } }`; `reading` is false when usage is switched off |
 | `GET /v1/sessions/{id}/timeline?before=&limit=` | `{ turns: Turn[], more: number \| null }`, newest first |
 | `GET /v1/usage?ws=&starts=` | `{ reading, prices_read, first, days: { start, by: { model, repo, repo_name, agent, usage }[], commits, lines, mixed }[], sessions, session_count, elsewhere }`. `starts` is where each day starts, in milliseconds, worked out by the browser, so time zones and clock changes are exact |
 | `GET /v1/overlaps?ws=` | `Overlap[]` |
@@ -149,7 +149,8 @@ interface Step {
   at: number; ms: number | null; count: number;
   failed: number;                       // how many of `count`
   files: string[]; text: string | null;
-  added: number; removed: number; sha?: string;
+  added: number; removed: number;
+  sha?: string; repo?: string;          // of a commit
 }
 type Level = 'file' | 'folder' | 'lines' | 'conflict';
 interface Overlap {
