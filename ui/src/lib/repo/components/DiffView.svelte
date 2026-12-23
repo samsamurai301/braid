@@ -31,6 +31,7 @@
   import { repo, savePref } from '../store.svelte.ts';
   import { linesLabel, plural, statusWord } from '../text.ts';
   import type { DiffFile, DiffLine, Whitespace } from '../types.ts';
+  import EmptyDiff from './EmptyDiff.svelte';
 
   let {
     file,
@@ -475,9 +476,7 @@
     {:else if file.binary}
       <p class="info">Binary file: no text to compare.</p>
     {:else if !file.hunks.length}
-      <p class="info">
-        {file.status === 'R' ? 'Renamed, with no change to its content.' : 'No changes to show with these settings.'}
-      </p>
+      <EmptyDiff {file} />
     {:else}
       {#each file.hunks as hunk, h (h)}
         <div class="hunk" data-hunk={h} class:current={h === hunkAt}>

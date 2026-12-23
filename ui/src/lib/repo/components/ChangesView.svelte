@@ -25,7 +25,7 @@
     unstaged,
   } from '../text.ts';
   import type { DiffFile, FileStatus } from '../types.ts';
-  import DiffView from './DiffView.svelte';
+  import DiffPane from './DiffPane.svelte';
 
   type Side = 'work' | 'index';
 
@@ -38,7 +38,9 @@
   let sign = $state<'config' | 'yes' | 'no'>('config');
   let noVerify = $state(false);
   let committing = $state(false);
-  let diff = $state.raw<DiffFile | null>(null);
+  /** The diff last fetched and what it was asked for. No file in it means
+   * nothing to show (only whitespace changed), not that it's loading. */
+  let shown = $state.raw<{ path: string; from: Side; file: DiffFile | null } | null>(null);
   let diffError = $state<string | null>(null);
   let full = $state(false);
   let dragFrom = $state<Side | null>(null);
@@ -80,7 +82,7 @@
     const q = { ws: repo.ws, context: repo.context, full };
     void repo.version;
     if (!api || !c) {
-      diff = null;
+      shown = null;
       return;
     }
     let gone = false;
@@ -88,7 +90,7 @@
     api
       .diff({ from: c.from, path: c.path, orig: untrack(() => renamedFrom(repo.files, c.path, c.from)), ...q })
       .then((d) => {
-        if (!gone) diff = d.files.find((f) => f.path === c.path) ?? d.files[0] ?? null;
+        if (!gone) shown = { path: c.path, from: c.from, file: d.files.find((f) => f.path === c.path) ?? d.files[0] ?? null };
       })
       .catch((e: unknown) => {
         if (!gone) diffError = failure(e).message;
@@ -502,14 +504,13 @@
   </div>
 
   <div class="right">
-    {#if diffError}
-      <p class="msg" role="alert">{diffError}</p>
-    {:else if diff && repo.change}
-      <DiffView
-        file={diff}
-        side={repo.change.from}
-        oldRev={repo.change.from === 'work' ? 'INDEX' : (repo.state?.head.sha ?? null)}
-        newRev={repo.change.from === 'work' ? 'WORK' : 'INDEX'}
+    {#if repo.change}
+      <DiffPane
+        {shown}
+        error={diffError}
+        side={shown?.from}
+        oldRev={shown?.from === 'work' ? 'INDEX' : (repo.state?.head.sha ?? null)}
+        newRev={shown?.from === 'work' ? 'WORK' : 'INDEX'}
         onLoadAll={() => (full = true)}
       />
     {:else if !repo.files.length}

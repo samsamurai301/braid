@@ -1,7 +1,7 @@
 // Diff helpers: changed words within paired lines, side-by-side rows, line
 // selections for staging, finding text and counting changes.
 
-import type { DiffFile, DiffLine, Hunk } from './types.ts';
+import type { DiffFile, DiffLine, Hunk, Whitespace } from './types.ts';
 
 export interface Span {
   text: string;
@@ -271,3 +271,21 @@ export function markMatches(text: string, needle: string): { text: string; hit: 
 
 const IMAGE = /\.(png|jpe?g|gif|bmp|webp|svg|ico|avif)$/i;
 export const isImagePath = (p: string): boolean => IMAGE.test(p);
+
+/** Why a file listed as changed has no lines to show, and whether showing
+ * whitespace would bring some back. `file` is null when git left the file
+ * out of the diff altogether. */
+export function emptyReason(file: DiffFile | null, ws: Whitespace): { text: string; whitespace: boolean } {
+  const says = (text: string) => ({ text, whitespace: false });
+  if (file && file.old_mode && file.new_mode && file.old_mode !== file.new_mode) return says('Only the file’s mode changed.');
+  if (ws !== 'none') {
+    return {
+      text: file?.status === 'R' ? 'Renamed. Any other change is whitespace, which is ignored here.' : 'Only whitespace changed, and it’s ignored here.',
+      whitespace: true,
+    };
+  }
+  if (file?.status === 'R') return says('Renamed, with no change to its content.');
+  if (file?.status === 'A') return says('A new, empty file.');
+  if (file?.status === 'D') return says('Deleted. It was empty.');
+  return says('The content is the same on both sides.');
+}

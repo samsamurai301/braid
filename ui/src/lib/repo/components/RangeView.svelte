@@ -10,6 +10,7 @@
   import { short } from '../text.ts';
   import type { DiffFile, FileItem } from '../types.ts';
   import DiffView from './DiffView.svelte';
+  import EmptyDiff from './EmptyDiff.svelte';
   import FileList from './FileList.svelte';
 
   let {
@@ -104,6 +105,8 @@
           newRev={stash !== null ? (info?.sha ?? null) : sha}
           onLoadAll={() => (full = true)}
         />
+      {:else if repo.ws !== 'none'}
+        <EmptyDiff />
       {:else}
         <p class="msg">{stash !== null ? 'This stash has no changes.' : 'These commits have the same content.'}</p>
       {/if}

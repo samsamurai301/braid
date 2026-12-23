@@ -9,14 +9,15 @@
   import { repo } from '../store.svelte.ts';
   import { plural, short } from '../text.ts';
   import type { DiffFile, History } from '../types.ts';
-  import DiffView from './DiffView.svelte';
+  import DiffPane from './DiffPane.svelte';
 
   let { path }: { path: string } = $props();
 
   let history = $state.raw<History | null>(null);
   let error = $state<string | null>(null);
   let at = $state(0);
-  let diff = $state.raw<DiffFile | null>(null);
+  let shown = $state.raw<{ file: DiffFile | null } | null>(null);
+  let diffError = $state<string | null>(null);
   let full = $state(false);
 
   const entry = $derived(history?.commits[at] ?? null);
@@ -51,17 +52,18 @@
     const older = history?.commits[at + 1]?.path;
     const q = { orig: older && older !== e?.path ? older : null, ws: repo.ws, context: repo.context, full };
     if (!api || !e) {
-      diff = null;
+      shown = null;
       return;
     }
     let gone = false;
+    diffError = null;
     api
       .diff({ from: 'commit', sha: e.sha, path: e.path, ...q })
       .then((d) => {
-        if (!gone) diff = d.files.find((f) => f.path === e.path) ?? d.files[0] ?? null;
+        if (!gone) shown = { file: d.files.find((f) => f.path === e.path) ?? d.files[0] ?? null };
       })
-      .catch(() => {
-        if (!gone) diff = null;
+      .catch((x: unknown) => {
+        if (!gone) diffError = failure(x).message;
       });
     return () => {
       gone = true;
@@ -129,8 +131,8 @@
             </button>
           </div>
         {/if}
-        {#if diff && entry}
-          <DiffView file={diff} oldRev={entry.parents[0] ?? null} newRev={entry.sha} onLoadAll={() => (full = true)} />
+        {#if entry}
+          <DiffPane {shown} error={diffError} oldRev={entry.parents[0] ?? null} newRev={entry.sha} onLoadAll={() => (full = true)} />
         {/if}
       </div>
     </div>

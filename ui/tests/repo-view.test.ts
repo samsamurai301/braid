@@ -1,0 +1,48 @@
+// What the Repository view's components draw, rendered to HTML.
+import { render } from 'svelte/server';
+import { afterEach, describe, expect, it } from 'vitest';
+import DiffPane from '../src/lib/repo/components/DiffPane.svelte';
+import { repo } from '../src/lib/repo/store.svelte.ts';
+import type { DiffFile, DiffLine } from '../src/lib/repo/types.ts';
+
+const line = (k: DiffLine['k'], t: string, o: number | null, n: number | null): DiffLine => ({ k, t, o, n });
+
+function file(over: Partial<DiffFile> = {}): DiffFile {
+  return {
+    path: 'src/a.ts', orig: null, status: 'M', binary: false, image: false, old_mode: '100644', new_mode: '100644',
+    hunks: [], truncated: false, key: 'k', ...over,
+  };
+}
+
+const oneLine = file({
+  hunks: [{ header: '@@ -1 +1 @@', old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: [line('-', 'a', 1, null), line('+', 'b', null, 1)] }],
+});
+
+afterEach(() => {
+  repo.ws = 'none';
+});
+
+/** The text a person reads, tags and Svelte's markers left out. */
+const text = (html: string): string => html.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+
+describe('a file’s diff', () => {
+  const pane = (shown: { file: DiffFile | null } | null): string => text(render(DiffPane, { props: { shown } }).body);
+
+  it('says it is loading only until braidd answers', () => {
+    expect(pane(null)).toBe('Loading the diff…');
+    expect(pane({ file: oneLine })).toContain('@@ -1 +1 @@');
+  });
+
+  it('says only whitespace changed, and offers to show it', () => {
+    repo.ws = 'all';
+    // git leaves the file out altogether, or lists it without hunks.
+    expect(pane({ file: null })).toBe('Only whitespace changed, and it’s ignored here. Show whitespace changes');
+    expect(pane({ file: file() })).toContain('Only whitespace changed, and it’s ignored here. Show whitespace changes');
+  });
+
+  it('names other changes that have no lines', () => {
+    expect(pane({ file: file({ status: 'R', orig: 'src/b.ts' }) })).toContain('Renamed, with no change to its content.');
+    expect(pane({ file: file({ new_mode: '100755' }) })).toContain('Only the file’s mode changed.');
+    expect(pane({ file: file({ status: 'A', old_mode: null }) })).toContain('A new, empty file.');
+  });
+});
