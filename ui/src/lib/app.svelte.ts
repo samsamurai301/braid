@@ -128,6 +128,18 @@ class App {
     this.open(first.id);
   }
 
+  /** A sign-in or workspace link opened in a tab that already shows Braid:
+   * only the part after # changes, so the page isn't loaded again. */
+  followLink(): void {
+    const link = new URLSearchParams(location.hash.slice(1));
+    if (link.has('code')) {
+      location.reload();
+      return;
+    }
+    const ws = link.get('ws');
+    if (ws && ws !== this.ws && this.workspaces.some((w) => w.id === ws)) this.open(ws);
+  }
+
   get workspace(): WorkspaceInfo | undefined {
     return this.workspaces.find((w) => w.id === this.ws);
   }

@@ -16,6 +16,9 @@
 
   onMount(() => {
     void app.start();
+    const follow = () => app.followLink();
+    addEventListener('hashchange', follow);
+    return () => removeEventListener('hashchange', follow);
   });
 
   /** The git client loads the first time it's opened. */
