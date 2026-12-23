@@ -230,20 +230,20 @@ impl Repo {
     }
 }
 
-/// Cuts a file's hunks after [`MAX_LINES`] lines.
+/// Cuts a file's diff to its first [`MAX_LINES`] lines, in the middle of a
+/// hunk when need be: a new file is one hunk however long it is.
 fn cut(f: &mut DiffFile) {
-    let mut total = 0;
-    let mut keep = f.hunks.len();
-    for (i, h) in f.hunks.iter().enumerate() {
-        total += h.lines.len();
-        if total > MAX_LINES {
-            keep = i;
-            break;
+    let mut room = MAX_LINES;
+    for i in 0..f.hunks.len() {
+        let len = f.hunks[i].lines.len();
+        if len <= room {
+            room -= len;
+            continue;
         }
-    }
-    if keep < f.hunks.len() {
-        f.hunks.truncate(keep);
+        f.hunks[i].lines.truncate(room);
+        f.hunks.truncate(i + usize::from(room > 0));
         f.truncated = true;
+        return;
     }
 }
 

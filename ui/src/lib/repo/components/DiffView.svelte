@@ -14,6 +14,7 @@
     findLines,
     hunkPairs,
     hunkWords,
+    isCut,
     isImagePath,
     lineKey,
     markMatches,
@@ -482,11 +483,14 @@
         <div class="hunk" data-hunk={h} class:current={h === hunkAt}>
           <div class="hhead">
             <code>{hunk.header}</code>
-            {#if side === 'work'}
-              <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'stage')}>Stage hunk</button>
-              <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => hunkAction(h, 'discard')}>Discard hunk</button>
-            {:else if side === 'index'}
-              <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'unstage')}>Unstage hunk</button>
+            {#if side}
+              {@const what = isCut(hunk) ? 'the lines shown' : 'hunk'}
+              {#if side === 'work'}
+                <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'stage')}>Stage {what}</button>
+                <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => hunkAction(h, 'discard')}>Discard {what}</button>
+              {:else}
+                <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'unstage')}>Unstage {what}</button>
+              {/if}
             {/if}
           </div>
           {#if repo.diffLayout === 'split'}

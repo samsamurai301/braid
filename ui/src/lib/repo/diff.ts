@@ -177,6 +177,17 @@ export function selectionPairs(sel: Iterable<string>): [number, number][] {
   return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 }
 
+/** The daemon sent only the start of this hunk (a very long diff). */
+export function isCut(h: Hunk): boolean {
+  let o = 0;
+  let n = 0;
+  for (const l of h.lines) {
+    if (l.k === ' ' || l.k === '-') o++;
+    if (l.k === ' ' || l.k === '+') n++;
+  }
+  return o < h.old_lines || n < h.new_lines;
+}
+
 /** Every changed line of one hunk. */
 export function hunkPairs(f: DiffFile, h: number): [number, number][] {
   const hunk = f.hunks[h];

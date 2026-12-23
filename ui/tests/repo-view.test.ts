@@ -40,6 +40,18 @@ describe('a file’s diff', () => {
     expect(pane({ file: file() })).toContain('Only whitespace changed, and it’s ignored here. Show whitespace changes');
   });
 
+  it('shows the start of a hunk too long to send, and says so on its buttons', () => {
+    const cut = file({
+      status: 'A',
+      truncated: true,
+      hunks: [{ header: '@@ -0,0 +1,7000 @@', old_start: 0, old_lines: 0, new_start: 1, new_lines: 7000, lines: [line('+', 'a', null, 1)] }],
+    });
+    const out = text(render(DiffPane, { props: { shown: { file: cut }, side: 'work' } }).body);
+    expect(out).toContain('Stage the lines shown Discard the lines shown');
+    expect(out).toContain('This diff is long, so only the start is shown.');
+    expect(out).not.toContain('No changes');
+  });
+
   it('names other changes that have no lines', () => {
     expect(pane({ file: file({ status: 'R', orig: 'src/b.ts' }) })).toContain('Renamed, with no change to its content.');
     expect(pane({ file: file({ new_mode: '100755' }) })).toContain('Only the file’s mode changed.');

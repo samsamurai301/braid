@@ -1558,3 +1558,44 @@ fn a_changed_file_type_and_a_conflict_keep_their_own_patches() {
     let c = files.iter().find(|f| f.path == "c.txt").unwrap();
     assert!(c.hunks.is_empty(), "the conflict resolver shows this one");
 }
+
+#[test]
+fn a_hunk_longer_than_the_limit_shows_its_start() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "f.txt", "x\n");
+    commit_all(d, "start");
+    let long: String = (0..7_000).map(|i| format!("line {i}\n")).collect();
+    write(d, "big.txt", &long);
+    let opts = DiffOpts {
+        paths: vec!["big.txt".into()],
+        ..DiffOpts::default()
+    };
+    let cut = repo.diff(&DiffSpec::Work, &opts).unwrap().remove(0);
+    assert!(cut.truncated);
+    assert_eq!(cut.hunks.len(), 1);
+    assert_eq!(cut.hunks[0].lines.len(), braid_git::diff::MAX_LINES);
+    let full = DiffOpts {
+        full: true,
+        ..opts.clone()
+    };
+    let all = repo.diff(&DiffSpec::Work, &full).unwrap().remove(0);
+    assert!(!all.truncated);
+    assert_eq!(all.hunks[0].lines.len(), 7_000);
+
+    // Lines picked in the cut diff still name the same lines.
+    let picked: Vec<(usize, usize)> = (0..3).map(|l| (0, l)).collect();
+    repo.apply_lines(
+        &LinesRequest {
+            path: "big.txt",
+            from: LinesFrom::Work,
+            action: LinesAction::Stage,
+            key: &cut.key,
+            chosen: &picked,
+            context: 3,
+        },
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(index_text(d, "big.txt"), "line 0\nline 1\nline 2");
+}
