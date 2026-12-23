@@ -58,13 +58,10 @@ impl Usage {
     }
 
     /// Whether the person lets Braid read session files: yes, unless
-    /// `usage = false` is in `~/.braid/settings.toml`.
+    /// `usage = false` is in `~/.braid/settings.toml`. A file with a mistake
+    /// in it may say so too, so Braid waits until it can be read.
     pub fn on(&self) -> bool {
-        std::fs::read_to_string(self.home.join("settings.toml"))
-            .ok()
-            .and_then(|t| t.parse::<toml::Table>().ok())
-            .and_then(|t| t.get("usage")?.as_bool())
-            .unwrap_or(true)
+        braid_ws::Settings::load(&self.home).is_ok_and(|s| s.usage.unwrap_or(true))
     }
 
     pub fn start(&self, app: Arc<AppState>) {

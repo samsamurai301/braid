@@ -457,8 +457,15 @@ async fn long_logs_come_a_page_at_a_time() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn usage_isnt_read_when_the_person_says_no() {
-    let lab = Lab::start_with(|home| {
-        std::fs::write(home.join("settings.toml"), "usage = false\n").unwrap();
+    // The second has a mistake after it, which doesn't undo the no.
+    for text in ["usage = false\n", "usage = false\neditor = \n"] {
+        usage_stays_unread(text).await;
+    }
+}
+
+async fn usage_stays_unread(settings: &'static str) {
+    let lab = Lab::start_with(move |home| {
+        std::fs::write(home.join("settings.toml"), settings).unwrap();
     })
     .await;
     lab.respond(&lab.transcript("off"), "msg_1", MODEL, 100);

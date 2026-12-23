@@ -157,7 +157,7 @@
   {:else if !total.requests}
     <p class="msg">
       {#if !data.reading}
-        Reading usage is switched off: <code>usage = false</code> in <code>~/.braid/settings.toml</code>.
+        Braid isn’t reading usage: <code>~/.braid/settings.toml</code> says <code>usage = false</code>, or has a mistake in it.
       {:else if data.elsewhere}
         No agent worked in this workspace {days === 1 ? 'today' : `in the last ${days} days`}. Elsewhere on this machine: {spent(data.elsewhere)}.
       {:else}

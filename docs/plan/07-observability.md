@@ -21,7 +21,7 @@ Braid already knows who wrote each line and where every agent is working. This p
 3. **Missing is not zero.** A session whose file can't be read shows no usage, not 0. A model without a known price shows tokens and "no price known", and a total that leaves it out says so.
 4. **Counted once.** Agents repeat usage: Claude Code writes the same response's usage on every content block, and a resumed or forked session copies its history. Each response is keyed, so it counts once however many files hold it.
 5. **Nothing is sent anywhere.** Prices ship with Braid; there is no price lookup. `~/.braid/prices.toml` adds or replaces prices.
-6. **It can be switched off.** `usage = false` in `~/.braid/settings.toml` stops Braid opening session files for usage.
+6. **It can be switched off.** `usage = false` in `~/.braid/settings.toml` stops Braid opening session files for usage, and so does a settings file it can't read.
 7. **Hooks stay under 20 ms.** Everything here runs after the reply, on the agents' worker thread or later.
 
 ## O1 · Usage and cost

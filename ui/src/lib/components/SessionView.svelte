@@ -430,7 +430,7 @@
         {:else if !detail}
           <p class="msg" role="status">Reading…</p>
         {:else if !detail.reading && !detail.models.length}
-          <p class="msg">Reading usage is switched off: <code>usage = false</code> in <code>~/.braid/settings.toml</code>.</p>
+          <p class="msg">Braid isn’t reading usage: <code>~/.braid/settings.toml</code> says <code>usage = false</code>, or has a mistake in it.</p>
         {:else if !detail.models.length}
           <p class="msg">Braid has read no usage for this session. Its own session file may be gone, or it hasn’t answered yet.</p>
         {:else}

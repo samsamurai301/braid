@@ -16,6 +16,8 @@ pub struct Settings {
     /// The editor files open in: one Braid knows (`code`, `zed`…), or a
     /// command, with `{file}` and `{line}` in it. None: Braid picks.
     pub editor: Option<String>,
+    /// False: Braid doesn't open the agents' session files to count usage.
+    pub usage: Option<bool>,
 }
 
 impl Settings {
