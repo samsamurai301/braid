@@ -71,7 +71,7 @@ Every authorship claim carries a grade: A captured, B observed, C imported, D we
 
 #### Lenses
 
-Lens scales run `lens-1` to `lens-5`, one hue, light to dark, so more always means darker. Every lens shows its legend and a one-line note on how it is measured.
+Lens scales run `lens-1` to `lens-5`, one hue, light to dark, so more always means darker (lighter on the dark theme). Every lens shows its legend and a one-line note on how it is measured.
 
 #### Type
 
@@ -282,7 +282,8 @@ One agent session in one worktree, as shown in the fleet panel: tool and task, w
 
 - Markup: `article.bd-session` with a `header` (marker, task name, state badge), `.bd-where` (repo and worktree), `.bd-files` (up to three paths, then "+n more") and a `footer` (added and removed lines, elapsed time).
 - The consumer provides the session, its worktree, its state and its counts.
-- Clicking the card selects the session on the map; it never opens the agent itself.
+- Clicking the card opens the session's page and shows it on the map; it never opens the agent itself.
+- Usage goes in the footer as an estimate (`est. $0.42`), and an overlap gets a badge that opens it in the inbox.
 
 ### InboxItem
 

@@ -1,6 +1,6 @@
 # Braid · Phase 7 — AI observability
 
-Status: O1 to O5 built in the daemon, 23 Dec 2026; the UI is next. Decision record: `docs/adr/0014-agent-observability.md`. Runs in parallel with closing the gaps in `06-git-client.md`.
+Status: O1 to O6 built, daemon and UI, 23 Dec 2026, and looked at in the running app over a month of made-up sessions. Not done: used on a real repo for a day, by someone running several agents. Decision record: `docs/adr/0014-agent-observability.md`. Runs in parallel with closing the gaps in `06-git-client.md`.
 
 ## Summary
 
@@ -94,7 +94,21 @@ Colours each file by how recently an agent touched it: the last 5 minutes, 30 mi
 
 A **Usage** tab in the agents panel: today, 7 and 30 days; tokens and estimate per day, split by model, repo or agent; the sessions that used most; and what came of it (lines committed). Empty, partial and unpriced states are written out in words. Charts have a table behind them.
 
+The columns are one hue, the lens scale's. The design system's other hues already say who wrote a line or what state something is in, so a split doesn't colour its parts: picking a row highlights its share of each day, and its words name it.
+
 **Accepted when** the numbers equal the sum of their sessions, days follow the person's own time zone, and every chart can be read from the keyboard and by a screen reader.
+
+## Where it is in the app
+
+| Place | What it adds |
+| --- | --- |
+| Agents panel (`A`) | Inbox: overlaps first, then what waits on you. Fleet: usage and overlaps on each card. Usage (`U`) |
+| A session's page | From its card, its marker, a commit or the Usage tab. Timeline, Files, Commits and Usage; Escape goes back to where it was opened from |
+| Map | The Agents lens (`3`); a ring and a chip with the word on regions in an overlap; a ring on the markers of agents in a conflict |
+| Details (`I`) | A region's overlaps, and which agents wrote in it in the last 24 hours |
+| Repository | A commit's details name its sessions, with the evidence grade |
+
+The browser tests are in `ui/e2e/observe.spec.ts`.
 
 ## Wire types
 
