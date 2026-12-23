@@ -350,3 +350,51 @@ async fn a_rename_is_unstaged_and_stashed_whole() {
     assert_eq!(d.read("old name.txt"), "one\ntwo\nthree\nfour\n");
     assert_eq!(d.dirt(), "M  other.txt");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_with_brackets_is_that_file_only() {
+    let d = Daemon::start().await;
+    // How Next.js and SvelteKit name routes; to git, `[id].tsx` is also a
+    // pattern that matches `i.tsx`.
+    d.commit("app/[id].tsx", "one\n", "a route");
+    d.commit("app/i.tsx", "one\n", "a page");
+    let change = |d: &Daemon| {
+        d.write("app/[id].tsx", "two\n");
+        d.write("app/i.tsx", "two\n");
+    };
+    let only = json!({ "paths": ["app/[id].tsx"] });
+    let staged = |d: &Daemon| d.git(&["diff", "--cached", "--name-only"]);
+
+    change(&d);
+    d.ok("stage", only.clone()).await;
+    assert_eq!(staged(&d), "app/[id].tsx");
+    d.ok("stage", json!({ "paths": ["app/i.tsx"] })).await;
+    d.ok("unstage", only.clone()).await;
+    assert_eq!(staged(&d), "app/i.tsx");
+    d.ok("unstage", json!({ "paths": ["app/i.tsx"] })).await;
+
+    d.ok("discard", only.clone()).await;
+    assert_eq!(
+        (d.read("app/[id].tsx"), d.read("app/i.tsx")),
+        ("one\n".into(), "two\n".into())
+    );
+
+    change(&d);
+    d.ok(
+        "stash/push",
+        json!({ "message": "", "paths": ["app/[id].tsx"] }),
+    )
+    .await;
+    assert_eq!(
+        (d.read("app/[id].tsx"), d.read("app/i.tsx")),
+        ("one\n".into(), "two\n".into())
+    );
+
+    let before = d.tip("HEAD~2");
+    d.ok(
+        "reset-file",
+        json!({ "path": "app/[id].tsx", "rev": before }),
+    )
+    .await;
+    assert!(!d.web.join("app/[id].tsx").exists() && d.web.join("app/i.tsx").exists());
+}

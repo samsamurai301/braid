@@ -225,6 +225,7 @@ impl Repo {
         let old = format!("HEAD:{was}");
         let index = format!(":{path}");
         let mut args = vec![
+            "--literal-pathspecs",
             "diff",
             "--unified=0",
             "--no-color",

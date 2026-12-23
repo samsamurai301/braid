@@ -149,6 +149,29 @@ impl Repo {
         self.write(args, input, live)?.check(self, args)
     }
 
+    /// Runs `args` on exactly these paths. A path from Braid is a file's
+    /// name, never a pattern: without this `app/[id].tsx` also means
+    /// `app/i.tsx` to git, and a discard would take both.
+    fn on_paths(
+        &self,
+        args: &[&str],
+        paths: impl IntoIterator<Item = impl AsRef<str>>,
+        live: Live<'_>,
+    ) -> Result<Output> {
+        let paths: Vec<_> = paths.into_iter().collect();
+        // Without paths, git's own steps may use patterns: a stash clears
+        // untracked files with `git clean :/`.
+        let mut argv = if paths.is_empty() {
+            Vec::new()
+        } else {
+            vec!["--literal-pathspecs"]
+        };
+        argv.extend(args);
+        argv.push("--");
+        argv.extend(paths.iter().map(AsRef::as_ref));
+        self.write_checked(&argv, None, live)
+    }
+
     /// Turns the end of a command that may stop on conflicts into an
     /// outcome: conflicts are a stop, any other failure an error.
     fn settle(&self, out: Output, args: &[&str]) -> Result<Outcome> {
@@ -194,11 +217,7 @@ impl Repo {
         if paths.is_empty() && !all {
             return Err(Error::Invalid("Nothing to stage.".into()));
         }
-        let mut args = vec!["add", "-A", "--"];
-        if !all {
-            args.extend(paths.iter().map(String::as_str));
-        }
-        let out = self.write_checked(&args, None, live)?;
+        let out = self.on_paths(&["add", "-A"], if all { &[] } else { paths }, live)?;
         self.done(out)
     }
 
@@ -208,22 +227,16 @@ impl Repo {
             return Err(Error::Invalid("Nothing to unstage.".into()));
         }
         let born = self.head()?.sha.is_some();
-        let mut args: Vec<&str> = if born {
-            vec!["restore", "--staged", "--"]
+        let args: &[&str] = if born {
+            &["restore", "--staged"]
         } else {
-            vec!["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"]
+            &["rm", "--cached", "-r", "-q", "--ignore-unmatch"]
         };
-        let paths: Vec<String> = self
-            .old_names(paths)?
-            .into_iter()
-            .chain(paths.to_vec())
-            .collect();
-        if all {
-            args.push(".");
+        let out = if all {
+            self.on_paths(args, ["."], live)?
         } else {
-            args.extend(paths.iter().map(String::as_str));
-        }
-        let out = self.write_checked(&args, None, live)?;
+            self.on_paths(args, self.old_names(paths)?.iter().chain(paths), live)?
+        };
         self.done(out)
     }
 
@@ -298,9 +311,9 @@ impl Repo {
         }
         let mut text = String::new();
         if !tracked.is_empty() {
-            let mut args = vec!["restore", "--worktree", "--"];
-            args.extend(tracked);
-            text = self.write_checked(&args, None, live)?.text;
+            text = self
+                .on_paths(&["restore", "--worktree"], tracked, live)?
+                .text;
         }
         Ok(Outcome {
             ok: true,
@@ -846,17 +859,13 @@ impl Repo {
         let sha = self.commit_sha(rev)?;
         let out = if self.exists_at(&sha, path)? {
             let source = format!("--source={sha}");
-            self.write_checked(
-                &["restore", &source, "--staged", "--worktree", "--", path],
-                None,
+            self.on_paths(
+                &["restore", &source, "--staged", "--worktree"],
+                [path],
                 live,
             )?
         } else {
-            self.write_checked(
-                &["rm", "-q", "-f", "--ignore-unmatch", "--", path],
-                None,
-                live,
-            )?
+            self.on_paths(&["rm", "-q", "-f", "--ignore-unmatch"], [path], live)?
         };
         self.done(out)
     }
@@ -972,7 +981,7 @@ impl Repo {
             return Err(Error::Invalid(format!("{path} has no conflict.")));
         }
         if delete {
-            let out = self.write_checked(&["rm", "-q", "--", path], None, live)?;
+            let out = self.on_paths(&["rm", "-q"], [path], live)?;
             return self.done(out);
         }
         if let Some(take) = take {
@@ -980,7 +989,7 @@ impl Repo {
                 Take::Ours => "--ours",
                 Take::Theirs => "--theirs",
             };
-            self.write_checked(&["checkout", side, "--", path], None, live)?;
+            self.on_paths(&["checkout", side], [path], live)?;
         } else if let Some(content) = content {
             let full = self.root().join(path);
             std::fs::write(&full, content)
@@ -988,7 +997,7 @@ impl Repo {
         } else {
             return Err(Error::Invalid("Choose a side or give the result.".into()));
         }
-        let out = self.write_checked(&["add", "--", path], None, live)?;
+        let out = self.on_paths(&["add"], [path], live)?;
         self.done(out)
     }
 
@@ -1010,21 +1019,16 @@ impl Repo {
         if opts.keep_index {
             args.push("--keep-index");
         }
-        args.push("--");
         // git stashes paths it finds in the index, where a staged deletion
         // isn't: the old name of a rename goes back there first.
         let olds = self.old_names(&opts.paths)?;
         if !olds.is_empty() {
-            let mut back = vec!["restore", "--staged", "--"];
-            back.extend(olds.iter().map(String::as_str));
-            self.write_checked(&back, None, live)?;
+            self.on_paths(&["restore", "--staged"], &olds, live)?;
         }
-        args.extend(opts.paths.iter().chain(&olds).map(String::as_str));
-        let out = self.write_checked(&args, None, live);
+        let out = self.on_paths(&args, opts.paths.iter().chain(&olds), live);
         if out.is_err() && !olds.is_empty() {
-            let mut again = vec!["rm", "--cached", "-q", "--ignore-unmatch", "--"];
-            again.extend(olds.iter().map(String::as_str));
-            self.write_checked(&again, None, Live::quiet())?;
+            let again = ["rm", "--cached", "-q", "--ignore-unmatch"];
+            self.on_paths(&again, &olds, Live::quiet())?;
         }
         let out = out?;
         self.done(out)
