@@ -107,12 +107,6 @@
     app.repoCommit = null;
   });
 
-  // A `repo` frame for this repo: fetch again.
-  $effect(() => {
-    const p = app.repoPulse;
-    if (p.n && p.repo === app.repo) repo.pulse();
-  });
-
   /** The stash picked in the graph: its changes need its own view, as its
    * untracked files are in no commit of the list. */
   const stashed = $derived(repo.stashAt(repo.selected));
@@ -136,7 +130,12 @@
 
   onMount(() => {
     void tick().then(() => document.querySelector<HTMLElement>('.commits [role="listbox"], .tree')?.focus());
-    const touched = (id: string): void => tabs.touch(id);
+    // Every frame, as it comes: going back to a repo reads it anyway, and
+    // is no reason to read it once more for a frame seen before.
+    const touched = (id: string): void => {
+      tabs.touch(id);
+      if (id === app.repo) repo.pulse();
+    };
     app.repoListeners.add(touched);
     app.repoFind = { actions: findActions, things: findThings };
     return () => {

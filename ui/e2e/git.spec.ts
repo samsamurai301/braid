@@ -232,6 +232,28 @@ test('stage one line, commit it, then amend with the rest', async ({ page }) => 
   expect(lab.git('lines', 'status', '--porcelain')).toBe('');
 });
 
+test('going back to a repo reads it once', async ({ page }) => {
+  await open(page, 'conflict');
+  const tab = (name: string): Locator =>
+    page.getByRole('tablist', { name: 'Repos in this workspace' }).getByRole('tab', { name: new RegExp(`^${name}\\b`) });
+  // Something changes in the repo shown, so there is a frame to react to.
+  lab.git('conflict', 'branch', '-f', 'seen', 'main');
+  await expect(page.getByRole('tree').getByRole('treeitem', { name: /^seen\b/ })).toBeVisible({ timeout: 10_000 });
+  const logs: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/log?')) logs.push(r.url());
+  });
+  // A busy machine can bring a frame of its own now and then, not each time.
+  await expect(async () => {
+    await tab('sharing').click();
+    await page.waitForTimeout(600);
+    logs.length = 0;
+    await tab('conflict').click();
+    await page.waitForTimeout(600);
+    expect(logs).toHaveLength(1);
+  }).toPass({ timeout: 15_000 });
+});
+
 test('stash everything, then pop it', async ({ page }) => {
   await open(page, 'stashing', 'dark');
   await page.getByRole('button', { name: 'Stash', exact: true }).click();
