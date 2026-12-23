@@ -282,12 +282,14 @@ async fn time<T>(
     let mut last = f().await;
     reset();
     let mut all = Vec::new();
-    let mut commands = 0;
+    // The fewest: what the daemon sees to after a slow read runs beside the
+    // next one, and is counted with it.
+    let mut commands = u64::MAX;
     for _ in 0..9 {
         let (t, before) = (Instant::now(), commands_run());
         last = f().await;
         all.push(t.elapsed());
-        commands = commands_run() - before;
+        commands = commands.min(commands_run() - before);
         reset();
     }
     into.push(Took::of(what, budget, commands, all));
@@ -392,11 +394,12 @@ async fn measure(size: &Size) -> Vec<Took> {
 
     // The list's own budget has to hold all of it.
     let mut opens = Vec::new();
-    let before = commands_run();
+    let mut commands = u64::MAX;
     for _ in 0..9 {
+        let before = commands_run();
         opens.push(open(&d).await);
+        commands = commands.min(commands_run() - before);
     }
-    let commands = (commands_run() - before) / 9;
     took.push(Took::of(
         "opening a repo: the list, HEAD's commit and its diff",
         150,
