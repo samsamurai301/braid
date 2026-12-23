@@ -124,15 +124,30 @@ export interface SbsRow {
   right: Side | null;
 }
 
-/** How many rows of each hunk are drawn when `drawn` are in all, from the
- * top. */
-export function rowsDrawn(sizes: number[], drawn: number): number[] {
-  let left = drawn;
+/** Some rows of a hunk, drawn together. */
+export interface RowBlock {
+  from: number;
+  to: number;
+  /** How many rows come before it in the whole diff. */
+  at: number;
+}
+
+/** Each hunk's rows in blocks of `size`: a block the browser needn't show
+ * costs it nothing, and one that is drawn isn't gone through again. */
+export function rowBlocks(sizes: number[], size: number): RowBlock[][] {
+  let at = 0;
   return sizes.map((n) => {
-    const some = Math.min(n, Math.max(0, left));
-    left -= n;
-    return some;
+    const out: RowBlock[] = [];
+    for (let from = 0; from < n; from += size) out.push({ from, to: Math.min(n, from + size), at: at + from });
+    at += n;
+    return out;
   });
+}
+
+/** Whether two reads of a file's diff show the same. A submodule's says
+ * more than its lines do. */
+export function sameDiff(a: DiffFile, b: DiffFile): boolean {
+  return a.key === b.key && a.path === b.path && a.status === b.status && a.truncated === b.truncated && !a.submodule && !b.submodule;
 }
 
 /** Rows for side by side: context on both sides, removed lines on the left

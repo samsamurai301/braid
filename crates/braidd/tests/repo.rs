@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -241,6 +242,50 @@ async fn reads_come_in_the_planned_shapes() {
         .call("GET", &d.url("diff?from=commit&sha=--output=/tmp/x"), None)
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// The app reads a repo again after each change. If a read were a change
+/// too, as Linux tells of every file git opens, it would never end.
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_a_repo_is_not_a_change_to_it() {
+    let d = Daemon::start().await;
+    std::fs::write(d.web.join("src/cart.ts"), "a\nB\nc\nd\n").unwrap();
+    let mut events = d.app.repos.events.subscribe();
+    // How many changes come before it has been quiet for a while.
+    let mut settle = async || {
+        let mut n = 0;
+        let quiet = Duration::from_millis(1000);
+        while let Ok(e) = tokio::time::timeout(quiet, events.recv()).await {
+            n += usize::from(matches!(e, Ok(RepoEvent::Changed { .. })));
+            assert!(n < 12, "the repo keeps changing by itself");
+        }
+        n
+    };
+    let read = async || {
+        for what in [
+            "state",
+            "status",
+            "refs",
+            "log?limit=500",
+            "diff?from=work",
+            "diff?from=work&path=src/cart.ts",
+            "blame?path=src/cart.ts",
+        ] {
+            d.get(what).await;
+        }
+    };
+    settle().await;
+    // A first slow status may have git note once what it found.
+    read().await;
+    settle().await;
+    read().await;
+    assert_eq!(settle().await, 0);
+
+    std::fs::write(d.web.join("src/cart.ts"), "a\nB\nc\n").unwrap();
+    assert!(
+        settle().await > 0,
+        "a save is one (does this machine tell?)"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

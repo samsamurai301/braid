@@ -7,6 +7,7 @@
   import { discard, push, stashPush } from '../actions.ts';
   import { failure, newActivity } from '../api.ts';
   import { aiMessage, cancelAi, installedAgents } from '../extras.ts';
+  import { sameDiff } from '../diff.ts';
   import { listMove } from '../keys.ts';
   import { joinMessage, messageGap, pastMessages, recentMessages, rememberMessage, splitMessage, startOf, unwritten } from '../message.ts';
   import { changeMenu, changesMenu } from '../menus.ts';
@@ -88,7 +89,11 @@
     api
       .diff({ from: c.from, path: c.path, orig: untrack(() => renamedFrom(repo.files, c.path, c.from)), ...q })
       .then((d) => {
-        if (!gone) shown = { path: c.path, from: c.from, file: d.files.find((f) => f.path === c.path) ?? d.files[0] ?? null };
+        if (gone) return;
+        const file = d.files.find((f) => f.path === c.path) ?? d.files[0] ?? null;
+        // Read again with nothing new in it: a long one isn't drawn again.
+        if (file && shown?.file && shown.path === c.path && shown.from === c.from && sameDiff(shown.file, file)) return;
+        shown = { path: c.path, from: c.from, file };
       })
       .catch((e: unknown) => {
         if (!gone) diffError = failure(e).message;

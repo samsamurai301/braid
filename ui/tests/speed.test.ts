@@ -2,7 +2,7 @@ import { render } from 'svelte/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import CommitList from '../src/lib/repo/components/CommitList.svelte';
 import DiffView from '../src/lib/repo/components/DiffView.svelte';
-import { rowsDrawn } from '../src/lib/repo/diff.ts';
+import { rowBlocks, sameDiff } from '../src/lib/repo/diff.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import type { DiffFile, DiffLine, Hunk, LogCommit } from '../src/lib/repo/types.ts';
 
@@ -26,27 +26,36 @@ describe('long lists and diffs', () => {
   it('draw the start of a 5,000-line diff first, with room for the rest', () => {
     const long = file(hunk(250, 1), hunk(4750, 400));
     const inline = render(DiffView, { props: { file: long } }).body;
-    expect(count(inline, /data-line="/g)).toBe(300);
-    expect(inline).toContain('data-line="1:49"');
-    expect(inline).toContain(`style="height: ${(4750 - 50) * 20}px;"`);
+    expect(count(inline, /data-line="/g)).toBe(450);
+    expect(inline).toContain('data-line="1:199"');
+    const kept = [...inline.matchAll(/min-height: (\d+)px/g)].reduce((n, m) => n + Number(m[1]), 0);
+    expect(kept).toBe((4750 - 200) * 20);
     expect(inline).toContain('aria-busy="true"');
     // Both hunks have their header: n and N reach either.
     expect(count(inline, /data-hunk="/g)).toBe(2);
     repo.diffLayout = 'split';
     const split = render(DiffView, { props: { file: long } }).body;
-    expect(count(split, /class="srow/g)).toBe(300);
+    expect(count(split, /class="srow/g)).toBeLessThan(500);
+    expect(count(split, /class="srow/g)).toBeGreaterThan(300);
     // A short one is whole at once.
     repo.diffLayout = 'inline';
     const short = render(DiffView, { props: { file: file(hunk(120, 1)) } }).body;
     expect(count(short, /data-line="/g)).toBe(120);
     expect(short).toContain('aria-busy="false"');
-    expect(short).not.toContain('class="rest');
+    expect(short).not.toContain('min-height');
   });
 
-  it('share the rows drawn out over the hunks, from the top', () => {
-    expect(rowsDrawn([250, 4750], 300)).toEqual([250, 50]);
-    expect(rowsDrawn([250, 4750, 3], 200)).toEqual([200, 0, 0]);
-    expect(rowsDrawn([2, 3], 600)).toEqual([2, 3]);
+  it('come in blocks, counted from the top of the diff', () => {
+    const at = (sizes: number[]): string[] => rowBlocks(sizes, 100).map((of) => of.map((x) => `${x.from}-${x.to}@${x.at}`).join(' '));
+    expect(at([250, 100, 0, 3])).toEqual(['0-100@0 100-200@100 200-250@200', '0-100@250', '', '0-3@350']);
+  });
+
+  it('are left as they are when a diff read again says the same', () => {
+    const a = file(hunk(3, 1));
+    expect(sameDiff(a, { ...a, hunks: [...a.hunks] })).toBe(true);
+    expect(sameDiff(a, { ...a, key: 'other' })).toBe(false);
+    // All of it now, after its start.
+    expect(sameDiff({ ...a, truncated: true }, a)).toBe(false);
   });
 
   it('keep only the commits in view in the page', () => {
