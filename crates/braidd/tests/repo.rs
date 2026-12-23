@@ -925,3 +925,45 @@ async fn a_merge_lists_its_files_against_the_parent_asked_for() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+/// `~/…` for a folder, without writing to the person's home folder: up
+/// from home to the root, then down.
+fn from_home(path: &Path) -> String {
+    let home = std::fs::canonicalize(std::env::var("HOME").unwrap()).unwrap();
+    let up = "../".repeat(home.components().count() - 1);
+    format!(
+        "~/{up}{}",
+        path.display().to_string().trim_start_matches('/')
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn create_and_clone_take_a_path_from_home() {
+    let d = Daemon::start().await;
+    let root = d.web.parent().unwrap().to_path_buf();
+    let fresh = root.join("fresh");
+    let (status, v) = d
+        .call(
+            "POST",
+            "/v1/init",
+            Some(json!({ "path": from_home(&fresh), "ws": d.ws })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["path"], fresh.display().to_string(), "said plainly");
+    assert_eq!(v["added"], true);
+    let (status, v) = d
+        .call(
+            "POST",
+            "/v1/clone",
+            Some(json!({ "url": d.web.display().to_string(), "into": from_home(&root), "name": "copy", "ws": d.ws })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["path"], root.join("copy").display().to_string());
+    let (status, v) = d
+        .call("POST", "/v1/init", Some(json!({ "path": "fresh2" })))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v["error"].as_str().unwrap().contains('~'), "{v}");
+}

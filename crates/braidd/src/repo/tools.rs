@@ -563,13 +563,10 @@ pub struct InitIn {
 }
 
 pub async fn init(State(app): State<Arc<AppState>>, Json(b): Json<InitIn>) -> Response {
-    let path = PathBuf::from(b.path.trim());
-    if !path.is_absolute() {
-        return err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose a folder by its full path.",
-        );
-    }
+    let path = match crate::folders::typed_path(&b.path) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    };
     if path.join(".git").exists() {
         return err(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -580,6 +577,7 @@ pub async fn init(State(app): State<Arc<AppState>>, Json(b): Json<InitIn>) -> Re
     let made = tokio::task::spawn_blocking(move || braid_git::remote::init(&p)).await;
     match made {
         Ok(Ok(())) => {
+            let path = path.canonicalize().unwrap_or(path);
             let added = match b.ws {
                 Some(ws) => super::writes::add_to_workspace(&app, &ws, &path).await,
                 None => false,

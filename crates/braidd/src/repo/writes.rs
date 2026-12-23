@@ -2,7 +2,6 @@
 //! activity panel) and what it will move (for undo), then runs through
 //! [`run_write`].
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Json;
@@ -1388,13 +1387,10 @@ pub struct CloneIn {
 }
 
 pub async fn clone(State(app): State<Arc<AppState>>, Json(b): Json<CloneIn>) -> Response {
-    let into = PathBuf::from(b.into.trim());
-    if !into.is_absolute() {
-        return err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose a folder by its full path.",
-        );
-    }
+    let into = match crate::folders::typed_path(&b.into) {
+        Ok(p) => p.canonicalize().unwrap_or(p),
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    };
     let ws = b.ws.unwrap_or_default();
     let act = app.repos.activities.start(
         &app.repos.events,
