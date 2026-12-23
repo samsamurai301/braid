@@ -50,7 +50,7 @@ Faults:
 - [x] **R3** A merge's details against its second parent list the first parent's files, and an unchanged file loads forever. (test: `a_merge_lists_its_files_against_the_parent_asked_for`; the empty diff: `says it is loading only until braidd answers`)
 - [x] **R4** A file with only whitespace changes, with whitespace ignored, loads forever or says "Pick a file". (test: `says only whitespace changed, and offers to show it` in repo-view.test.ts)
 - [x] **R5** Raw entries and patches are paired by position; pair them by path. (test: `patches_pair_with_files_by_path_not_by_position`, `a_changed_file_type_and_a_conflict_keep_their_own_patches`)
-- [ ] **R6** SVG diffs show a broken image and hide the text and line staging.
+- [x] **R6** SVG diffs show a broken image and hide the text and line staging. (test: `shows an SVG as an image and as text with line staging`, `gives an SVG to <img> as inert data, bytes intact`; braidd still never serves one as a document: `svg_is_never_served_as_a_document`)
 - [x] **R7** A single hunk over 5,000 lines (any big new file) is cut to nothing and reads "No changes". (test: `a_hunk_longer_than_the_limit_shows_its_start`)
 - [ ] **R8** "Create a repository" accepts `~/…` and the daemon refuses it.
 - [ ] **R9** Repo tabs show a stale branch, and only the active tab shows changes. Status for every repo of the workspace, kept fresh.

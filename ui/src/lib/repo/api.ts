@@ -3,6 +3,7 @@
 // worktree, ?wt=<path>.
 
 import { api, ApiError, currentToken } from '../api.ts';
+import { isSvgPath } from './diff.ts';
 import type {
   Activity,
   AgentId,
@@ -76,6 +77,15 @@ export function diffParams(q: DiffQuery): Record<string, Param> {
     context: q.context,
     full: q.full,
   };
+}
+
+/** An SVG as a data URL for an <img>. braidd serves SVG as plain bytes
+ * because one can carry script: an <img> never runs it, and a data URL
+ * opened in a tab of its own has no access to Braid's origin. */
+export function svgUrl(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:image/svg+xml;base64,${btoa(s)}`;
 }
 
 export class RepoApi {
@@ -203,13 +213,14 @@ export class RepoApi {
     return res.text();
   }
 
-  /** A file's bytes at a revision, in the index (`INDEX`) or on disk
-   * (`WORK`), as an object URL for an <img>. The caller revokes it. */
+  /** An image at a revision, in the index (`INDEX`) or on disk (`WORK`),
+   * as a URL for an <img>. The caller revokes it. */
   async blob(rev: string, path: string): Promise<string> {
     const res = await fetch(this.url('blob', { rev, path }), {
       headers: { authorization: `Bearer ${currentToken() ?? ''}` },
     });
     if (!res.ok) throw new ApiError(res.status, `Braid couldn’t read ${path} at ${rev}.`);
+    if (isSvgPath(path)) return svgUrl(new Uint8Array(await res.arrayBuffer()));
     return URL.createObjectURL(await res.blob());
   }
 }

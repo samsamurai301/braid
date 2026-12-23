@@ -6,7 +6,7 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { discard as discardFiles } from '../actions.ts';
   import {
     countLines,
@@ -60,7 +60,12 @@
   let find = $state('');
   let findAt = $state(0);
   let body = $state<HTMLElement>();
-  let images = $state<{ old: string | null; new: string | null; error: string | null }>({ old: null, new: null, error: null });
+  let images = $state<{ old: string | null; new: string | null; loading: boolean; error: string | null }>({
+    old: null,
+    new: null,
+    loading: true,
+    error: null,
+  });
   let imageMode = $state<'side' | 'swipe' | 'onion'>('side');
   let swipe = $state(50);
   let onion = $state(50);
@@ -85,24 +90,27 @@
     findAt = 0;
   });
 
+  /** Changes only when the pictures do, not on every refresh. */
+  const imageKey = $derived(showImage ? [file.key, file.path, oldRev, newRev].join('\n') : null);
+
   // Image diffs fetch both sides' bytes.
   $effect(() => {
-    if (!showImage || !repo.api) return;
     const api = repo.api;
-    const oldPath = file.orig ?? file.path;
-    const wantOld = file.status !== 'A' && oldRev;
-    const wantNew = file.status !== 'D' && newRev;
+    if (!imageKey || !api) return;
+    const { path, orig, status } = untrack(() => file);
+    const wantOld = status !== 'A' && oldRev;
+    const wantNew = status !== 'D' && newRev;
     let gone = false;
     const urls: string[] = [];
-    images = { old: null, new: null, error: null };
-    void Promise.all([wantOld ? api.blob(oldRev as string, oldPath) : null, wantNew ? api.blob(newRev as string, file.path) : null])
+    images = { old: null, new: null, loading: true, error: null };
+    void Promise.all([wantOld ? api.blob(oldRev as string, orig ?? path) : null, wantNew ? api.blob(newRev as string, path) : null])
       .then(([o, n]) => {
         if (o) urls.push(o);
         if (n) urls.push(n);
-        if (!gone) images = { old: o, new: n, error: null };
+        if (!gone) images = { old: o, new: n, loading: false, error: null };
       })
       .catch(() => {
-        if (!gone) images = { old: null, new: null, error: 'Braid couldn’t load this image.' };
+        if (!gone) images = { old: null, new: null, loading: false, error: 'Braid couldn’t load this image.' };
       });
     return () => {
       gone = true;
@@ -438,6 +446,8 @@
       <div class="images">
         {#if images.error}
           <p class="info">{images.error}</p>
+        {:else if images.loading}
+          <p class="info">Loading the image…</p>
         {:else}
           <span class="seg" role="group" aria-label="Image comparison">
             {#each [['side', 'Side by side'], ['swipe', 'Swipe'], ['onion', 'Onion skin']] as [id, name] (id)}
@@ -474,8 +484,10 @@
           {/if}
         {/if}
       </div>
-    {:else if file.binary}
-      <p class="info">Binary file: no text to compare.</p>
+    {/if}
+    <!-- An SVG is an image and text: its lines follow the picture. -->
+    {#if file.binary}
+      {#if !showImage}<p class="info">Binary file: no text to compare.</p>{/if}
     {:else if !file.hunks.length}
       <EmptyDiff {file} />
     {:else}

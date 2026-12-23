@@ -282,6 +282,8 @@ export function markMatches(text: string, needle: string): { text: string; hit: 
 
 const IMAGE = /\.(png|jpe?g|gif|bmp|webp|svg|ico|avif)$/i;
 export const isImagePath = (p: string): boolean => IMAGE.test(p);
+/** The one image format that is text too: shown as both. */
+export const isSvgPath = (p: string): boolean => /\.svg$/i.test(p);
 
 /** Why a file listed as changed has no lines to show, and whether showing
  * whitespace would bring some back. `file` is null when git left the file

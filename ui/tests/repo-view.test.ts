@@ -1,6 +1,7 @@
 // What the Repository view's components draw, rendered to HTML.
 import { render } from 'svelte/server';
 import { afterEach, describe, expect, it } from 'vitest';
+import { svgUrl } from '../src/lib/repo/api.ts';
 import DiffPane from '../src/lib/repo/components/DiffPane.svelte';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import type { DiffFile, DiffLine } from '../src/lib/repo/types.ts';
@@ -50,6 +51,24 @@ describe('a file’s diff', () => {
     expect(out).toContain('Stage the lines shown Discard the lines shown');
     expect(out).toContain('This diff is long, so only the start is shown.');
     expect(out).not.toContain('No changes');
+  });
+
+  it('shows an SVG as an image and as text with line staging', () => {
+    const svg = { ...oneLine, path: 'logo.svg', image: true };
+    const out = text(render(DiffPane, { props: { shown: { file: svg }, side: 'work', oldRev: 'INDEX', newRev: 'WORK' } }).body);
+    expect(out).toContain('Loading the image…');
+    expect(out).toContain('@@ -1 +1 @@ Stage hunk Discard hunk');
+    // A real image has no text to show.
+    const png = file({ path: 'logo.png', image: true, binary: true });
+    expect(text(render(DiffPane, { props: { shown: { file: png } } }).body)).not.toMatch(/Binary file|same on both/);
+  });
+
+  it('gives an SVG to <img> as inert data, bytes intact', () => {
+    const bytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><title>é</title></svg>');
+    const url = svgUrl(bytes);
+    expect(url.startsWith('data:image/svg+xml;base64,')).toBe(true);
+    expect([...atob(url.split(',')[1] ?? '')].map((c) => c.charCodeAt(0))).toEqual([...bytes]);
+    expect(svgUrl(new Uint8Array(100_000)).length).toBeGreaterThan(130_000);
   });
 
   it('names other changes that have no lines', () => {
