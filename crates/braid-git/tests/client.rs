@@ -2541,3 +2541,26 @@ fn a_quick_edit_of_the_same_size_is_in_the_copy_for_undo_too() {
     let patch = repo.patch(&DiffSpec::Work, &[]).unwrap();
     assert!(String::from_utf8(patch).unwrap().contains("+two"));
 }
+
+#[test]
+fn commits_from_the_seventies_have_children_too() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    let mut made = Vec::new();
+    for at in ["@1000 +0000", "@2000 +0000"] {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(["commit", "-q", "--allow-empty", "-m", at])
+            .env("GIT_AUTHOR_DATE", at)
+            .env("GIT_COMMITTER_DATE", at)
+            .status()
+            .unwrap();
+        assert!(out.success());
+        made.push(git(d, &["rev-parse", "HEAD"]));
+    }
+    assert_eq!(
+        repo.children_of(&made[0], 1000, 1000).unwrap(),
+        [made[1].clone()]
+    );
+}

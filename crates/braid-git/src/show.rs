@@ -199,7 +199,8 @@ impl Repo {
     pub fn children_of(&self, sha: &str, since: i64, scan: usize) -> Result<Vec<String>> {
         let sha = self.commit_sha(sha)?;
         let max = format!("--max-count={scan}");
-        let since = format!("--since={}", (since - 86_400).max(0));
+        // Not `--since`, which takes a small number for a day or a year.
+        let since = format!("--max-age={}", (since - 86_400).max(0));
         let out = self.run(&["rev-list", "--all", "--parents", &since, &max, "--"])?;
         Ok(String::from_utf8_lossy(&out)
             .lines()
