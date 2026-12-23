@@ -248,9 +248,19 @@ pub fn turns(rows: &[LoggedRow], over: Option<i64>) -> Vec<Turn> {
                 b.answered(at);
                 b.end_call(at, l, true);
             }
-            "turn_end" | "session_end" => {
+            "turn_end" => {
                 b.answered(at);
                 b.turn.end = Some(at);
+            }
+            // Not part of the turn, which can have been over for hours: a
+            // turn that never said it ended stopped at its last event, and
+            // whatever it waited for never came.
+            "session_start" | "session_end" => {
+                b.wait = None;
+                if l.kind == "session_end" && b.turn.end.is_none() {
+                    b.turn.end = Some(b.last);
+                }
+                continue;
             }
             _ => {}
         }
@@ -505,6 +515,47 @@ mod tests {
         assert_eq!(t[1].steps[1].ms, None);
         assert_eq!(t[1].end, Some(60));
         assert!(t[2].steps.is_empty());
+    }
+
+    #[test]
+    fn coming_and_going_isnt_part_of_a_turn() {
+        const HOUR: i64 = 3_600_000;
+        let mut log = Log::new();
+        log.add(0, "prompt");
+        log.call(10, 20, "Read", "a", "a.ts");
+        log.add(100, "turn_end");
+        // Interrupted while it asked: nothing says so.
+        log.add(200, "prompt");
+        log.call(210, 220, "Read", "b", "a.ts");
+        log.tool(230, "permission_request", "Bash", "", "");
+        // Closed for the night and resumed.
+        log.add(HOUR, "session_end");
+        log.add(9 * HOUR, "session_start");
+        log.add(9 * HOUR + 5, "prompt");
+        log.add(9 * HOUR + 9, "turn_end");
+        log.add(12 * HOUR, "session_end");
+        let t = turns(&log.0, Some(12 * HOUR));
+        let ends: Vec<_> = t.iter().map(|t| (t.end, t.waited)).collect();
+        assert_eq!(
+            ends,
+            [(Some(100), 0), (Some(230), 0), (Some(9 * HOUR + 9), 0)]
+        );
+
+        // The terminal was killed, so there was no end to log either.
+        let mut log = Log::new();
+        log.add(0, "prompt");
+        log.call(10, 20, "Read", "a", "a.ts");
+        log.add(9 * HOUR, "session_start");
+        log.add(9 * HOUR + 5, "prompt");
+        assert_eq!(turns(&log.0, None)[0].end, Some(20));
+
+        // Its context was compacted halfway: still the same turn.
+        let mut log = Log::new();
+        log.add(0, "prompt");
+        log.add(5, "session_start");
+        log.call(10, 20, "Read", "a", "a.ts");
+        let t = turns(&log.0, None);
+        assert_eq!((t.len(), t[0].end, t[0].steps.len()), (1, None, 1));
     }
 
     #[test]

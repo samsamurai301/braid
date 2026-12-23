@@ -325,7 +325,8 @@ pub async fn timeline(
             let (rows, more) = l.last_turns(s.agent, &s.agent_session, page.before, limit)?;
             let over = match page.before {
                 Some(b) => l.time_of(b)?,
-                None => (s.state == Doing::Ended).then_some(s.state_since),
+                // The last thing heard, not when Braid gave up listening.
+                None => (s.state == Doing::Ended).then_some(s.last_event),
             };
             Ok((rows, more, over))
         })?;
