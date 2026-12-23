@@ -29,6 +29,8 @@ pub struct AppState {
     pub worktrees: crate::worktrees::Worktrees,
     /// The git client: activities, undo, and repo frames (ADR-013).
     pub repos: crate::repo::Repos,
+    /// Who is changing the same code (ADR-014).
+    pub overlaps: crate::overlaps::Overlaps,
     codes: Mutex<HashMap<String, Instant>>,
 }
 
@@ -46,6 +48,9 @@ pub struct WsHandle {
     pub wt_paths: Mutex<HashSet<PathBuf>>,
     /// The ones outside every repo, which need watches of their own.
     pub wt_watched: Mutex<HashSet<PathBuf>>,
+    /// Something changed that overlaps depend on, and which paths.
+    pub overlaps_dirty: Notify,
+    pub touches: Mutex<crate::overlaps::Touches>,
     /// Where the watcher reports repos whose git state changed.
     pub repo_events: broadcast::Sender<crate::repo::RepoEvent>,
     /// No longer served: its loops stop at their next turn.
@@ -79,6 +84,7 @@ impl AppState {
             prov: crate::prov::Prov::default(),
             worktrees: crate::worktrees::Worktrees::new(&home),
             repos: crate::repo::Repos::new(&home),
+            overlaps: crate::overlaps::Overlaps::default(),
             token,
             home,
             port,
@@ -135,6 +141,8 @@ impl AppState {
                         worktrees_dirty: Notify::new(),
                         wt_paths: Mutex::new(HashSet::new()),
                         wt_watched: Mutex::new(HashSet::new()),
+                        overlaps_dirty: Notify::new(),
+                        touches: Mutex::default(),
                         repo_events: self.repos.events.clone(),
                         closed: AtomicBool::new(false),
                     });
@@ -147,6 +155,7 @@ impl AppState {
                     self.workspaces.write().await.push(handle.clone());
                     self.prov.scan_workspace(&handle);
                     crate::worktrees::start(self.clone(), handle.clone());
+                    crate::overlaps::start(self.clone(), handle.clone());
                 }
                 Ok(Err(e)) => {
                     tracing::warn!(root = %entry.root.display(), "can't open workspace: {e}")
@@ -201,6 +210,17 @@ impl WsHandle {
         self.closed.store(true, Ordering::SeqCst);
         lock(&self.watcher).take();
         self.worktrees_dirty.notify_one();
+        self.overlaps_dirty.notify_one();
+    }
+
+    /// Files that changed, for the overlap checks.
+    pub fn touched(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        let mut touches = lock(&self.touches);
+        for p in paths {
+            touches.add(p);
+        }
+        drop(touches);
+        self.overlaps_dirty.notify_one();
     }
 
     pub fn is_closed(&self) -> bool {

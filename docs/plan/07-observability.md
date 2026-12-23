@@ -1,6 +1,6 @@
 # Braid · Phase 7 — AI observability
 
-Status: Planned, 23 Dec 2026. Decision record: `docs/adr/0014-agent-observability.md`. Runs in parallel with closing the gaps in `06-git-client.md`.
+Status: O1 to O5 built in the daemon, 23 Dec 2026; the UI is next. Decision record: `docs/adr/0014-agent-observability.md`. Runs in parallel with closing the gaps in `06-git-client.md`.
 
 ## Summary
 
@@ -35,9 +35,9 @@ Braid already knows who wrote each line and where every agent is working. This p
 
 Claude Code's subagents write their own files in `<session>/subagents/*.jsonl` beside the session file; they belong to the session. Entries of the `<synthetic>` model aren't responses and are skipped. The recorded Codex session behind our fixtures and this project's own Claude Code session (464 responses written as 1,070 entries) confirmed both shapes.
 
-**Reading.** After an event, the worker reads what each file gained since the last read (a byte offset per file, whole lines only). A file that shrank or was replaced is read again from the start; keys keep that harmless.
+**Reading.** After an event, a thread of its own reads what each file gained since the last read (a byte offset per file, whole lines only), and looks once more 3 seconds later, because an agent may write a response down after its last hook. A file that shrank or was replaced is read again from the start; keys keep that harmless. A first read of this project's own 24 MB session took 47 ms, a second look 0.3 ms.
 
-**Storing.** `events.db` gains `usage(key PRIMARY KEY, session, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, searches, cost)`, one row per response, kept 180 days. When a key comes again, the row with the larger output wins. `cost` is in millionths of a dollar, worked out per response, since some models charge by the size of each prompt; NULL means no price is known.
+**Storing.** `events.db` gains `usage` (one row per response: its key, session, agent, repo, time, model, token counts, whether it was served fast or in the US, and its cost) and `usage_files` (where reading stopped). Both are kept 180 days, and so are sessions, so that an older day still names them. When a key comes again, the row with the larger output wins. `cost` is in millionths of a dollar, worked out per response, since some models charge by the size of each prompt; NULL means no price is known, and is priced later if a price is added.
 
 **Prices.** `crates/braid-agents/prices.toml` holds list prices with the page and the date they were read. A model ID matches exactly, after removing a provider prefix (`us.anthropic.`), a date (`-20261101`) and a context tag (`[1m]`). `claude-opus-5` never stands in for `claude-opus-5-6`.
 
@@ -61,7 +61,7 @@ A run of the same kind of step on the same file folds into one row ("Edited `use
 - **From a commit:** its details name each session that wrote lines in it, with agent, model, lines and evidence grade. Choosing one opens the session if Braid still has it, and says so if it doesn't.
 - **From a session:** the commits that hold its lines, newest first, each opening in the Repository view; and its **outcome**: lines it wrote, lines committed, lines not committed yet.
 
-Links come from the sealed notes (`refs/notes/ai` names the session key), so they survive amend, rebase, squash and cherry-pick with the notes. The seal also records `commits(session_key, repo, sha, lines, at)` in `events.db`, so the way back needs no scan.
+Links come from the sealed notes (`refs/notes/ai` names the session key), so they survive amend, rebase, squash and cherry-pick with the notes, and they cover commits sealed before this was built. The way back is read from the same notes, once per change of the notes ref, instead of being kept in a second table that a rewrite could leave wrong. Only commits a branch, tag or worktree still reaches count. A line cherry-picked into two commits was written once, so committed never exceeds written.
 
 **Accepted when** a commit made from two sessions' work links to both, and both links still hold after the commit is amended and rebased, tested against real git.
 
@@ -72,17 +72,21 @@ The collision radar of `03-architecture.md`, levels 1 to 3, for every pair of li
 1. **Footprint.** What a checkout changed, as line ranges per file, against the **pair's own merge base**: `git diff -U0 <base>` run in each checkout includes uncommitted work, and gives both sides' ranges in the same coordinates, so nothing needs mapping. Untracked files count whole.
 2. **Same file** (quiet): both changed it, in different places.
 3. **Same lines** (warning): their ranges touch.
-4. **Conflict** (critical): `git merge-tree --write-tree` of the two states can't merge the file. Uncommitted work goes in as a temporary tree, written through a temporary index, so neither checkout nor its index changes.
+4. **Conflict** (critical): `git merge-tree --write-tree` of the two states can't merge the file. Uncommitted work goes in as a temporary tree, written through a temporary index into a temporary object folder, so no checkout, index, ref or object store changes.
 
-Two live sessions editing the same file **in the same checkout** can't be told apart by git; they warn from their edits.
+Lines that touch and still merge are the same change made twice, so they stay quiet. "Same lines" is what's left when Braid can't try the merge (git before 2.38).
 
-A pair is checked only when one side changed, at most every 5 seconds, and level 3 runs only for pairs that share a file. The daemon pushes `overlaps` frames. Levels 2 and 3 appear on the region, on both agents' cards and in the inbox; a dismissed one stays away until it gets worse.
+Two sessions **in the same checkout** can't be told apart by git. They warn from their edits, while both are in the middle of a turn: one after the other is how people work.
 
-**Accepted when** overlapping edits in two worktrees warn within 5 seconds (the MVP criterion); a pair with no shared file never reaches `merge-tree`; both checkouts and their indexes are byte-identical before and after a check; and a check of one pair stays under 50 ms on the test corpus.
+**Whose work.** What a worktree changed since it parted from the main checkout is its own. A file that two worktrees differ in only because one has newer commits from the main checkout isn't a meeting of those two.
+
+**When.** The watcher and the agents' hooks say which files changed; only the checkouts they're in are read again, and only their pairs compared. A trial merge runs only for a pair whose changes touch. Looks start at least 2 seconds apart, and at least five times as far apart as the last one took. A checkout in the middle of a merge or rebase keeps what was known of it until that ends. The daemon pushes `overlaps` frames. Folder, lines and conflict appear on the region, on both agents' cards and in the inbox; a dismissed one stays away, across restarts, until it gets worse, and is forgotten once it's over.
+
+**Accepted when** overlapping edits in two worktrees warn within 5 seconds (the MVP criterion): about 2 seconds in the tests; a pair whose changes don't touch never reaches `merge-tree`; both checkouts, their indexes and the object store are byte-identical before and after a check; and a check of one pair stays under 50 ms: 39 ms with 40 shared files on an M-series Mac.
 
 ## O5 · The Agents lens
 
-Colours each file by how recently an agent touched it: the last 5 minutes, 30 minutes, 2 hours, 8 hours, 24 hours. More recent is darker, on the lens scale that Changes uses, never an authorship colour. Folders and repos take their most recent file. Hovering names the agents, the time and the lines. `events.db` rebuilds it after a restart.
+Colours each file by how recently an agent touched it: the last 5 minutes, 30 minutes, 2 hours, 8 hours, 24 hours. More recent is darker, on the lens scale that Changes uses, never an authorship colour. Folders and repos take their most recent file. Hovering names the agents, the time and the lines. Only writing counts, not reading. Work in a worktree shows on the repo's own files; a file only the worktree has counts for its folder. `events.db` rebuilds it after a restart.
 
 **Accepted when** an agent's edit darkens its file within a second, it reads correctly in both themes and without colour (the legend and the hover say the same thing in words), and the map never moves.
 
@@ -110,37 +114,47 @@ interface WireUsage {
 
 | Route | Answers |
 | --- | --- |
-| `GET /v1/sessions/{id}` | `{ session, models: (WireUsage & { model })[], files: { path, added, removed, edits, last }[], commits: SessionCommit[], outcome: { written, committed, pending } }` |
+| `GET /v1/sessions/{id}` | `{ session, ws, reading, prices_read, models: (WireUsage & { model })[], files: { path, added, removed, edits, last }[], commits: SessionCommit[], outcome: { written, committed, changed, pending } }`; `reading` is false when usage is switched off |
 | `GET /v1/sessions/{id}/timeline?before=&limit=` | `{ turns: Turn[], more: number \| null }`, newest first |
-| `GET /v1/usage?ws=&days=&tz=` | `{ days: { day, by: { model, repo, agent, ...WireUsage }[] }[], sessions, committed, prices_read }` |
+| `GET /v1/usage?ws=&starts=` | `{ reading, prices_read, first, days: { start, by: { model, repo, repo_name, agent, usage }[], commits, lines, mixed }[], sessions, session_count, elsewhere }`. `starts` is where each day starts, in milliseconds, worked out by the browser, so time zones and clock changes are exact |
 | `GET /v1/overlaps?ws=` | `Overlap[]` |
-| `POST /v1/overlaps/dismiss` | `{ id }` |
-| `GET /v1/repos/{ws}/{repo}/commit/{sha}` | gains `sessions: { key, id: string \| null, agent, model, lines, grade }[]` |
+| `POST /v1/overlaps/dismiss` | `{ ws, id, undo? }` → `{}` |
+| `GET /v1/repos/{ws}/{repo}/commit/{sha}` | gains `sessions: { key, id: string \| null, name, model, lines, mixed, grade }[]` |
 
 ```ts
-interface SessionCommit { ws: string; repo: string; repo_name: string; sha: string; subject: string; lines: number; at: number }
+interface SessionCommit { ws: string; repo: string; repo_name: string; sha: string; subject: string; lines: number; mixed: number; at: number }
 interface Turn {
   id: number; start: number; end: number | null;
+  prompt: boolean;                      // a prompt started it
   waited: number;                       // ms spent waiting on the person
   usage: WireUsage | null;
   steps: Step[];
 }
 interface Step {
-  kind: 'read' | 'edit' | 'run' | 'search' | 'other' | 'wait' | 'commit' | 'failed';
+  kind: 'read' | 'edit' | 'run' | 'search' | 'web' | 'agent' | 'other' | 'wait' | 'commit';
   at: number; ms: number | null; count: number;
-  file?: string; text?: string; added?: number; removed?: number; sha?: string;
+  failed: number;                       // how many of `count`
+  files: string[]; text: string | null;
+  added: number; removed: number; sha?: string;
 }
+type Level = 'file' | 'folder' | 'lines' | 'conflict';
 interface Overlap {
   id: string; repo: string; repo_name: string;
-  level: 'file' | 'lines' | 'conflict';
+  level: Level;                         // the worst of its files
   a: Side; b: Side;
-  files: { path: string; node: string | null; level: Overlap['level']; lines: [number, number][] }[];
-  since: number;
+  files: { path: string; level: Level; target: string[]; a: [number, number][]; b: [number, number][] }[];
+  count: number;                        // files in all; `files` has at most 50
+  since: number; dismissed: boolean;
 }
-interface Side { checkout: string; name: string; branch: string | null; sessions: string[] }
+interface Side { checkout: string; name: string; branch: string | null; main: boolean; sessions: string[] }
+interface Heat {
+  id: string;                           // a file, or anything that holds one
+  at: number; added: number; removed: number; sessions: number;
+  by: { session: string; name: string; at: number }[];  // at most four
+}
 ```
 
-Stream frames: `overlaps { ws, list }`, and `heat { ws, nodes: { id, at, lines, sessions }[] }` (all of it on subscribe, then what changed).
+Stream frames: `overlaps { ws, overlaps }`, and `heat { ws, all, nodes }` (all of it on subscribe, then what changed).
 
 ## Order
 

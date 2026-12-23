@@ -139,6 +139,76 @@ pub struct WireSession {
     pub overlaps: u32,
 }
 
+/// Two checkouts of a repo, or two sessions in one, changing the same code
+/// (ADR-014).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireOverlap {
+    /// The same for the same two each time.
+    pub id: String,
+    pub repo: String,
+    pub repo_name: String,
+    /// The worst of its files: `file` (different places, or the same
+    /// change: they merge), `folder` (two sessions write the file in one
+    /// checkout), `lines` (the same lines, and Braid couldn't try the
+    /// merge) or `conflict` (git can't merge them).
+    pub level: String,
+    pub a: WireSide,
+    pub b: WireSide,
+    /// Files both change, worst first, at most 50...
+    pub files: Vec<WireOverlapFile>,
+    /// ...of this many.
+    pub count: u32,
+    /// Unix milliseconds: at this level since.
+    pub since: i64,
+    /// The person has seen it, and it hasn't got worse.
+    pub dismissed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireSide {
+    pub checkout: String,
+    /// The worktree's folder name, or the repo's for its main checkout.
+    pub name: String,
+    pub branch: Option<String>,
+    pub main: bool,
+    /// Sessions that wrote one of the files here, most recent first.
+    pub sessions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireOverlapFile {
+    pub path: String,
+    pub level: String,
+    /// Node IDs from the workspace down to the file.
+    pub target: Vec<String>,
+    /// First and last lines where they meet, as each side has them now.
+    pub a: Vec<[u32; 2]>,
+    pub b: Vec<[u32; 2]>,
+}
+
+/// What agents wrote in a node in the last 24 hours (ADR-014).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireHeat {
+    /// A file, or anything that holds one.
+    pub id: String,
+    /// The last time, Unix milliseconds.
+    pub at: i64,
+    pub added: u64,
+    pub removed: u64,
+    /// How many sessions...
+    pub sessions: u32,
+    /// ...and the most recent of them, at most four.
+    pub by: Vec<WireTouch>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WireTouch {
+    pub session: String,
+    /// "Claude Code", "Codex".
+    pub name: String,
+    pub at: i64,
+}
+
 /// One worktree of a workspace repo (not its main checkout), as the
 /// worktree panel shows it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -236,6 +306,18 @@ pub enum ServerMsg {
     Worktrees {
         ws: String,
         worktrees: Vec<WireWorktree>,
+    },
+    /// Every overlap in the workspace, whole, whenever any of them changes.
+    Overlaps {
+        ws: String,
+        overlaps: Vec<WireOverlap>,
+    },
+    /// Where agents wrote in the last 24 hours: every node after a
+    /// subscription (`all`), then the ones that changed.
+    Heat {
+        ws: String,
+        all: bool,
+        nodes: Vec<WireHeat>,
     },
     /// Something in a repo changed (a write through Braid, or the index,
     /// HEAD or a ref moved): refetch what you show of it.

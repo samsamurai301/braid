@@ -138,6 +138,7 @@ pub fn refresh(app: &AppState, handle: &WsHandle) {
         }
     };
     if changed {
+        handle.overlaps_dirty.notify_one();
         let _ = app.worktrees.changed.send(handle.id.clone());
     }
 }

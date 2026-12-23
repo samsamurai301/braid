@@ -271,7 +271,7 @@ pub async fn detail(State(app): State<Arc<AppState>>, UrlPath(id): UrlPath<Strin
             .map(|c| c.mixed)
             .sum::<u64>()
             .min(s.added - committed);
-        let mut session = crate::agents::wire(&s, &place);
+        let mut session = lock(&app.agents.fleet).one(&s, &place);
         let mut sum = Total::default();
         for (_, t) in &models {
             sum.add(t);
@@ -433,8 +433,8 @@ pub async fn usage(State(app): State<Arc<AppState>>, Query(range): Query<Range>)
 
         let mut days: Vec<Day> = Vec::new();
         let mut elsewhere = Total::default();
-        let mut per_session: HashMap<String, (Total, Option<&Home>, BTreeMap<String, u64>)> =
-            HashMap::new();
+        type Spent<'a> = (Total, Option<&'a Home>, BTreeMap<String, u64>);
+        let mut per_session: HashMap<String, Spent<'_>> = HashMap::new();
         for (i, from) in starts.iter().enumerate() {
             let to = starts.get(i + 1).copied().unwrap_or(i64::MAX);
             let mut day = Day::default();

@@ -117,10 +117,14 @@ impl Lab {
 
     /// One Claude Code hook event of a session.
     async fn hook(&self, session: &str, name: &str, more: Value) {
+        self.hook_in(&self.web, session, name, more).await;
+    }
+
+    async fn hook_in(&self, dir: &Path, session: &str, name: &str, more: Value) {
         let mut body = json!({
             "hook_event_name": name,
             "session_id": session,
-            "cwd": self.web,
+            "cwd": dir,
             "transcript_path": self.transcript(session),
         });
         body.as_object_mut()
@@ -132,15 +136,42 @@ impl Lab {
 
     /// The agent writes a file: its hooks, and the file on disk.
     async fn write(&self, session: &str, call: &str, path: &str, text: &str) {
-        let full = self.web.join(path);
+        self.write_in(&self.web, session, call, path, text).await;
+    }
+
+    async fn write_in(&self, dir: &Path, session: &str, call: &str, path: &str, text: &str) {
+        let full = dir.join(path);
         let before = std::fs::read_to_string(&full).ok();
         let input = json!({ "file_path": full, "content": text });
         let tool = json!({ "tool_name": "Write", "tool_use_id": call, "tool_input": input });
-        self.hook(session, "PreToolUse", tool.clone()).await;
+        self.hook_in(dir, session, "PreToolUse", tool.clone()).await;
         std::fs::write(&full, text).unwrap();
         let mut done = tool;
         done["tool_response"] = json!({ "content": text, "originalFile": before });
-        self.hook(session, "PostToolUse", done).await;
+        self.hook_in(dir, session, "PostToolUse", done).await;
+    }
+
+    /// Waits for the overlaps to be as `ready` says.
+    async fn overlaps(&self, what: &str, ready: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let started = Instant::now();
+        let path = format!("/v1/overlaps?ws={}", self.ws);
+        let mut last = Vec::new();
+        while started.elapsed() < Duration::from_secs(10) {
+            last = self.get(&path).await.as_array().unwrap().clone();
+            if ready(&last) {
+                println!("{what}: {} ms", started.elapsed().as_millis());
+                return last;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{what}: never; last: {last:#?}");
+    }
+
+    async fn id_of(&self, agent_session: &str) -> String {
+        self.until(agent_session, |_| true).await["session"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     fn transcript(&self, session: &str) -> PathBuf {
@@ -407,4 +438,153 @@ async fn usage_isnt_read_when_the_person_says_no() {
     let v = lab.session("off").await.unwrap();
     assert_eq!(v["reading"], false);
     assert_eq!(v["session"]["usage"], Value::Null);
+}
+
+const TWELVE: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n";
+
+fn edited(at: usize, with: &str) -> String {
+    let mut lines: Vec<&str> = TWELVE.lines().collect();
+    lines[at - 1] = with;
+    lines.join("\n") + "\n"
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_agents_in_two_worktrees_are_told_before_they_collide() {
+    let lab = Lab::start().await;
+    std::fs::write(lab.web.join("src/cart.ts"), TWELVE).unwrap();
+    git(&lab.web, &["commit", "-qam", "twelve"]);
+    let new = |name: &str| json!({ "ws": lab.ws, "repo": lab.repo, "name": name, "setup": false });
+    let mut dirs = Vec::new();
+    for name in ["one", "two"] {
+        let (status, v) = lab.call("POST", "/v1/worktrees", Some(new(name))).await;
+        assert!(status.is_success(), "{v}");
+        dirs.push(lab.web.with_file_name("web.worktrees").join(name));
+    }
+    let [one, two] = [&dirs[0], &dirs[1]];
+
+    // Different lines of the same file: listed, no warning.
+    for (dir, s, at) in [(one, "a", 2), (two, "b", 10)] {
+        lab.hook_in(dir, s, "UserPromptSubmit", json!({})).await;
+        lab.write_in(dir, s, s, "src/cart.ts", &edited(at, s)).await;
+    }
+    let list = lab
+        .overlaps("the same file", |l| l.len() == 1 && l[0]["count"] == 1)
+        .await;
+    assert_eq!(list[0]["level"], "file");
+    let (a, b) = (lab.id_of("a").await, lab.id_of("b").await);
+    assert_eq!(lab.session("a").await.unwrap()["session"]["overlaps"], 0);
+
+    // The same line: git couldn't merge them, and both agents' cards say so.
+    let started = Instant::now();
+    lab.write_in(two, "b", "b2", "src/cart.ts", &edited(2, "b"))
+        .await;
+    let list = lab
+        .overlaps("a conflict", |l| {
+            l.first().is_some_and(|o| o["level"] == "conflict")
+        })
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(list.len(), 1);
+    let o = &list[0];
+    assert_eq!(
+        (&o["a"]["name"], &o["b"]["name"]),
+        (&json!("one"), &json!("two"))
+    );
+    assert_eq!(o["a"]["branch"], "braid/one");
+    assert_eq!(o["a"]["sessions"], json!([a]));
+    assert_eq!(o["b"]["sessions"], json!([b]));
+    assert_eq!(o["files"][0]["path"], "src/cart.ts");
+    assert_eq!(o["files"][0]["a"], json!([[2, 2]]));
+    assert_eq!(o["files"][0]["b"], json!([[2, 2]]));
+    // The map knows where: from the workspace down to the file.
+    assert!(o["files"][0]["target"].as_array().unwrap().len() >= 4);
+    assert_eq!(lab.session("a").await.unwrap()["session"]["overlaps"], 1);
+
+    // Put aside, it stays aside, until it gets worse.
+    let quiet = |undo: bool| json!({ "ws": lab.ws, "id": o["id"], "undo": undo });
+    let (status, _) = lab
+        .call("POST", "/v1/overlaps/dismiss", Some(quiet(false)))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let list = lab
+        .overlaps("put aside", |l| l[0]["dismissed"] == true)
+        .await;
+    assert_eq!(list[0]["level"], "conflict");
+    assert_eq!(lab.session("a").await.unwrap()["session"]["overlaps"], 0);
+    for (dir, s) in [(one, "a"), (two, "b")] {
+        lab.write_in(dir, s, &format!("{s}3"), "src/new.ts", s)
+            .await;
+    }
+    let list = lab
+        .overlaps("worse", |l| {
+            l[0]["dismissed"] == false && l[0]["count"] == 2
+        })
+        .await;
+    assert_eq!(list[0]["files"][1]["path"], "src/new.ts");
+
+    // One side takes its change back: over.
+    std::fs::remove_file(two.join("src/new.ts")).unwrap();
+    lab.write_in(two, "b", "b4", "src/cart.ts", TWELVE).await;
+    lab.overlaps("over", <[Value]>::is_empty).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_agents_in_one_folder_are_told_while_both_work() {
+    let lab = Lab::start().await;
+    for s in ["a", "b"] {
+        lab.hook(s, "UserPromptSubmit", json!({})).await;
+        lab.write(s, s, "src/cart.ts", &format!("{s}\n")).await;
+    }
+    let list = lab.overlaps("one folder", |l| l.len() == 1).await;
+    assert_eq!(list[0]["level"], "folder");
+    let ids = [lab.id_of("a").await, lab.id_of("b").await];
+    let mut told = [&list[0]["a"]["sessions"][0], &list[0]["b"]["sessions"][0]].map(|v| v.clone());
+    told.sort_by_key(ToString::to_string);
+    let mut ids = ids.map(Value::from);
+    ids.sort_by_key(ToString::to_string);
+    assert_eq!(told, ids);
+    assert_eq!(lab.session("b").await.unwrap()["session"]["overlaps"], 1);
+    // One after the other is how people work: no warning once a turn ends.
+    lab.hook("a", "Stop", json!({})).await;
+    lab.overlaps("one finished", <[Value]>::is_empty).await;
+    assert_eq!(lab.session("b").await.unwrap()["session"]["overlaps"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lens_knows_where_agents_wrote_and_when() {
+    let lab = Lab::start().await;
+    let mut heat = lab.app.agents.edits.changed.subscribe();
+    lab.hook("a", "UserPromptSubmit", json!({})).await;
+    let before = now();
+    let started = Instant::now();
+    lab.write("a", "a1", "src/cart.ts", "a\nb\nc\nd\n").await;
+    let told = heat.recv().await.unwrap();
+    // The person sees it within a second of the edit.
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(told.ws, lab.ws);
+    // The file, its folders, its repo, up to the workspace, all alike.
+    assert!(told.nodes.len() >= 4, "{:?}", told.nodes);
+    for n in told.nodes.iter() {
+        assert!(n.at >= before);
+        assert_eq!((n.added, n.sessions), (1, 1));
+        assert_eq!(n.by[0].name, "Claude Code");
+    }
+
+    // It survives a restart of braidd: the log has it all.
+    let app = Arc::new(braidd::AppState::new(
+        lab.base.join("home"),
+        lab.token.clone(),
+        PORT,
+        false,
+    ));
+    app.load_registry().await;
+    let mut heat = app.agents.edits.changed.subscribe();
+    app.agents.start(app.clone());
+    let again = heat.recv().await.unwrap();
+    let sum = |n: &[braid_stream::WireHeat]| {
+        let mut v: Vec<_> = n.iter().map(|h| (h.id.clone(), h.at, h.added)).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(sum(&again.nodes), sum(&told.nodes));
 }

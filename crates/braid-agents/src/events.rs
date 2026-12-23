@@ -3,7 +3,7 @@
 //! fleet, and what each response of a model used (ADR-014). Prompts, file
 //! contents and tool output are never stored.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -159,6 +159,11 @@ impl EventLog {
                  path TEXT PRIMARY KEY,
                  at INTEGER NOT NULL,
                  place TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS dismissed (
+                 id TEXT PRIMARY KEY,
+                 at INTEGER NOT NULL,
+                 files TEXT NOT NULL
              );",
         )?;
         Ok(EventLog { conn })
@@ -336,6 +341,33 @@ impl EventLog {
             }
         }
         Ok(out)
+    }
+
+    /// Overlaps the person has put aside: ID → each file's level then.
+    pub fn dismissed(&self) -> Result<HashMap<String, BTreeMap<String, String>>> {
+        let mut stmt = self.conn.prepare("SELECT id, files FROM dismissed")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (id, files) = row?;
+            out.insert(id, serde_json::from_str(&files).unwrap_or_default());
+        }
+        Ok(out)
+    }
+
+    pub fn dismiss(&self, id: &str, files: &BTreeMap<String, String>, at: i64) -> Result<()> {
+        let files = serde_json::to_string(files).unwrap_or_else(|_| "{}".into());
+        self.conn.execute(
+            "INSERT OR REPLACE INTO dismissed (id, at, files) VALUES (?1, ?2, ?3)",
+            params![id, at, files],
+        )?;
+        Ok(())
+    }
+
+    pub fn undismiss(&self, id: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM dismissed WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     /// Where reading stopped in every session file.
