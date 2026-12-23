@@ -22,6 +22,7 @@
   let autostash = $state(true);
   let updateRefs = $state(false);
   let running = $state(false);
+  let stopping = $state(false);
   let dragging = $state<number | null>(null);
   let from: HTMLElement | null = null;
 
@@ -63,6 +64,15 @@
     queueMicrotask(() => {
       if (from?.isConnected) from.focus();
     });
+  }
+
+  /** Cancel, or Escape: closes, or stops git first when it's running. */
+  function cancel(): void {
+    if (!running) close();
+    else if (!stopping) {
+      stopping = true;
+      void repo.cancel();
+    }
   }
 
   function focusRow(i: number): void {
@@ -109,6 +119,7 @@
       if (r || repo.state?.op) close();
     } finally {
       running = false;
+      stopping = false;
     }
   }
 </script>
@@ -118,7 +129,7 @@
   aria-labelledby="rb-title"
   oncancel={(e) => {
     e.preventDefault();
-    close();
+    cancel();
   }}
 >
   <div class="wrap">
@@ -215,7 +226,9 @@
         </label>
       {/if}
       <span class="grow"></span>
-      <button class="bd-btn bd-btn--ghost" onclick={close}>Cancel</button>
+      <button class="bd-btn bd-btn--ghost" aria-disabled={stopping ? 'true' : undefined} onclick={cancel}>
+        {stopping ? 'Stopping…' : running ? 'Stop' : 'Cancel'}
+      </button>
       <button
         class="bd-btn bd-btn--primary"
         aria-disabled={issues.length || !rows.length || running || !changed(rows, original) ? 'true' : undefined}

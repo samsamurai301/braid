@@ -65,25 +65,26 @@ export const refs = (over: Partial<Refs> = {}): Refs => ({
   ...over,
 });
 
-export interface Sent {
+interface Sent {
+  activity: string | undefined;
   path: string;
   body: Record<string, unknown>;
 }
 
 type Answer = { status?: number; body: unknown };
+type Answering = (body: Record<string, unknown>) => Answer | Promise<Answer>;
 
 class Client {
-  /** Every write, in order, with its path after the repo's own. */
-  sent: Sent[] = [];
+  private posts: Sent[] = [];
   /** Every read's path and query, in order. */
   asked: string[] = [];
-  private answers = new Map<string, (body: Record<string, unknown>) => Answer>();
+  private answers = new Map<string, Answering>();
   private fixtures: { state: RepoState; refs: Refs; log: LogCommit[] } = { state: state(), refs: refs(), log: [] };
 
   /** Shows a repo in this state. */
   show(over: { state?: Partial<RepoState>; refs?: Partial<Refs>; log?: LogCommit[] } = {}): void {
     this.fixtures = { state: state(over.state), refs: refs(over.refs), log: over.log ?? [] };
-    this.sent = [];
+    this.posts = [];
     this.asked = [];
     this.answers.clear();
     globalThis.fetch = (url, init) => this.answer(String(url), init);
@@ -110,7 +111,7 @@ class Client {
   }
 
   /** What a path answers from now on. */
-  on(path: string, answer: Answer | ((body: Record<string, unknown>) => Answer)): void {
+  on(path: string, answer: Answer | Answering): void {
     this.answers.set(path, typeof answer === 'function' ? answer : () => answer);
   }
 
@@ -119,7 +120,8 @@ class Client {
     const path = at.pathname.replace('/v1/repos/ws/web/', '');
     const post = init?.method === 'POST';
     const body = post && init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-    if (post) this.sent.push({ path, body });
+    const activity = new Headers(init?.headers).get('x-braid-activity') ?? undefined;
+    if (post) this.posts.push({ path, body, activity });
     else this.asked.push(path + at.search);
     const custom = this.answers.get(path);
     const reads: Record<string, unknown> = {
@@ -130,13 +132,23 @@ class Client {
       undo: [],
     };
     const a: Answer = custom
-      ? custom(body)
+      ? await custom(body)
       : post
         ? { body: { ok: true, activity: 'a1' } }
         : path in reads
           ? { body: reads[path] }
           : { status: 404, body: { error: `The test has no answer for ${path}.` } };
     return new Response(JSON.stringify(a.body), { status: a.status ?? 200, headers: { 'content-type': 'application/json' } });
+  }
+
+  /** Every write, in order: its path after the repo's own, and its body. */
+  get sent(): { path: string; body: Record<string, unknown> }[] {
+    return this.posts.map(({ path, body }) => ({ path, body }));
+  }
+
+  /** The ID the client gave each write's activity. */
+  get activities(): (string | undefined)[] {
+    return this.posts.map((p) => p.activity);
   }
 
   /** The labels a menu offers. */

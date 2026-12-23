@@ -128,9 +128,21 @@ impl Daemon {
     }
 
     pub async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.call_as("", method, path, body).await
+    }
+
+    /// A call whose activity has the ID the client picked, as the UI's have.
+    pub async fn call_as(
+        &self,
+        activity: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let req = Request::builder()
             .method(method)
             .uri(path)
+            .header("x-braid-activity", activity)
             .header("host", format!("127.0.0.1:{PORT}"))
             .header("authorization", format!("Bearer {}", self.token))
             .header("content-type", "application/json")
@@ -172,6 +184,34 @@ impl Daemon {
         assert_eq!(status, StatusCode::OK, "POST {rest}: {v}");
         assert_eq!(v["ok"], false, "POST {rest}: {v}");
         v
+    }
+
+    pub async fn post_as(&self, activity: &str, rest: &str, body: Value) -> (StatusCode, Value) {
+        self.call_as(activity, "POST", &self.url(rest), Some(body))
+            .await
+    }
+
+    /// The activity with this ID, None when there's none.
+    pub async fn activity(&self, id: &str) -> Option<Value> {
+        let path = format!("/v1/activity?ws={}", self.ws);
+        let (_, acts) = self.call("GET", &path, None).await;
+        let list = acts.as_array().unwrap();
+        list.iter().find(|a| a["id"] == id).cloned()
+    }
+
+    /// Waits until an activity is in this state, for ten seconds at most.
+    pub async fn wait_for(&self, id: &str, state: &str) -> Value {
+        let mut last = None;
+        for _ in 0..400 {
+            last = self.activity(id).await;
+            if let Some(a) = &last
+                && a["state"] == state
+            {
+                return a.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{id} never was {state}: {last:?}");
     }
 
     pub fn write(&self, rel: &str, text: &str) {

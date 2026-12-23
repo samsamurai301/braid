@@ -349,6 +349,8 @@ export interface Problem {
   /** Deleting branches: the ones with commits no other branch has. Nothing
    * was deleted then. */
   unmerged?: { name: string; commits: number }[];
+  /** The person cancelled it. */
+  cancelled?: boolean;
 }
 
 export interface Activity {

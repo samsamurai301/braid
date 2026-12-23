@@ -5,7 +5,7 @@
 
 import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
-import { clone as cloneRepo, failure } from './api.ts';
+import { clone as cloneRepo } from './api.ts';
 import { NO_COLLAPSE } from './collapse.ts';
 import type { Field, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
@@ -229,17 +229,12 @@ export function clone(): void {
     ],
     submit: () => 'Clone',
     run: async (v) => {
-      repo.busy = 'Clone';
-      try {
-        await cloneRepo({ url: s(v, 'url').trim(), into: s(v, 'into').trim(), name: s(v, 'name').trim() || undefined, ws: ws?.id });
-        app.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
-        repo.say('Cloned. It’s in the repo tabs now.');
-      } catch (e) {
-        repo.problem = failure(e);
-        return false;
-      } finally {
-        repo.busy = null;
-      }
+      const body = { url: s(v, 'url').trim(), into: s(v, 'into').trim(), name: s(v, 'name').trim() || undefined, ws: ws?.id };
+      const r = await repo.run('Clone', (id) => cloneRepo(body, id));
+      // Failed: the URL and folder are still there to put right.
+      if (!r) return !repo.problem;
+      app.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
+      repo.say('Cloned. It’s in the repo tabs now.');
     },
   });
 }

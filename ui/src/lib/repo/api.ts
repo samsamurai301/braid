@@ -79,6 +79,11 @@ export function diffParams(q: DiffQuery): Record<string, Param> {
   };
 }
 
+const as = (activity?: string): Record<string, string> => (activity ? { 'x-braid-activity': activity } : {});
+
+/** An ID for a write's activity, picked here. */
+export const newActivity = (): string => crypto.randomUUID();
+
 export class RepoApi {
   constructor(
     readonly ws: string,
@@ -95,10 +100,12 @@ export class RepoApi {
     return api<T>(this.url(path, params));
   }
 
-  post<T = WriteResult>(path: string, body: object = {}): Promise<T> {
+  /** Posts a write. With `activity`, braidd runs it under that ID, so it
+   * can be cancelled while it runs. */
+  post<T = WriteResult>(path: string, body: object = {}, activity?: string): Promise<T> {
     return api<T>(this.url(path), {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...as(activity) },
       body: JSON.stringify(body),
     });
   }
@@ -241,10 +248,10 @@ export function initRepo(body: { path: string; ws?: string }): Promise<{ ok: boo
 }
 
 /** Clones into a folder; braidd adds the repo to the workspace. */
-export function clone(body: { url: string; into: string; name?: string; ws?: string }): Promise<WriteResult> {
+export function clone(body: { url: string; into: string; name?: string; ws?: string }, activity?: string): Promise<WriteResult> {
   return api<WriteResult>('/v1/clone', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...as(activity) },
     body: JSON.stringify(body),
   });
 }
@@ -254,7 +261,7 @@ export function failure(e: unknown): Problem {
   if (e instanceof ApiError) {
     const out = typeof e.body.output === 'string' && e.body.output.trim() ? e.body.output : null;
     const unmerged = Array.isArray(e.body.unmerged) ? (e.body.unmerged as Problem['unmerged']) : undefined;
-    return { message: e.message, output: out, ...(unmerged ? { unmerged } : {}) };
+    return { message: e.message, output: out, ...(unmerged ? { unmerged } : {}), ...(e.body.cancelled === true ? { cancelled: true } : {}) };
   }
   return { message: 'Can’t reach braidd. Is it running?', output: null };
 }

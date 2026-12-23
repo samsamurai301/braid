@@ -76,3 +76,25 @@ describe('deleting branches', () => {
     expect(client.sent[1]).toEqual({ path: 'branch/delete', body: { names: ['a', 'b', 'd'], force: true } });
   });
 });
+
+describe('a write that takes a while', () => {
+  it('is cancelled by its own ID, and says it was, not that it failed', async () => {
+    client.show({ refs: { remotes: [remote('origin', ['main'])] } });
+    let end: (a: { status: number; body: unknown }) => void = () => {};
+    client.on('push', () => new Promise((r) => (end = r)));
+    client.on('/v1/activity/cancel', { body: { ok: true } });
+    client.pick(branchMenu(branch('main', 'f00', { current: true })), 'Push main…');
+    const done = client.submit();
+    expect(repo.busy).toBe('Push');
+    const [id] = client.activities;
+    expect(id).toMatch(/^[A-Za-z0-9-]{8,64}$/);
+    await repo.cancel();
+    expect(client.sent[1]?.path).toBe(`/v1/activity/${id}/cancel`);
+    expect(repo.busy).toBe('Push');
+    end({ status: 409, body: { error: 'Cancelled.', cancelled: true, activity: id } });
+    await done;
+    expect(repo.busy).toBeNull();
+    expect(repo.problem).toBeNull();
+    expect(repo.notice).toBe('Push: cancelled.');
+  });
+});

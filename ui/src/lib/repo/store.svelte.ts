@@ -2,7 +2,7 @@
 // what the person is looking at, and the write helper every action uses.
 
 import { app } from '../app.svelte.ts';
-import { aiAgents, failure, RepoApi } from './api.ts';
+import { aiAgents, cancelActivity, failure, newActivity, RepoApi } from './api.ts';
 import { collapseKey, collapseParam, NO_COLLAPSE, parseCollapse, toggleCollapse, type Collapse } from './collapse.ts';
 import type { Values } from './dialogs.ts';
 import type { DialogSpec } from './dialogs.ts';
@@ -91,8 +91,9 @@ class RepoStore {
   /** The file picked in Local changes, and which side of it. */
   change = $state<{ path: string; from: 'work' | 'index' } | null>(null);
   stash = $state<number | null>(null);
-  /** The title of the write running now. */
+  /** The title of the write running now, and its activity's ID. */
   busy = $state<string | null>(null);
+  running = $state<string | null>(null);
   problem = $state<Problem | null>(null);
   notice = $state<string | null>(null);
   dialog = $state<DialogSpec | null>(null);
@@ -291,10 +292,8 @@ class RepoStore {
   async write(title: string, path: string, body: object = {}, done?: string): Promise<WriteResult | null> {
     const api = this.api;
     if (!api) return null;
-    this.busy = title;
-    this.problem = null;
-    try {
-      const r = await api.post<WriteResult>(path, body);
+    return this.run(title, async (id) => {
+      const r = await api.post<WriteResult>(path, body, id);
       if (!r.ok) {
         this.say(stopText(title, r.conflicts?.length ?? 0));
         this.mode = 'changes';
@@ -302,12 +301,41 @@ class RepoStore {
         this.say(done);
       }
       return r;
+    });
+  }
+
+  /** Runs something braidd does as an activity, under an ID `cancel` can
+   * name; null when it failed or was cancelled. */
+  async run<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {
+    const id = newActivity();
+    this.busy = title;
+    this.running = id;
+    this.problem = null;
+    try {
+      return await work(id);
     } catch (e) {
-      this.problem = failure(e);
+      const why = failure(e);
+      if (why.cancelled) this.say(`${title}: cancelled.`);
+      else this.problem = why;
       return null;
     } finally {
-      this.busy = null;
+      // Another one may have started since.
+      if (this.running === id) {
+        this.busy = null;
+        this.running = null;
+      }
       await this.refresh();
+    }
+  }
+
+  /** Stops the git command running now. Its write then answers that it was
+   * cancelled, once git has cleaned up. */
+  async cancel(): Promise<void> {
+    if (!this.running) return;
+    try {
+      await cancelActivity(this.running);
+    } catch {
+      // It ended just before: nothing left to stop.
     }
   }
 

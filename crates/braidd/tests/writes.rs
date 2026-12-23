@@ -483,3 +483,105 @@ async fn an_open_diff_or_merge_tool_holds_nothing_up() {
     assert_eq!(d.read("a.txt"), "merged\n");
     assert_eq!(d.get("state").await["counts"]["conflicted"], 0);
 }
+
+/// Checking out `slow` waits in a filter until `go` exists, with git's
+/// index lock held.
+fn slow_checkout(d: &Daemon) -> std::path::PathBuf {
+    let go = d.home.join("go");
+    d.git(&["switch", "-qc", "slow"]);
+    d.commit(".gitattributes", "*.big filter=slow\n", "a filter");
+    d.commit("x.big", "big\n", "a big file");
+    d.git(&["switch", "-q", "main"]);
+    let smudge = format!(
+        "while [ ! -e '{}' ]; do sleep 0.05; done; cat",
+        go.display()
+    );
+    d.git(&["config", "filter.slow.smudge", &smudge]);
+    d.git(&["config", "filter.slow.clean", "cat"]);
+    go
+}
+
+async fn locked(d: &Daemon) {
+    for _ in 0..400 {
+        if d.web.join(".git/index.lock").exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("git never took the index lock");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_stops_git_and_leaves_no_lock_behind() {
+    let d = Daemon::start().await;
+    slow_checkout(&d);
+    let stop = async |d: &Daemon, id: &str| {
+        let path = format!("/v1/activity/{id}/cancel");
+        let (status, v) = d.call("POST", &path, None).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+    };
+    // The client picks the ID, so it can cancel before it has an answer.
+    let first = d.post_as("act-checkout", "checkout", json!({ "rev": "slow" }));
+    // A second write waits for the first; cancelled, it never starts.
+    let second = async {
+        locked(&d).await;
+        let queued = d.post_as(
+            "act-queued",
+            "branch/create",
+            json!({ "name": "never", "at": "HEAD" }),
+        );
+        let cancel = async {
+            let a = d.wait_for("act-queued", "running").await;
+            assert!(a["output"].as_str().unwrap().contains("Waiting"), "{a}");
+            stop(&d, "act-queued").await;
+        };
+        let (answer, ()) = tokio::join!(queued, cancel);
+        assert_eq!(answer.1["cancelled"], true, "{}", answer.1);
+        assert!(
+            d.web.join(".git/index.lock").exists(),
+            "the first still runs"
+        );
+        stop(&d, "act-checkout").await;
+    };
+    let ((status, v), ()) = tokio::join!(first, second);
+    assert_eq!(
+        (status, &v["cancelled"]),
+        (StatusCode::CONFLICT, &json!(true)),
+        "{v}"
+    );
+    assert_eq!(
+        d.activity("act-checkout").await.unwrap()["state"],
+        "cancelled"
+    );
+    assert!(!d.web.join(".git/index.lock").exists());
+    assert_eq!(d.branch(), "main");
+    assert_eq!(d.at("never"), None);
+    d.ok("branch/create", json!({ "name": "after", "at": "HEAD" }))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_finishes_and_can_be_undone_when_its_page_is_closed() {
+    let d = Daemon::start().await;
+    let go = slow_checkout(&d);
+    {
+        let page = d.post_as("act-1", "checkout", json!({ "rev": "slow" }));
+        tokio::pin!(page);
+        tokio::select! {
+            _ = &mut page => panic!("the checkout should still be running"),
+            () = locked(&d) => {}
+        }
+        // The page goes away with its request.
+    }
+    let other = d.post_as("act-2", "stage", json!({ "all": true, "paths": [] }));
+    let finish = async {
+        d.wait_for("act-2", "running").await;
+        std::fs::write(&go, "").unwrap();
+    };
+    let ((status, v), ()) = tokio::join!(other, finish);
+    assert_eq!(status, StatusCode::OK, "it waited for the first: {v}");
+    assert_eq!(d.wait_for("act-1", "ok").await["title"], "Check out slow");
+    assert_eq!(d.branch(), "slow");
+    d.undo("Check out slow").await;
+    assert_eq!(d.branch(), "main");
+}

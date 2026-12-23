@@ -17,11 +17,13 @@ mod writes;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::DefaultBodyLimit;
-use axum::http::StatusCode;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -203,6 +205,25 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/v1/activity", get(reads::activity_list))
         .route("/v1/activity/{id}/cancel", post(writes::activity_cancel))
         .layer(DefaultBodyLimit::max(BODY_MAX))
+        .layer(axum::middleware::from_fn(to_the_end))
+}
+
+/// Runs every write to its end, also when the page that asked for it is
+/// closed meanwhile: git goes on regardless, so its lock, its activity and
+/// its undo entry must too. Notes the activity ID the client picked.
+async fn to_the_end(req: Request, next: Next) -> Response {
+    if req.method() != Method::POST {
+        return next.run(req).await;
+    }
+    let id = req
+        .headers()
+        .get("x-braid-activity")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| (4..=64).contains(&v.len()))
+        .filter(|v| v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .map(str::to_string);
+    let done = tokio::spawn(activity::WANTED.scope(id, next.run(req))).await;
+    done.unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."))
 }
 
 /// `?wt=` on every repo route.
@@ -311,7 +332,7 @@ pub fn git_err(e: braid_git::Error, activity: Option<String>) -> Response {
         }
         E::Cancelled => (
             StatusCode::CONFLICT,
-            Json(json!({ "error": "Cancelled.", "activity": activity })),
+            Json(json!({ "error": "Cancelled.", "cancelled": true, "activity": activity })),
         )
             .into_response(),
         E::Failed { stderr, .. } => (
@@ -421,12 +442,15 @@ pub async fn run_write<F>(app: Arc<AppState>, t: Target, w: Write, f: F) -> Resp
 where
     F: FnOnce(&Repo, Live<'_>) -> braid_git::Result<Outcome> + Send + 'static,
 {
-    let gate = app.repos.lock_for(&t.at);
-    let _guard = gate.lock().await;
     let act = app
         .repos
         .activities
         .start(&app.repos.events, &t.ws, &t.repo, &w.title, &w.command);
+    let gate = app.repos.lock_for(&t.at);
+    let Some(_guard) = turn(&gate, &act).await else {
+        act.finish("cancelled", None);
+        return git_err(braid_git::Error::Cancelled, Some(act.id()));
+    };
     let worker = act.clone();
     let at = t.at.clone();
     let plan = w.plan.clone();
@@ -477,6 +501,32 @@ where
         Err(_) => {
             act.finish("failed", Some("Braid's worker stopped."));
             err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped.")
+        }
+    }
+}
+
+/// Waits until the checkout's other write has finished; None when this one
+/// is cancelled first.
+async fn turn<'a>(
+    gate: &'a tokio::sync::Mutex<()>,
+    act: &activity::Act,
+) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+    if let Ok(guard) = gate.try_lock() {
+        return Some(guard);
+    }
+    act.line("Waiting for the git command before it to finish.");
+    // One place in the queue, kept: a commit asked for after a stage runs
+    // after it.
+    let mine = gate.lock();
+    tokio::pin!(mine);
+    loop {
+        tokio::select! {
+            guard = &mut mine => return Some(guard),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {
+                if act.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+            }
         }
     }
 }
