@@ -6,11 +6,14 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import Pilcrow from '@lucide/svelte/icons/pilcrow';
   import { tick, untrack } from 'svelte';
   import { discard as discardFiles } from '../actions.ts';
   import {
     countLines,
     countSelected,
+    endingsChange,
+    endsLine,
     findLines,
     hunkPairs,
     hunkWords,
@@ -22,6 +25,7 @@
     selectable,
     selectionPairs,
     sideBySide,
+    spaceParts,
     stepHunk,
     type Span,
   } from '../diff.ts';
@@ -78,6 +82,7 @@
   const pairs = $derived(selectionPairs(sel));
   const picked = $derived(countSelected(file, pairs));
   const hits = $derived(findLines(file, find.trim()));
+  const endings = $derived(endingsChange(file));
   const showImage = $derived(file.image || (file.binary && isImagePath(file.path)));
 
   // A different file, or the same file changed: drop the selection.
@@ -307,7 +312,10 @@
 <svelte:window onkeydown={onWindowKey} />
 
 <!-- prettier-ignore -->
-{#snippet text(h: number, i: number, l: DiffLine)}{#if find.trim()}{#each markMatches(l.t, find.trim()) as m, k (k)}{#if m.hit}<mark>{m.text}</mark>{:else}{m.text}{/if}{/each}{:else}{#each piecesOf(h, i, l) as p, k (k)}{#if p.changed}<em class={p.kind ? `tk-${p.kind}` : undefined}>{p.text}</em>{:else if p.kind}<span class="tk-{p.kind}">{p.text}</span>{:else}{p.text}{/if}{/each}{/if}{/snippet}
+{#snippet chars(t: string)}{#if repo.marks}{#each spaceParts(t) as s, k (k)}{#if s.mark}<span class="ws" class:cr={s.mark === 'CR'} data-mark={s.mark}>{s.text}</span>{:else}{s.text}{/if}{/each}{:else}{t}{/if}{/snippet}
+
+<!-- prettier-ignore -->
+{#snippet text(h: number, i: number, l: DiffLine)}{#if l.k === '\\'}{l.t}{:else if find.trim()}{#each markMatches(l.t, find.trim()) as m, k (k)}{#if m.hit}<mark>{@render chars(m.text)}</mark>{:else}{@render chars(m.text)}{/if}{/each}{:else}{#each piecesOf(h, i, l) as p, k (k)}{#if p.changed}<em class={p.kind ? `tk-${p.kind}` : undefined}>{@render chars(p.text)}</em>{:else if p.kind}<span class="tk-{p.kind}">{@render chars(p.text)}</span>{:else}{@render chars(p.text)}{/if}{/each}{/if}{#if repo.marks && file.hunks[h] && endsLine(file.hunks[h], i)}<span class="ws end" data-mark="↵"></span>{/if}{/snippet}
 
 {#snippet pick(h: number, i: number, l: DiffLine)}
   {#if side}
@@ -354,6 +362,15 @@
         <option value="eol">Ignore at line ends</option>
         <option value="all">Ignore all whitespace</option>
       </select>
+      <button
+        class="bd-btn bd-btn--sm bd-btn--ghost icon"
+        aria-label="Mark spaces, tabs and line ends"
+        aria-pressed={repo.marks}
+        title="Mark spaces (·), tabs (→) and line ends (↵, CR before it for CRLF)"
+        onclick={() => repo.setMarks(!repo.marks)}
+      >
+        <Pilcrow size={16} strokeWidth={1.5} aria-hidden="true" />
+      </button>
       <select aria-label="Context lines" value={String(repo.context)} onchange={(e) => (repo.context = Number(e.currentTarget.value))}>
         {#each [0, 1, 3, 5, 10, 25] as n (n)}<option value={String(n)}>{plural(n, 'line')} of context</option>{/each}
       </select>
@@ -428,6 +445,13 @@
 
   {#if file.old_mode && file.new_mode && file.old_mode !== file.new_mode}
     <p class="info">File mode {file.old_mode} → {file.new_mode}</p>
+  {/if}
+
+  {#if endings}
+    <p class="info">
+      {endings}
+      {#if !repo.marks}<button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => repo.setMarks(true)}>Mark line ends</button>{/if}
+    </p>
   {/if}
 
   <!-- A scrollable region takes focus so it scrolls and takes its keys. -->
@@ -736,6 +760,21 @@
     padding-right: var(--space-3);
     tab-size: 4;
   }
+  /* Drawn over the whitespace, which stays text: it copies as it is. */
+  .ws {
+    position: relative;
+  }
+  .ws::before {
+    content: attr(data-mark);
+    content: attr(data-mark) / '';
+    position: absolute;
+    left: 0;
+    color: var(--ink-faint);
+    pointer-events: none;
+  }
+  .ws.cr {
+    padding-right: 1.2em;
+  }
   .add {
     background: color-mix(in srgb, var(--ok) 12%, transparent);
   }
@@ -857,5 +896,9 @@
   }
   .bd-btn[aria-pressed] {
     font-weight: 500;
+  }
+  .icon[aria-pressed='true'] {
+    background: var(--surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
   }
 </style>

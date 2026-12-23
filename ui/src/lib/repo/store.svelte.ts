@@ -130,6 +130,8 @@ class RepoStore {
   version = $state(0);
   loadError = $state<string | null>(null);
   /** How diffs are shown, remembered. */
+  /** Marks for spaces, tabs and line ends in diffs. */
+  marks = $state(loadPref('braid.diff-marks') === '1');
   diffLayout = $state<'inline' | 'split'>(loadPref('braid.diff-layout') === 'split' ? 'split' : 'inline');
   ws = $state<Whitespace>('none');
   context = $state(3);
@@ -311,6 +313,11 @@ class RepoStore {
     this.collapse = c;
     savePref(collapseKey(this.collapseId), JSON.stringify(c));
     void this.loadLog().catch((e: unknown) => (this.loadError = failure(e).message));
+  }
+
+  setMarks(on: boolean): void {
+    this.marks = on;
+    savePref('braid.diff-marks', on ? '1' : '');
   }
 
   setColumns(c: Columns): void {

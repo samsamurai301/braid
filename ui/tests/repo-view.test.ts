@@ -26,6 +26,7 @@ const oneLine = file({
 
 afterEach(() => {
   repo.ws = 'none';
+  repo.marks = false;
 });
 
 /** The text a person reads, tags and Svelte's markers left out. */
@@ -44,6 +45,28 @@ describe('a file’s diff', () => {
     // git leaves the file out altogether, or lists it without hunks.
     expect(pane({ file: null })).toBe('Only whitespace changed, and it’s ignored here. Show whitespace changes');
     expect(pane({ file: file() })).toContain('Only whitespace changed, and it’s ignored here. Show whitespace changes');
+  });
+
+  it('marks spaces, tabs and line ends over the text, on request', () => {
+    const f = file({
+      hunks: [
+        {
+          header: '@@ -1 +1 @@', old_start: 1, old_lines: 1, new_start: 1, new_lines: 1,
+          lines: [line('-', '\ta  b', 1, null), line('+', '\ta  b\r', null, 1), line('\\', ' No newline at end of file', null, null)],
+        },
+      ],
+    });
+    const html = (): string => render(DiffPane, { props: { shown: { file: f } } }).body.replace(/<!--.*?-->/g, '');
+    expect(text(html())).toContain('Line endings change from LF to CRLF. Mark line ends');
+    expect(html()).not.toContain('data-mark');
+    repo.marks = true;
+    const marked = html();
+    expect(marked).toMatch(/data-mark="→">\t<\/span>a<span class="ws[^"]*" data-mark="··"> {2}<\/span>b/);
+    expect(marked).toMatch(/data-mark="CR">\r<\/span>/);
+    // The removed line ends in a line break; the added one is the file's
+    // last and doesn't, and git's note isn't text of the file.
+    expect(marked.match(/data-mark="↵"/g)).toHaveLength(1);
+    expect(marked).toContain('aria-pressed="true" title="Mark spaces');
   });
 
   it('shows the start of a hunk too long to send, and says so on its buttons', () => {

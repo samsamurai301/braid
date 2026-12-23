@@ -1483,3 +1483,28 @@ async fn a_commit_says_who_wrote_the_lines_it_adds() {
     git(&d.web, &["merge", "-q", "--no-edit", "main"]);
     assert_eq!(d.get("commit/HEAD").await["authorship"], Value::Null);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn line_ends_survive_the_diff_and_line_staging() {
+    let d = Daemon::start().await;
+    std::fs::write(d.web.join("src/cart.ts"), "a\r\nB\nc\r\n").unwrap();
+    let diff = d.get("diff?from=work&path=src/cart.ts").await;
+    let file = &diff["files"][0];
+    let lines = file["hunks"][0]["lines"].as_array().unwrap();
+    let at = |t: &str| {
+        lines
+            .iter()
+            .position(|l| l["k"] == "+" && l["t"] == t)
+            .unwrap()
+    };
+    d.ok(
+        "lines",
+        json!({ "path": "src/cart.ts", "from": "work", "action": "stage", "key": file["key"],
+                "lines": [[0, at("a\r") - 1], [0, at("a\r")]], "context": 3, "ws": "none" }),
+    )
+    .await;
+    assert_eq!(
+        git(&d.web, &["cat-file", "-p", ":src/cart.ts"]),
+        "a\r\nB\nc"
+    );
+}

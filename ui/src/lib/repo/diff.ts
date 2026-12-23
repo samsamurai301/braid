@@ -302,3 +302,38 @@ export function emptyReason(file: DiffFile | null, ws: Whitespace): { text: stri
   if (file?.status === 'D') return says('Deleted. It was empty.');
   return says('The content is the same on both sides.');
 }
+
+export interface SpacePart {
+  text: string;
+  /** What stands for it when whitespace is shown; null for other text. */
+  mark: string | null;
+}
+
+/** Text cut at its whitespace, each run with the mark that is drawn over
+ * it: the text itself stays as it is, so it copies as it is. */
+export function spaceParts(text: string): SpacePart[] {
+  const out: SpacePart[] = [];
+  for (const [run] of text.matchAll(/ +|\t|\r|\u00a0|[^ \t\r\u00a0]+/g)) {
+    const c = run[0];
+    const mark = c === ' ' ? '·'.repeat(run.length) : c === '\t' ? '→' : c === '\r' ? 'CR' : c === '\u00a0' ? '°' : null;
+    out.push({ text: run, mark });
+  }
+  return out;
+}
+
+/** Whether a line of a hunk ends in a line break: the last line of a file
+ * may not, and git says so on the next line. */
+export const endsLine = (h: Hunk, i: number): boolean => h.lines[i]?.k !== '\\' && h.lines[i + 1]?.k !== '\\';
+
+/** Lines that differ only in how they end look the same: say what changed. */
+export function endingsChange(f: DiffFile): string | null {
+  const cr = (t: string): boolean => t.endsWith('\r');
+  for (const h of f.hunks)
+    for (const [i, j] of partners(h)) {
+      const a = h.lines[i];
+      const b = h.lines[j];
+      if (a?.k !== '-' || !b || cr(a.t) === cr(b.t) || a.t.replace(/\r$/, '') !== b.t.replace(/\r$/, '')) continue;
+      return cr(a.t) ? 'Line endings change from CRLF to LF.' : 'Line endings change from LF to CRLF.';
+    }
+  return null;
+}
