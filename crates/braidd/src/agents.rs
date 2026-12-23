@@ -42,6 +42,8 @@ pub enum Job {
     },
     Seen(String),
     Tick,
+    /// Everything sent before this is done.
+    Reached(Sender<()>),
 }
 
 /// Where a session is on the map.
@@ -240,6 +242,19 @@ impl Agents {
         }
     }
 
+    /// Waits until every event that came before now is dealt with: what an
+    /// agent wrote has to be in the ledger before its commit is sealed.
+    /// Blocking; false when that took longer than `most`.
+    pub fn caught_up(&self, most: Duration) -> bool {
+        // Not started: nobody will get to them.
+        if lock(&self.rx).is_some() {
+            return true;
+        }
+        let (done, reached) = mpsc::channel();
+        self.send(Job::Reached(done));
+        reached.recv_timeout(most).is_ok()
+    }
+
     /// Starts the worker and the clock, once.
     pub fn start(&self, app: Arc<AppState>) {
         let Some(rx) = lock(&self.rx).take() else {
@@ -418,6 +433,9 @@ impl Worker {
                 at,
                 edits_done,
             } => self.hook(*event, terminal, at, edits_done),
+            Job::Reached(done) => {
+                let _ = done.send(());
+            }
             Job::Seen(id) => {
                 let mut fleet = lock(&self.app.agents.fleet);
                 let ws = fleet
