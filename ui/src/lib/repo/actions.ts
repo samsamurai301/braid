@@ -20,13 +20,16 @@ const b = (v: Values, id: string): boolean => v[id] === true;
 
 const current = (): string => repo.state?.head.branch ?? 'HEAD';
 const remotes = (): string[] => repo.refs?.remotes.map((r) => r.name) ?? [];
-const upstream = (): { remote: string; branch: string } | null => {
-  const u = repo.state?.upstream?.name;
-  if (!u) return null;
-  const known = remotes().find((r) => u.startsWith(`${r}/`));
-  if (!known) return null;
-  return { remote: known, branch: u.slice(known.length + 1) };
+/** `fork/feat/x` as its remote and the branch there; null when it isn't on
+ * a remote (a branch can track another one here). A remote's own name may
+ * hold a slash, so the longest that fits is the one. */
+const onRemote = (full: string | null | undefined): { remote: string; branch: string } | null => {
+  const known = remotes()
+    .filter((r) => full?.startsWith(`${r}/`))
+    .sort((a, b) => b.length - a.length)[0];
+  return full && known ? { remote: known, branch: full.slice(known.length + 1) } : null;
 };
+const upstream = (): { remote: string; branch: string } | null => onRemote(repo.state?.upstream?.name);
 const defaultRemote = (): string => upstream()?.remote ?? (remotes().includes('origin') ? 'origin' : (remotes()[0] ?? 'origin'));
 
 const nameField = (id: string, label: string, value = ''): Field => ({
@@ -117,8 +120,9 @@ export function push(branch?: string): void {
     return;
   }
   const isCurrent = name === repo.state?.head.branch;
-  const up = isCurrent ? upstream() : null;
   const local = repo.refs?.branches.find((x) => x.name === name);
+  const tracks = (isCurrent ? repo.state?.upstream?.name : null) ?? local?.upstream ?? null;
+  const up = onRemote(tracks);
   const ahead = isCurrent ? (repo.state?.upstream?.ahead ?? 0) : (local?.ahead ?? 0);
   repo.ask({
     title: 'Push',
@@ -147,7 +151,7 @@ export function push(branch?: string): void {
               ? 'Force with lease rewrites the remote branch, but stops if someone pushed since your last fetch.'
               : '',
       },
-      { kind: 'check', id: 'upstream', label: 'Track the remote branch', value: !up },
+      { kind: 'check', id: 'upstream', label: 'Track the remote branch', value: !tracks, help: tracks ? `${name} tracks ${tracks} now.` : undefined },
       { kind: 'check', id: 'tags', label: 'Push tags too', value: false },
     ],
     submit: (v) => pushLabel(ahead, `${s(v, 'remote')}/${s(v, 'to')}`),
