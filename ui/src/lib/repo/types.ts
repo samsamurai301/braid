@@ -204,6 +204,20 @@ export interface CommitDetail {
   files: ChangedFile[];
   signature: Signature;
   ai: AiSummary | null;
+  /** The sessions whose lines it holds, from the same note. */
+  sessions?: CommitSession[];
+}
+
+export interface CommitSession {
+  key: string;
+  /** Braid's ID, while Braid still has the session to show. */
+  id: string | null;
+  name: string;
+  model: string | null;
+  lines: number;
+  /** Lines a person changed before committing. */
+  mixed: number;
+  grade: string;
 }
 
 export interface DiffLine {

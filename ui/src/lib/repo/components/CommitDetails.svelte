@@ -3,6 +3,8 @@
   // the authorship its sealed note records; then its files and the diff of
   // the one picked.
   import Copy from '@lucide/svelte/icons/copy';
+  import { title } from '../../agents.ts';
+  import { app } from '../../app.svelte.ts';
   import { ago } from '../../format.ts';
   import { failure } from '../api.ts';
   import { fileMenu } from '../menus.ts';
@@ -152,13 +154,33 @@
           {/if}
           {#if detail.ai}
             <dt>Authorship</dt>
-            <dd class="ai">
+            <dd>
+             <div class="ai">
               <span class="bd-auth bd-auth--ai" aria-hidden="true"></span>
               <span>
                 {plural(detail.ai.ai_lines, 'line')} written by {detail.ai.agents.length ? detail.ai.agents.join(' and ') : 'an agent'}{detail.ai.sessions
                   ? ` in ${plural(detail.ai.sessions, 'session')}`
                   : ''}, from the note sealed with this commit.
               </span>
+             </div>
+             {#if detail.sessions?.length}
+              <ul class="wrote">
+                {#each detail.sessions as s (s.key)}
+                  <li>
+                    <span class="bd-grade bd-grade--{s.grade.toLowerCase()}" title="Evidence grade {s.grade}">{s.grade}</span>
+                    <span>
+                      {title(s)}: {plural(s.lines + s.mixed, 'line')}{s.mixed ? `, ${s.mixed} changed by a person first` : ''}
+                    </span>
+                    {#if s.id}
+                      {@const id = s.id}
+                      <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={() => app.openSession(id)}>Open session</button>
+                    {:else}
+                      <span class="faint">Not on this machine, or too old</span>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+             {/if}
             </dd>
           {/if}
         </dl>
@@ -282,6 +304,18 @@
     border-radius: var(--radius-sm);
   }
   .ai {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .wrote {
+    list-style: none;
+    margin: var(--space-1) 0 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-1);
+  }
+  .wrote li {
     display: flex;
     align-items: center;
     gap: var(--space-2);

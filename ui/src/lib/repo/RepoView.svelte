@@ -80,6 +80,14 @@
     app.repoIntent = null;
   });
 
+  // A commit picked somewhere else (a session's commits).
+  $effect(() => {
+    const sha = app.repoCommit;
+    if (!sha || !repo.api) return;
+    repo.showCommit(sha);
+    app.repoCommit = null;
+  });
+
   // A `repo` frame for this repo: fetch again.
   $effect(() => {
     const p = app.repoPulse;
