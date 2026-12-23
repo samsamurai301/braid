@@ -57,6 +57,10 @@
     label?: string;
   } = $props();
 
+  /** Single lines can be staged only from a diff that shows every change. */
+  const picks = $derived(repo.ws === 'none' ? side : null);
+  const NEEDS_ALL = 'Show whitespace changes to stage, unstage or discard single lines.';
+
   let sel = $state<Set<string>>(new Set());
   let anchor = $state<[number, number] | null>(null);
   let cursor = $state<[number, number] | null>(null);
@@ -88,6 +92,7 @@
   // A different file, or the same file changed: drop the selection.
   $effect(() => {
     void file.key;
+    void picks;
     sel = new Set();
     anchor = null;
     cursor = null;
@@ -129,7 +134,7 @@
   }
 
   function toggle(h: number, l: number, e?: MouseEvent | KeyboardEvent): void {
-    if (!side) return;
+    if (!picks) return;
     const line = file.hunks[h]?.lines[l];
     if (!selectable(line)) return;
     const k = lineKey(h, l);
@@ -204,7 +209,7 @@
     file.hunks.forEach((h, hi) => h.lines.forEach((l, li) => selectable(l) && flat.push([hi, li])));
     const at = cursor ? flat.findIndex(([h, l]) => h === cursor?.[0] && l === cursor?.[1]) : -1;
     if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'ArrowUp' || e.key === 'k') {
-      if (!side || !flat.length) return;
+      if (!picks || !flat.length) return;
       e.preventDefault();
       const down = e.key === 'ArrowDown' || e.key === 'j';
       const next = flat[Math.max(0, Math.min(flat.length - 1, at < 0 ? 0 : at + (down ? 1 : -1)))] as [number, number];
@@ -214,13 +219,20 @@
       body?.querySelector<HTMLElement>(`[data-line="${next[0]}:${next[1]}"]`)?.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (e.key === ' ' && side && cursor) {
+    if (e.key === ' ' && picks && cursor) {
       e.preventDefault();
       toggle(cursor[0], cursor[1]);
       return;
     }
     const t = target();
     if (!t || !side) return;
+    if (!picks) {
+      if (e.key !== (side === 'work' ? 's' : 'u') && !(side === 'work' && e.key === 'x')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      repo.say(NEEDS_ALL);
+      return;
+    }
     if (e.key === 's' && side === 'work') {
       e.preventDefault();
       e.stopPropagation();
@@ -318,7 +330,7 @@
 {#snippet text(h: number, i: number, l: DiffLine)}{#if l.k === '\\'}{l.t}{:else if find.trim()}{#each markMatches(l.t, find.trim()) as m, k (k)}{#if m.hit}<mark>{@render chars(m.text)}</mark>{:else}{@render chars(m.text)}{/if}{/each}{:else}{#each piecesOf(h, i, l) as p, k (k)}{#if p.changed}<em class={p.kind ? `tk-${p.kind}` : undefined}>{@render chars(p.text)}</em>{:else if p.kind}<span class="tk-{p.kind}">{@render chars(p.text)}</span>{:else}{@render chars(p.text)}{/if}{/each}{/if}{#if repo.marks && file.hunks[h] && endsLine(file.hunks[h], i)}<span class="ws end" data-mark="↵"></span>{/if}{/snippet}
 
 {#snippet pick(h: number, i: number, l: DiffLine)}
-  {#if side}
+  {#if picks}
     {#if selectable(l)}
       <input
         class="pick"
@@ -447,6 +459,13 @@
     <p class="info">File mode {file.old_mode} → {file.new_mode}</p>
   {/if}
 
+  {#if side && !picks && file.hunks.length}
+    <p class="info">
+      Whitespace changes are hidden, so lines can’t be staged one by one.
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (repo.ws = 'none')}>Show whitespace changes</button>
+    </p>
+  {/if}
+
   {#if endings}
     <p class="info">
       {endings}
@@ -459,11 +478,11 @@
   <div
     class="body"
     class:split={repo.diffLayout === 'split'}
-    class:picks={!!side}
+    class:picks={!!picks}
     bind:this={body}
     tabindex="0"
     role="region"
-    aria-label="Diff of {file.path}{side ? ': arrows move, Space selects a line, S stages, X discards, U unstages' : ''}"
+    aria-label="Diff of {file.path}{picks ? ': arrows move, Space selects a line, S stages, X discards, U unstages' : ''}"
     onkeydown={onBodyKey}
   >
     {#if showImage}
@@ -519,7 +538,7 @@
         <div class="hunk" data-hunk={h} class:current={h === hunkAt}>
           <div class="hhead">
             <code>{hunk.header}</code>
-            {#if side}
+            {#if picks}
               {@const what = isCut(hunk) ? 'the lines shown' : 'hunk'}
               {#if side === 'work'}
                 <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'stage')}>Stage {what}</button>

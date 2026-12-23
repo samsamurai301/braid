@@ -47,6 +47,16 @@ describe('a file’s diff', () => {
     expect(pane({ file: file() })).toContain('Only whitespace changed, and it’s ignored here. Show whitespace changes');
   });
 
+  it('offers to stage lines only when no change is hidden', () => {
+    const out = (): string => render(DiffPane, { props: { shown: { file: oneLine }, side: 'work' } }).body;
+    expect(out()).toContain('Select added line 1');
+    expect(text(out())).toContain('Stage hunk');
+    repo.ws = 'all';
+    expect(out()).not.toContain('Select added line 1');
+    expect(text(out())).not.toContain('Stage hunk');
+    expect(text(out())).toContain('Whitespace changes are hidden, so lines can’t be staged one by one. Show whitespace changes');
+  });
+
   it('marks spaces, tabs and line ends over the text, on request', () => {
     const f = file({
       hunks: [
