@@ -32,6 +32,11 @@ pub struct BraidNote {
     /// Path → attestation key → mixed lines, written as Git AI ranges.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mixed: BTreeMap<String, BTreeMap<String, String>>,
+    /// Commits a rebase or an amend made this one from, and the ones those
+    /// were made from. A remote branch can still have them, and their lines
+    /// aren't written twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -42,6 +47,7 @@ impl Default for BraidNote {
             braid: FORMAT,
             sessions: BTreeMap::new(),
             mixed: BTreeMap::new(),
+            replaces: Vec::new(),
             extra: Map::new(),
         }
     }
@@ -59,7 +65,7 @@ impl BraidNote {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.sessions.is_empty() && self.mixed.is_empty()
+        self.sessions.is_empty() && self.mixed.is_empty() && self.replaces.is_empty()
     }
 
     /// The grade Braid recorded for a Git AI key (`s_…::t_…` or `s_…`).

@@ -2,9 +2,9 @@
 //! alone (ADR-014). The notes are the record: they follow a commit through
 //! amend, rebase, squash and cherry-pick, so the links do too.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use braid_git::Repo;
+use braid_git::{LiveCommit, Repo};
 
 use crate::braid_note::BraidNote;
 use crate::gitai::{AgentId, Author, AuthorshipLog, session_of};
@@ -84,6 +84,32 @@ pub struct Written {
     pub commit: String,
     pub lines: u64,
     pub mixed: u64,
+    /// Commits a rebase or an amend made from this one.
+    replaced_by: Vec<String>,
+}
+
+/// Those that still count, newest first: something reaches them, and no
+/// rewritten copy took their place. Right after a rebase a remote branch
+/// still has the old commits; once the rebase is undone, only those count.
+pub fn live(repo: &Repo, written: Vec<Written>) -> Result<Vec<(Written, LiveCommit)>> {
+    let mut shas: Vec<String> = written
+        .iter()
+        .flat_map(|w| std::iter::once(&w.commit).chain(&w.replaced_by))
+        .cloned()
+        .collect();
+    shas.sort_unstable();
+    shas.dedup();
+    let live = repo.live_commits(&shas)?;
+    let reached: HashSet<&str> = live.iter().map(|c| c.sha.as_str()).collect();
+    let mut by_sha: HashMap<String, Written> = written
+        .into_iter()
+        .filter(|w| !w.replaced_by.iter().any(|n| reached.contains(n.as_str())))
+        .map(|w| (w.commit.clone(), w))
+        .collect();
+    Ok(live
+        .iter()
+        .filter_map(|c| Some((by_sha.remove(&c.sha)?, c.clone())))
+        .collect())
 }
 
 /// A repo's notes, read once and kept: later reads take only the notes
@@ -92,12 +118,15 @@ pub struct Written {
 pub struct Links {
     tips: [Option<String>; 2],
     notes: HashMap<String, Noted>,
+    /// A replaced commit → the ones made from it.
+    replaced: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Default)]
 struct Noted {
     blobs: [Option<String>; 2],
     sessions: BTreeMap<String, (u64, u64)>,
+    replaces: Vec<String>,
 }
 
 impl Links {
@@ -138,39 +167,53 @@ impl Links {
                     Noted {
                         blobs: blobs.clone(),
                         sessions: counted(ai.as_ref(), &braid),
+                        replaces: braid.replaces,
                     },
                 );
+            }
+        }
+        self.replaced.clear();
+        for (commit, n) in &self.notes {
+            for old in &n.replaces {
+                let new = self.replaced.entry(old.clone()).or_default();
+                new.push(commit.clone());
             }
         }
         self.tips = tips;
         Ok(())
     }
 
-    /// Every noted commit with an agent's lines, replaced ones too.
+    fn written(&self, commit: &str, lines: u64, mixed: u64) -> Written {
+        Written {
+            commit: commit.to_string(),
+            lines,
+            mixed,
+            replaced_by: self.replaced.get(commit).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Every noted commit with an agent's lines, replaced ones too: ask
+    /// [`live`] which still count.
     pub fn all(&self) -> Vec<Written> {
         self.notes
             .iter()
             .filter(|(_, n)| !n.sessions.is_empty())
-            .map(|(commit, n)| Written {
-                commit: commit.clone(),
-                lines: n.sessions.values().map(|s| s.0).sum(),
-                mixed: n.sessions.values().map(|s| s.1).sum(),
+            .map(|(commit, n)| {
+                let lines = n.sessions.values().map(|s| s.0).sum();
+                let mixed = n.sessions.values().map(|s| s.1).sum();
+                self.written(commit, lines, mixed)
             })
             .collect()
     }
 
     /// Every noted commit with lines of the session, replaced ones too:
-    /// ask [`Repo::live_commits`] which still count.
+    /// ask [`live`] which still count.
     pub fn of_session(&self, key: &str) -> Vec<Written> {
         self.notes
             .iter()
             .filter_map(|(commit, n)| {
                 let (lines, mixed) = *n.sessions.get(key)?;
-                Some(Written {
-                    commit: commit.clone(),
-                    lines,
-                    mixed,
-                })
+                Some(self.written(commit, lines, mixed))
             })
             .collect()
     }

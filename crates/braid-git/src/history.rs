@@ -377,17 +377,22 @@ impl Repo {
             .collect())
     }
 
-    /// Those of `shas` that some branch, tag, stash or worktree still
-    /// reaches, newest first, with their commit time and subject. Commits
-    /// an amend or a rebase replaced, and ones this repo doesn't have, are
-    /// left out.
+    /// Those of `shas` that some branch, tag or worktree still reaches,
+    /// newest first, with their commit time and subject. A stash, or what
+    /// Braid keeps to undo a write, sits on a commit without keeping it in
+    /// anyone's history. Ones this repo doesn't have are left out.
     pub fn live_commits(&self, shas: &[String]) -> Result<Vec<LiveCommit>> {
         let full = |s: &&String| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
         let mut out = Vec::new();
         for some in shas.iter().filter(full).collect::<Vec<_>>().chunks(500) {
             let mut args = vec!["rev-list", "--ignore-missing"];
             args.extend(some.iter().map(|s| s.as_str()));
-            args.extend(["--not", "--all"]);
+            args.extend([
+                "--not",
+                "--exclude=refs/stash",
+                "--exclude=refs/braid/*",
+                "--all",
+            ]);
             let gone = self.run(&args)?;
             let gone: std::collections::HashSet<&str> = std::str::from_utf8(&gone)
                 .unwrap_or_default()

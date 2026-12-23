@@ -17,6 +17,7 @@ use braid_agents::usage::Total;
 use braid_agents::{EventLog, Session, State as Doing};
 use braid_git::Repo;
 use braid_graph::NodeId;
+use braid_prov::links::live;
 use braid_stream::WireUsage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -187,24 +188,19 @@ fn commits_of(app: &AppState, homes: &[Home], key: &str) -> Vec<SessionCommit> {
             if written.is_empty() {
                 return None;
             }
-            let shas: Vec<String> = written.iter().map(|w| w.commit.clone()).collect();
-            let by_sha: HashMap<&str, _> = written.iter().map(|w| (w.commit.as_str(), w)).collect();
             Some(
-                repo.live_commits(&shas)
+                live(&repo, written)
                     .ok()?
                     .into_iter()
-                    .filter_map(|c| {
-                        let w = by_sha.get(c.sha.as_str())?;
-                        Some(SessionCommit {
-                            ws: h.ws.clone(),
-                            repo: h.repo.to_string(),
-                            repo_name: h.name.clone(),
-                            lines: w.lines,
-                            mixed: w.mixed,
-                            at: c.time * 1000,
-                            subject: c.subject,
-                            sha: c.sha,
-                        })
+                    .map(|(w, c)| SessionCommit {
+                        ws: h.ws.clone(),
+                        repo: h.repo.to_string(),
+                        repo_name: h.name.clone(),
+                        lines: w.lines,
+                        mixed: w.mixed,
+                        at: c.time * 1000,
+                        subject: c.subject,
+                        sha: c.sha,
                     })
                     .collect(),
             )
@@ -540,17 +536,11 @@ pub async fn usage(State(app): State<Arc<AppState>>, Query(range): Query<Range>)
                 let repo = Repo::open(&r.root).ok()?;
                 let links = app.agents.links(&repo).ok()?;
                 let written = lock(&links).all();
-                let shas: Vec<String> = written.iter().map(|w| w.commit.clone()).collect();
-                let by_sha: HashMap<&str, _> =
-                    written.iter().map(|w| (w.commit.as_str(), w)).collect();
                 Some(
-                    repo.live_commits(&shas)
+                    live(&repo, written)
                         .ok()?
                         .into_iter()
-                        .filter_map(|c| {
-                            let w = by_sha.get(c.sha.as_str())?;
-                            Some((c.time * 1000, w.lines, w.mixed))
-                        })
+                        .map(|(w, c)| (c.time * 1000, w.lines, w.mixed))
                         .collect(),
                 )
             };

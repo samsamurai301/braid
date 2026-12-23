@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 
 use braid_git::Repo;
 use braid_prov::carry::{self, GitHook};
-use braid_prov::links::{Links, in_commit};
+use braid_prov::links::{Links, in_commit, live};
 use braid_prov::{
     AI_REF, AgentId, AuthorshipLog, BRAID_REF, Blamer, BraidNote, Capture, Grade, Kind, Ledger,
     SessionInfo, blame, counts, inserted_lines, session_key,
@@ -367,16 +367,10 @@ fn commits_and_sessions_link_both_ways_through_rewrites() {
         let mut links = Links::default();
         let mut written = |key: &str| -> Vec<(String, u64, u64)> {
             links.refresh(&lab.repo).unwrap();
-            let all = links.of_session(key);
-            let shas: Vec<String> = all.iter().map(|w| w.commit.clone()).collect();
-            lab.repo
-                .live_commits(&shas)
+            live(&lab.repo, links.of_session(key))
                 .unwrap()
                 .into_iter()
-                .map(|c| {
-                    let w = all.iter().find(|w| w.commit == c.sha).unwrap();
-                    (c.subject, w.lines, w.mixed)
-                })
+                .map(|(w, c)| (c.subject, w.lines, w.mixed))
                 .collect()
         };
 
@@ -397,6 +391,8 @@ fn commits_and_sessions_link_both_ways_through_rewrites() {
 
         lab.git(&["commit", "-q", "--amend", "-m", "both, amended"]);
         assert_eq!(written(&other.key), [("both, amended".into(), 1, 0)]);
+        // Pushed, so a remote branch keeps this version from here on.
+        lab.git(&["update-ref", "refs/remotes/origin/feat", "HEAD"]);
 
         lab.git(&["checkout", "-q", "main"]);
         lab.human_write("LICENSE", "MIT\n");
@@ -406,6 +402,22 @@ fn commits_and_sessions_link_both_ways_through_rewrites() {
         assert_eq!(in_commit(&lab.repo, &lab.head()).unwrap().len(), 2);
         assert_eq!(written(&lab.session.key), [("both, amended".into(), 2, 1)]);
         assert_eq!(written(&other.key), [("both, amended".into(), 1, 0)]);
+
+        // It knows both it was made from, the first one's note long gone.
+        let last = lab.head();
+        let note = lab.git(&["notes", "--ref=refs/notes/braid", "show", "HEAD"]);
+        assert_eq!(BraidNote::parse(&note).unwrap().replaces.len(), 2);
+
+        // Back to what was pushed: that is what counts again, whatever a
+        // stash or Braid's undo still sits on.
+        lab.git(&["update-ref", "refs/braid/undo/1", &last]);
+        std::fs::write(lab.dir.join("LICENSE"), "changed\n").unwrap();
+        lab.git(&["stash", "-q"]);
+        lab.git(&["reset", "-q", "--hard", "origin/feat"]);
+        assert_eq!(written(&other.key), [("both, amended".into(), 1, 0)]);
+        lab.git(&["reset", "-q", "--hard", &last]);
+        assert_eq!(written(&other.key), [("both, amended".into(), 1, 0)]);
+        lab.git(&["update-ref", "-d", "refs/remotes/origin/feat"]);
 
         // Thrown away: no branch reaches it any more.
         lab.git(&["checkout", "-q", "main"]);
