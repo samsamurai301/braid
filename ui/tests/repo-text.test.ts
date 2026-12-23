@@ -110,6 +110,7 @@ describe('query strings', () => {
       hide: ['refs/tags/v1'],
       first_parent: false,
       reflog: true,
+      at: '',
       q: ' fix ',
       author: '',
       path: '',

@@ -41,6 +41,12 @@
   let content = $state(repo.query.content);
   let timer: ReturnType<typeof setTimeout> | null = null;
 
+  // A search ended from elsewhere (a parent link) empties its field.
+  const asked = $derived(repo.searching);
+  $effect(() => {
+    if (!asked) q = author = path = content = '';
+  });
+
   const commits = $derived(repo.log?.commits ?? []);
   const graph = $derived(repo.log?.graph ?? null);
   const gw = $derived(graph ? Math.min(graphWidth(repo.log?.width ?? 1), 220) : 16);
@@ -87,7 +93,7 @@
   /** Refs the graph leaves out, or the only ones it shows. */
   const left = $derived(repo.query.scope === 'refs' ? repo.query.refs : repo.query.scope === 'all' ? repo.query.hide : []);
 
-  const searching = $derived(!!(repo.query.q || repo.query.author || repo.query.path || repo.query.content));
+  const searching = $derived(repo.searching);
 
   $effect(() => {
     if (!scroller) return;
@@ -111,7 +117,10 @@
   function reveal(i: number): void {
     if (!scroller) return;
     const y = i * ROW;
-    if (y < scroller.scrollTop) scroller.scrollTop = y;
+    // Far away: put it in the middle, with what surrounds it.
+    const away = y < scroller.scrollTop - scroller.clientHeight || y > scroller.scrollTop + 2 * scroller.clientHeight;
+    if (away) scroller.scrollTop = y - (scroller.clientHeight - ROW) / 2;
+    else if (y < scroller.scrollTop) scroller.scrollTop = y;
     else if (y + ROW > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = y + ROW - scroller.clientHeight;
     top = scroller.scrollTop;
   }
@@ -186,6 +195,14 @@
     repo.setQuery({ q: '', author: '', path: '', content: '' });
   }
 
+  function newest(): void {
+    q = author = path = content = '';
+    repo.setQuery({ q: '', author: '', path: '', content: '', at: '' });
+    if (scroller) scroller.scrollTop = 0;
+    top = 0;
+    list?.focus();
+  }
+
   function rowLabel(c: LogCommit): string {
     const parts = [c.subject, `${c.author}, ${ago(c.time)}`, short(c.sha)];
     if (c.refs.length) parts.push(c.refs.map(refWords).join(', '));
@@ -209,6 +226,11 @@
         type="search"
         bind:value={q}
         oninput={search}
+        onkeydown={(e) => {
+          if (e.key !== 'Enter' && e.key !== 'ArrowDown') return;
+          e.preventDefault();
+          list?.focus();
+        }}
         placeholder="Search messages or SHAs"
         autocomplete="off"
         spellcheck="false"
@@ -298,6 +320,13 @@
         <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={() => (repo.choosing = true)}>{left.length - CHIPS} more</button>
       {/if}
       <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={() => repo.setQuery({ scope: 'all', refs: [], hide: [] })}>Show all</button>
+    </div>
+  {/if}
+
+  {#if repo.log?.skip}
+    <div class="chips" role="status">
+      <span>{repo.log.skip.toLocaleString('en')} newer commits are above these.</span>
+      <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={newest}>Back to the newest</button>
     </div>
   {/if}
 
@@ -430,7 +459,9 @@
       </p>
     {/if}
     {#if repo.log?.more && repo.query.limit >= 5000}
-      <p class="end">Showing the newest 5,000 commits. Search to find older ones.</p>
+      <p class="end">
+        {repo.log.skip ? 'Older commits are below these.' : 'Showing the newest 5,000 commits.'} Search a message, or paste a SHA, to find older ones.
+      </p>
     {/if}
   </div>
 </section>

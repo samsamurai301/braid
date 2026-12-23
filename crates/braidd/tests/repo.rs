@@ -157,10 +157,13 @@ async fn reads_come_in_the_planned_shapes() {
     assert_eq!(log["width"], 1);
     assert_eq!(log["more"], false);
     let sha = commits[0]["sha"].as_str().unwrap().to_string();
-    // Searching drops the graph; a SHA prefix finds its commit.
-    let found = d.get(&format!("log?q={}", &sha[..8])).await;
+    // Searching drops the graph; a SHA prefix keeps it and names its commit.
+    let found = d.get("log?q=second").await;
     assert_eq!(found["graph"], Value::Null);
     assert_eq!(found["commits"][0]["sha"], sha.as_str());
+    let found = d.get(&format!("log?q={}", &sha[..8])).await;
+    assert_eq!(found["graph"].as_array().unwrap().len(), 2);
+    assert_eq!(found["found"], sha.as_str());
 
     let detail = d.get(&format!("commit/{sha}")).await;
     assert_eq!(detail["subject"], "second");
@@ -1288,4 +1291,118 @@ async fn a_ref_compares_with_head_and_with_the_files_on_disk() {
     );
     let (status, _) = d.call("GET", &d.url("diff?from=tree"), None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// `n` empty commits on `main`, fast: `old 0` is the first.
+fn many_commits(dir: &Path, n: usize) {
+    let mut input = String::new();
+    for i in 0..n {
+        let subject = format!("old {i}");
+        input.push_str(&format!(
+            "commit refs/heads/main\ncommitter Test <test@example.com> {} +0000\ndata {}\n{subject}\n",
+            1_600_000_000 + i * 60,
+            subject.len(),
+        ));
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["fast-import", "--quiet", "--force"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sha_finds_its_commit_however_old() {
+    let d = Daemon::start().await;
+    many_commits(&d.web, 6000);
+    let sha = |rev: &str| -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&d.web)
+            .args(["rev-parse", rev])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let place = |log: &Value, want: &str| -> Option<usize> {
+        log["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|c| c["sha"] == want)
+    };
+    // Past the first page: the list reaches down to it, whole and in order.
+    let near = sha("main~900");
+    let log = d.get(&format!("log?limit=500&q={}", &near[..12])).await;
+    assert_eq!(log["found"], json!(near));
+    assert_eq!(
+        (log["skip"].clone(), place(&log, &near)),
+        (json!(0), Some(900))
+    );
+    assert_eq!(log["commits"][899]["parents"][0], json!(near));
+    assert_eq!(
+        log["commits"].as_array().unwrap().len(),
+        log["graph"].as_array().unwrap().len()
+    );
+    assert_eq!(log["more"], true);
+    // Past what one answer holds: it starts a little above the commit.
+    let far = sha("main~5800");
+    let log = d.get(&format!("log?limit=500&author=nobody&q={far}")).await;
+    assert_eq!(
+        log["found"],
+        json!(far),
+        "a SHA wins over the other filters"
+    );
+    assert_eq!(
+        (log["skip"].clone(), place(&log, &far)),
+        (json!(5750), Some(50))
+    );
+    assert_eq!(
+        (log["width"].clone(), log["more"].clone()),
+        (json!(1), json!(false))
+    );
+    assert_eq!(
+        log["commits"].as_array().unwrap().last().unwrap()["subject"],
+        "old 0"
+    );
+    // `at` asks for the same, for "Show the commit" elsewhere.
+    let log = d.get(&format!("log?at={far}")).await;
+    assert_eq!(
+        (log["found"].clone(), log["skip"].clone()),
+        (json!(far), json!(5750))
+    );
+
+    // One no ref reaches is listed too.
+    git(&d.web, &["checkout", "-q", "--detach", "main"]);
+    git(&d.web, &["commit", "-q", "--allow-empty", "-m", "lost"]);
+    let lost = sha("HEAD");
+    git(&d.web, &["checkout", "-q", "main"]);
+    let log = d.get("log").await;
+    assert_eq!(place(&log, &lost), None);
+    let log = d.get(&format!("log?q={lost}")).await;
+    assert!(place(&log, &lost).is_some());
+
+    // A word is text first, and a SHA nobody has is text only.
+    git(
+        &d.web,
+        &["commit", "-q", "--allow-empty", "-m", "added a thing"],
+    );
+    let log = d.get("log?q=added").await;
+    assert_eq!(
+        (log["found"].clone(), log["graph"].clone()),
+        (Value::Null, Value::Null)
+    );
+    assert!(
+        log["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["subject"] == "added a thing")
+    );
+    let log = d.get("log?q=0123456789abcdef").await;
+    assert_eq!(log["commits"].as_array().unwrap().len(), 0);
 }

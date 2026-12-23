@@ -178,6 +178,10 @@ export interface Log {
   graph: GraphRow[] | null;
   width: number;
   more: boolean;
+  /** Newer commits left out above the first one listed. */
+  skip: number;
+  /** The commit a SHA in the search, or `at`, named: it is in the list. */
+  found: string | null;
   /** Listed commits HEAD has and its upstream doesn't, and the other way
    * round. */
   push: string[];
@@ -405,6 +409,8 @@ export interface LogQuery {
   hide: string[];
   first_parent: boolean;
   reflog: boolean;
+  /** A commit to list however old it is. */
+  at: string;
   q: string;
   author: string;
   path: string;

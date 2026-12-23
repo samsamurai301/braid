@@ -278,6 +278,9 @@ pub struct LogParams {
     author: Option<String>,
     path: Option<String>,
     content: Option<String>,
+    /// A commit to list whatever the scope and however old, with its
+    /// neighbours: `skip` says how many newer ones were left out.
+    at: Option<String>,
     /// Merges to collapse: SHAs separated by commas, or `all`.
     collapse: Option<String>,
 }
@@ -291,6 +294,22 @@ fn some(v: Option<String>) -> Option<String> {
 }
 
 const STASHES: &str = "refs/stash";
+/// Commits listed around one that was asked for by its SHA.
+const AROUND: usize = 50;
+
+/// The one commit whose SHA starts with `text`.
+fn commit_named(r: &Repo, text: &str) -> Option<String> {
+    let hex = text.len() >= 4 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    // A branch can have such a name as well.
+    r.commit_sha(text)
+        .ok()
+        .filter(|sha| hex && sha.starts_with(&text.to_ascii_lowercase()))
+}
+
+/// Whether hex text is meant as a SHA: `added` and `facade` are words.
+fn reads_as_sha(text: &str) -> bool {
+    text.len() >= 7 || text.bytes().any(|b| b.is_ascii_digit())
+}
 
 /// Ref names separated by spaces.
 fn names(list: Option<&str>) -> Vec<String> {
@@ -326,12 +345,14 @@ pub async fn log(
     };
     let q = some(p.q.clone());
     let collapse = some(p.collapse.clone());
-    let query = LogQuery {
+    let at = some(p.at);
+    let mut query = LogQuery {
         limit: p.limit.unwrap_or(500).clamp(1, LOG_MAX),
         date_order: p.order.as_deref() == Some("date"),
         refs,
         hide,
         stashes,
+        also: None,
         first_parent: flag(&p.first_parent),
         reflog: flag(&p.reflog),
         grep: q.clone(),
@@ -339,18 +360,48 @@ pub async fn log(
         path: some(p.path),
         content: some(p.content),
     };
-    let filtered = query.grep.is_some()
-        || query.author.is_some()
-        || query.path.is_some()
-        || query.content.is_some();
     let app2 = app.clone();
     read(&t, move |r| {
-        let (mut commits, more) = r.log(&query)?;
-        // A SHA prefix finds its commit even when no message matches.
-        if let Some(q) = q.as_deref()
-            && q.len() >= 4
-            && q.bytes().all(|b| b.is_ascii_hexdigit())
-            && let Ok(sha) = r.commit_sha(q)
+        // A SHA in the search finds its commit in the whole history: the
+        // filters step aside for it.
+        let named = q.as_deref().and_then(|q| commit_named(r, q));
+        if let (Some(q), Some(_)) = (&q, &named)
+            && reads_as_sha(q)
+        {
+            query.grep = None;
+            query.author = None;
+            query.path = None;
+            query.content = None;
+        }
+        let filtered = query.grep.is_some()
+            || query.author.is_some()
+            || query.path.is_some()
+            || query.content.is_some();
+        let found = if filtered {
+            None
+        } else {
+            named
+                .clone()
+                .or_else(|| at.as_deref().and_then(|at| r.commit_sha(at).ok()))
+        };
+        query.also = found.clone();
+        let (mut commits, mut more) = r.log(&query)?;
+        let mut skip = 0;
+        if let Some(sha) = &found
+            && !commits.iter().any(|c| c.sha == *sha)
+            && let Some(at) = r.log_position(&query, sha)?
+        {
+            // The list reaches down to it or, far down, starts just above it.
+            if at + AROUND >= LOG_MAX {
+                skip = at.saturating_sub(AROUND);
+            }
+            query.limit = (at + AROUND).max(skip + query.limit);
+            (commits, more) = r.log(&query)?;
+        }
+        // A word such as "added" can be a SHA's start too: that commit goes
+        // on top of the messages that match.
+        if filtered
+            && let Some(sha) = named
             && !commits.iter().any(|c| c.sha == sha)
         {
             let one = LogQuery {
@@ -382,7 +433,10 @@ pub async fn log(
                     .map(str::to_string)
                     .collect()
             });
-            let (hidden, counts) = braid_git::lanes::collapse(&pairs, named.as_ref());
+            let (mut hidden, mut counts) = braid_git::lanes::collapse(&pairs, named.as_ref());
+            if found.as_ref().is_some_and(|sha| hidden.contains(sha)) {
+                (hidden, counts) = Default::default();
+            }
             commits.retain(|c| !hidden.contains(&c.sha));
             for c in &mut commits {
                 if let Some(n) = counts.get(&c.sha) {
@@ -400,6 +454,16 @@ pub async fn log(
             }));
             (Some(rows), width)
         };
+        // Lanes need every row above; the answer doesn't.
+        commits.drain(..skip.min(commits.len()));
+        let (graph, width) = match graph {
+            Some(mut rows) if skip > 0 => {
+                rows.drain(..skip.min(rows.len()));
+                let width = braid_git::lanes::width(&rows);
+                (Some(rows), width)
+            }
+            graph => (graph, width),
+        };
         let (mut push, mut pull) = r.unsynced(UNSYNCED_MAX)?;
         let listed: HashSet<&str> = commits.iter().map(|c| c.sha.as_str()).collect();
         push.retain(|s| listed.contains(s.as_str()));
@@ -409,6 +473,8 @@ pub async fn log(
             "graph": graph,
             "width": width,
             "more": more,
+            "skip": skip,
+            "found": found,
             "push": push,
             "pull": pull,
         }))

@@ -62,7 +62,7 @@ Missing:
 - [x] **R12** Hide a branch, remote or tag from the graph; pick several refs to show; both remembered per repo. (test: `the_graph_leaves_out_hidden_refs_and_shows_only_picked_ones`, ui `refs in the graph`)
 - [x] **R13** Stashes as rows in the graph. (test: `stashes_are_rows_in_the_graph_without_their_inner_commits`, ui `gives a stash in the graph its own actions and changes`)
 - [x] **R14** Compare a branch, remote branch or tag with HEAD, and any commit or ref with the working tree. (test: `a_ref_compares_with_head_and_with_the_files_on_disk`, ui `comparing by name`)
-- [ ] **R15** A SHA in the search selects that commit in the full history and scrolls to it.
+- [x] **R15** A SHA in the search selects that commit in the full history and scrolls to it. (test: `a_sha_finds_its_commit_however_old`, ui `a SHA in the search`)
 - [ ] **R16** Columns that resize by drag and by key, and can be hidden; widths and the split are remembered.
 - [ ] **R17** The AI share of a commit in words and as a ribbon, not only a line count.
 - [ ] **R18** Show whitespace: marks for spaces, tabs and line endings.

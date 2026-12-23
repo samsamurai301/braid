@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use serde::Serialize;
 
+use crate::refs::Stash;
 use crate::{Error, Repo, Result, split_z};
 
 const US: char = '\u{1f}';
@@ -50,6 +51,9 @@ pub struct LogQuery {
     /// List the stashes too: each as one commit on the commit it was made
     /// on, labelled `stash@{n}`.
     pub stashes: bool,
+    /// One more commit to start from, so that it's listed whatever the
+    /// refs are.
+    pub also: Option<String>,
     pub first_parent: bool,
     /// Include commits only the reflogs reach ("lost commits").
     pub reflog: bool,
@@ -84,6 +88,13 @@ pub struct FileCommit {
     pub path: String,
 }
 
+fn inner_commits(stashes: &[(Stash, Vec<String>)]) -> HashSet<&str> {
+    stashes
+        .iter()
+        .flat_map(|(_, parents)| parents.iter().skip(1).map(String::as_str))
+        .collect()
+}
+
 const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D";
 
 impl Repo {
@@ -107,12 +118,8 @@ impl Repo {
         };
         // Git keeps a stash's index and untracked files as commits of their
         // own: they are listed with it, then left out.
-        let inner: HashSet<&str> = stashes
-            .iter()
-            .flat_map(|(_, parents)| parents.iter().skip(1).map(String::as_str))
-            .collect();
+        let inner = inner_commits(&stashes);
         let limit = q.limit.max(1);
-        let max = format!("--max-count={}", limit + 1 + inner.len());
         let mut args: Vec<String> = vec![
             "-c".into(),
             "log.showSignature=false".into(),
@@ -121,8 +128,56 @@ impl Repo {
             "--decorate=full".into(),
             "--no-notes".into(),
             FORMAT.into(),
-            max,
+            format!("--max-count={}", limit + 1 + inner.len()),
         ];
+        args.extend(self.walk_args(q, &stashes)?);
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.run(&argv)?;
+        let mut commits = parse_log_records(&out);
+        commits.retain(|c| !inner.contains(c.sha.as_str()));
+        for (s, _) in &stashes {
+            if let Some(c) = commits.iter_mut().find(|c| c.sha == s.sha) {
+                c.parents.truncate(1);
+                c.refs.retain(|l| l.kind != "stash");
+                c.refs.push(RefLabel {
+                    kind: "stash".into(),
+                    name: format!("stash@{{{}}}", s.index),
+                    current: false,
+                });
+            }
+        }
+        let more = commits.len() > limit;
+        commits.truncate(limit);
+        if q.refs.is_none() && !q.hide.is_empty() {
+            for c in &mut commits {
+                c.refs.retain(|l| l.current || !hidden(l, &q.hide));
+            }
+        }
+        Ok((commits, more))
+    }
+
+    /// Where `sha` is in the list the query makes without a limit, from 0.
+    pub fn log_position(&self, q: &LogQuery, sha: &str) -> Result<Option<usize>> {
+        let stashes = if q.stashes {
+            self.stash_parents()?
+        } else {
+            Vec::new()
+        };
+        let mut args = vec!["rev-list".to_string()];
+        args.extend(self.walk_args(q, &stashes)?);
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.run(&argv)?;
+        let inner = inner_commits(&stashes);
+        Ok(out
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty() && !std::str::from_utf8(l).is_ok_and(|l| inner.contains(l)))
+            .position(|l| l == sha.as_bytes()))
+    }
+
+    /// The order, filters and tips of a query, as `log` and `rev-list` take
+    /// them.
+    fn walk_args(&self, q: &LogQuery, stashes: &[(Stash, Vec<String>)]) -> Result<Vec<String>> {
+        let mut args: Vec<String> = Vec::new();
         args.push(
             if q.date_order {
                 "--date-order"
@@ -185,33 +240,12 @@ impl Repo {
             }
         }
         args.extend(stashes.iter().map(|(s, _)| s.sha.clone()));
+        args.extend(q.also.clone());
         args.push("--".into());
         if let Some(p) = q.path.as_deref().filter(|p| !p.is_empty()) {
             args.push(p.to_string());
         }
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = self.run(&argv)?;
-        let mut commits = parse_log_records(&out);
-        commits.retain(|c| !inner.contains(c.sha.as_str()));
-        for (s, _) in &stashes {
-            if let Some(c) = commits.iter_mut().find(|c| c.sha == s.sha) {
-                c.parents.truncate(1);
-                c.refs.retain(|l| l.kind != "stash");
-                c.refs.push(RefLabel {
-                    kind: "stash".into(),
-                    name: format!("stash@{{{}}}", s.index),
-                    current: false,
-                });
-            }
-        }
-        let more = commits.len() > limit;
-        commits.truncate(limit);
-        if q.refs.is_none() && !q.hide.is_empty() {
-            for c in &mut commits {
-                c.refs.retain(|l| l.current || !hidden(l, &q.hide));
-            }
-        }
-        Ok((commits, more))
+        Ok(args)
     }
 
     /// The commits HEAD has and its upstream doesn't (to push), and the

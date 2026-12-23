@@ -263,7 +263,7 @@ Every repo route is `/v1/repos/{ws}/{repo}/…`, where `{ws}` is the workspace I
 | `GET rebase/plan` | Commits an interactive rebase onto a revision would replay |
 | `GET patch` | A patch for a commit, a range or the working tree |
 
-`log` takes `limit` (default 500, at most 5,000), `order` (`topo` or `date`), `scope` (`all`, `head` or `refs` with `refs=<full names separated by spaces>`), `hide` (refs left out of `all`, written the same way; `refs/remotes/origin/*` hides a whole remote, `refs/stash` the stashes, which are otherwise one row each, labelled `stash@{n}`), `first_parent`, `reflog`, and the search filters `q` (message, case-insensitive; a hex string of 4 or more also matches SHA prefixes), `author`, `path` and `content` (commits whose diff adds or removes text matching it, `-G`).
+`log` takes `limit` (default 500, at most 5,000), `order` (`topo` or `date`), `scope` (`all`, `head` or `refs` with `refs=<full names separated by spaces>`), `hide` (refs left out of `all`, written the same way; `refs/remotes/origin/*` hides a whole remote, `refs/stash` the stashes, which are otherwise one row each, labelled `stash@{n}`), `first_parent`, `reflog`, and the search filters `q` (message, case-insensitive; a SHA prefix of 4 or more brings back the whole history around its commit instead, named in `found`), `author`, `path` and `content` (commits whose diff adds or removes text matching it, `-G`).
 
 ### Writes
 
@@ -549,6 +549,8 @@ type Line = [0 | 1 | 2, number, number, number];
 interface GraphRow { lane: number; color: number; lines: Line[] }
 interface Log {
   commits: LogCommit[]; graph: GraphRow[] | null; width: number; more: boolean;
+  skip: number;                       // newer commits left out above the first one listed
+  found: string | null;               // the commit `at` or a SHA in `q` named, always in the list
   push: string[]; pull: string[];     // listed commits only HEAD has, and only its upstream has
 }
 

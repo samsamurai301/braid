@@ -29,6 +29,17 @@ struct Slot {
     color: u16,
 }
 
+/// The number of lanes some rows of a layout use.
+pub fn width(rows: &[GraphRow]) -> u16 {
+    rows.iter()
+        .flat_map(|r| {
+            let ends = r.lines.iter().flat_map(|l| [l[1], l[2]]);
+            ends.chain([r.lane])
+        })
+        .max()
+        .map_or(0, |lane| lane + 1)
+}
+
 /// Lays out lanes for commits in display order (children before parents).
 /// Returns one row per commit and the number of lanes used.
 pub fn layout<'a>(

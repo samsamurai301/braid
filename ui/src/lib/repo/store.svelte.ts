@@ -58,6 +58,7 @@ export const defaultQuery = (): LogQuery => ({
   hide: [],
   first_parent: false,
   reflog: false,
+  at: '',
   q: '',
   author: '',
   path: '',
@@ -272,14 +273,24 @@ class RepoStore {
     if (!api) return;
     if (more) {
       if (!this.log?.more || this.query.limit >= MAX) return;
-      this.query = { ...this.query, limit: Math.min(MAX, this.query.limit + PAGE) };
+      const have = Math.max(this.query.limit, this.log.commits.length);
+      this.query = { ...this.query, limit: Math.min(MAX, have + PAGE) };
     }
     const mine = ++this.seq;
     const key = this.key;
     this.logLoading = true;
     try {
       const log = await api.log(this.query, collapseParam(this.collapse));
-      if (mine === this.seq && key === this.key) this.log = log;
+      if (mine !== this.seq || key !== this.key) return;
+      this.log = log;
+      // A SHA in the search picks its commit, once: the next refresh
+      // leaves the person where they went from there.
+      if (log.found && this.query.q && this.query.at !== log.found) {
+        this.query = { ...this.query, at: log.found };
+        this.compare = null;
+        this.selected = log.found;
+        this.picked = [log.found];
+      }
     } finally {
       if (mine === this.seq) this.logLoading = false;
     }
@@ -315,8 +326,17 @@ class RepoStore {
     this.setQuery(setShown(this.shown, ref, on, this.refs ? knownRefs(this.refs) : []));
   }
 
+  /** Whether the list is a search's answer rather than the history. */
+  get searching(): boolean {
+    const { q, author, path, content } = this.query;
+    return !!(q || author || path || content);
+  }
+
   setQuery(q: Partial<LogQuery>): void {
-    this.query = { ...this.query, ...q, limit: PAGE };
+    // A new search or scope lets go of the old commit it was brought to;
+    // clearing the search doesn't.
+    const at = q.at ?? (q.q || q.author || q.path || q.content || q.scope || q.refs ? '' : this.query.at);
+    this.query = { ...this.query, ...q, at, limit: PAGE };
     if ((q.scope || q.refs || q.hide) && this.api) savePref(shownKey(this.api.repo), JSON.stringify(this.shown));
     void this.loadLog().catch((e: unknown) => (this.loadError = failure(e).message));
   }
@@ -441,6 +461,11 @@ class RepoStore {
     this.mode = 'history';
     this.selected = sha;
     this.picked = [sha];
+    // Not in the list yet (an old commit, a hidden branch): bring it in.
+    // (A list without a graph is a search's answer, and stays.)
+    if (this.log?.graph && !this.log.commits.some((c) => c.sha === sha)) {
+      this.setQuery({ q: '', author: '', path: '', content: '', at: sha });
+    }
   }
 
   /** Opens a context menu at a point, or under an element. */

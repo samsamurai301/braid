@@ -61,6 +61,7 @@ export function logParams(q: LogQuery): Record<string, Param> {
     hide: q.scope === 'all' ? q.hide.join(' ') : null,
     first_parent: q.first_parent,
     reflog: q.reflog,
+    at: q.at,
     q: q.q.trim(),
     author: q.author.trim(),
     path: q.path.trim(),
