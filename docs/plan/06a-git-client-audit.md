@@ -74,7 +74,7 @@ Missing:
 - [ ] **R24** Ignore by a pattern the person types, showing what it would match.
 - [ ] **R25** Stash the picked files; a right click keeps a multi-selection.
 - [ ] **R26** The palette in the Repository view finds commits and files as well, and has every git action.
-- [ ] **R27** Hunk buttons with names that tell hunks apart.
+- [x] **R27** Hunk buttons with names that tell hunks apart. (test: ui `gives every hunk’s buttons a name of their own`)
 - [ ] **R28** Open a commit, branch or compare on the map (Changes lens for that range), the first half of "review as a picture". Change stories stay in M4.
 - [ ] **R29** The budgets in `06-git-client.md` are measured on a 100,000-commit repo by a script, and CI fails when a smaller one gets slower.
 

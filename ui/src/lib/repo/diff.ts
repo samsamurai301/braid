@@ -337,3 +337,16 @@ export function endingsChange(f: DiffFile): string | null {
     }
   return null;
 }
+
+/** Which hunk this is, to tell its buttons from the others': "2 of 5,
+ * lines 40–52", in the newer file's numbers unless only lines go. */
+export function hunkName(f: DiffFile, h: number): string {
+  const hunk = f.hunks[h];
+  if (!hunk) return '';
+  const nums = (key: 'o' | 'n'): number[] => hunk.lines.flatMap((l) => (selectable(l) && l[key] ? [l[key] as number] : []));
+  const added = nums('n');
+  const list = added.length ? added : nums('o');
+  const [a, b] = [Math.min(...list), Math.max(...list)];
+  const where = !list.length ? '' : `, ${added.length ? '' : 'removed '}${a === b ? `line ${a}` : `lines ${a}–${b}`}`;
+  return `${h + 1} of ${f.hunks.length}${where}`;
+}

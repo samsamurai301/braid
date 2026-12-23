@@ -57,6 +57,24 @@ describe('a file’s diff', () => {
     expect(text(out())).toContain('Whitespace changes are hidden, so lines can’t be staged one by one. Show whitespace changes');
   });
 
+  it('gives every hunk’s buttons a name of their own', () => {
+    const two = file({
+      hunks: [
+        { header: '@@ -1 +1 @@', old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: [line('-', 'a', 1, null), line('+', 'b', null, 1)] },
+        { header: '@@ -9,2 +9 @@', old_start: 9, old_lines: 3, new_start: 9, new_lines: 1, lines: [line(' ', 'x', 9, 9), line('-', 'y', 10, null), line('-', 'z', 11, null)] },
+      ],
+    });
+    const names = (side: 'work' | 'index'): string[] =>
+      [...render(DiffPane, { props: { shown: { file: two }, side } }).body.matchAll(/aria-label="([^"]*hunk \d[^"]*)"/g)].map((m) => m[1] as string);
+    expect(names('work')).toEqual([
+      'Stage hunk 1 of 2, line 1',
+      'Discard hunk 1 of 2, line 1',
+      'Stage hunk 2 of 2, removed lines 10–11',
+      'Discard hunk 2 of 2, removed lines 10–11',
+    ]);
+    expect(names('index')).toEqual(['Unstage hunk 1 of 2, line 1', 'Unstage hunk 2 of 2, removed lines 10–11']);
+  });
+
   it('marks spaces, tabs and line ends over the text, on request', () => {
     const f = file({
       hunks: [

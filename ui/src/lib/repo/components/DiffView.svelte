@@ -15,6 +15,7 @@
     endingsChange,
     endsLine,
     findLines,
+    hunkName,
     hunkPairs,
     hunkWords,
     isCut,
@@ -540,11 +541,14 @@
             <code>{hunk.header}</code>
             {#if picks}
               {@const what = isCut(hunk) ? 'the lines shown' : 'hunk'}
+              {@const name = `${what}${isCut(hunk) ? ' of hunk' : ''} ${hunkName(file, h)}`}
               {#if side === 'work'}
-                <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'stage')}>Stage {what}</button>
-                <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => hunkAction(h, 'discard')}>Discard {what}</button>
+                <button class="bd-btn bd-btn--sm" aria-label="Stage {name}" onclick={() => hunkAction(h, 'stage')}>Stage {what}</button>
+                <button class="bd-btn bd-btn--sm bd-btn--ghost danger" aria-label="Discard {name}" onclick={() => hunkAction(h, 'discard')}>
+                  Discard {what}
+                </button>
               {:else}
-                <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'unstage')}>Unstage {what}</button>
+                <button class="bd-btn bd-btn--sm" aria-label="Unstage {name}" onclick={() => hunkAction(h, 'unstage')}>Unstage {what}</button>
               {/if}
             {/if}
           </div>
