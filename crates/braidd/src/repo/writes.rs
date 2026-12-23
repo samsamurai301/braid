@@ -1258,10 +1258,15 @@ pub async fn ignore(
     let t = resolve!(app, ids, at);
     let local = b.place.as_deref() == Some("exclude");
     let title = format!("Ignore {}", b.pattern.trim());
+    let plan = if local {
+        Plan::None
+    } else {
+        Plan::Files(vec![".gitignore".into()])
+    };
     run_write(
         app,
         t,
-        w(title, "edit .gitignore", Plan::None),
+        w(title, "edit .gitignore", plan),
         move |r, _live: Live<'_>| {
             r.ignore(&b.pattern, local)?;
             ok_outcome(r, String::new())

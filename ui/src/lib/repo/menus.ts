@@ -410,6 +410,7 @@ export function toolbarMore(): MenuItem[] {
   items.push(
     sep,
     { label: 'Clean up branches…', run: () => void ex.cleanUpBranches() },
+    { label: 'Ignore files by a pattern…', run: () => act.ignore() },
     { label: 'Add an ignore template…', run: () => void ex.addIgnoreTemplate() },
     { label: 'Create a repository…', run: () => ex.createRepo() },
   );

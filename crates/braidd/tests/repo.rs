@@ -766,6 +766,27 @@ async fn merges_collapse_and_templates_add_through_the_routes() {
         assert_eq!(shut["width"], 1, "the hidden side isn't drawn");
         assert_eq!(shut["graph"].as_array().unwrap().len(), 3);
     }
+    std::fs::write(d.web.join("a.log"), "x").unwrap();
+    let found = d.get("ignore/match?pattern=*.log").await;
+    assert_eq!(
+        found,
+        json!({ "files": ["a.log"], "count": 1, "tracked": 0 })
+    );
+    let (status, v) = d
+        .call("GET", &d.url("ignore/match?pattern=%23x"), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    let added = d
+        .ok(
+            "ignore",
+            json!({ "pattern": "*.log", "where": "gitignore" }),
+        )
+        .await;
+    assert!(d.web.join(".gitignore").exists());
+    d.ok("undo", json!({ "id": added["undo"] })).await;
+    assert!(!d.web.join(".gitignore").exists());
+    std::fs::remove_file(d.web.join("a.log")).unwrap();
+
     let (_, t) = d.call("GET", &d.url("ignore/templates"), None).await;
     assert!(
         t["templates"]

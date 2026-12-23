@@ -1026,6 +1026,23 @@ pub async fn message(
     }
 }
 
+#[derive(Deserialize)]
+pub struct IgnoreParams {
+    pattern: String,
+    wt: Option<String>,
+}
+
+pub async fn ignore_match(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<IgnoreParams>,
+) -> Response {
+    match target(&app, &ws, &repo, p.wt).await {
+        Ok(t) => read(&t, move |r| r.ignore_match(&p.pattern)).await,
+        Err(r) => r,
+    }
+}
+
 pub async fn undo_list(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo)): UrlPath<(String, String)>,

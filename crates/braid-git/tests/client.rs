@@ -1931,3 +1931,62 @@ fn the_commit_template_and_past_messages_help_to_write() {
     let t = repo.message_help().unwrap().template.unwrap();
     assert!(t.problem.is_some() && t.text.is_empty());
 }
+
+#[test]
+fn a_pattern_shows_what_it_would_ignore_first() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "kept.log", "tracked\n");
+    write(d, ".gitignore", "old/\n");
+    commit_all(d, "one");
+    for f in [
+        "a.log",
+        "logs/b.log",
+        "logs/c.txt",
+        "old/d.log",
+        "[x].txt",
+        "x.txt",
+    ] {
+        write(d, f, "new\n");
+    }
+    let m = repo.ignore_match("*.log").unwrap();
+    assert_eq!(
+        (m.files, m.count, m.tracked),
+        (vec!["a.log".into(), "logs/b.log".into()], 2, 1)
+    );
+    assert_eq!(
+        repo.ignore_match("/logs/").unwrap().files,
+        ["logs/b.log", "logs/c.txt"]
+    );
+    assert_eq!(repo.ignore_match("/\\[x].txt").unwrap().files, ["[x].txt"]);
+    assert_eq!(repo.ignore_match("/[x].txt").unwrap().files, ["x.txt"]);
+    assert_eq!(
+        repo.ignore_match("old/").unwrap(),
+        Default::default(),
+        "ignored already"
+    );
+    assert_eq!(
+        repo.ignore_match("!old/").unwrap().files,
+        ["old/d.log"],
+        "shown again"
+    );
+    assert_eq!(repo.ignore_match("--exclude=*.log").unwrap().count, 0);
+    assert!(repo.ignore_match("# note").is_err());
+    assert_eq!(read(d, ".gitignore"), "old/\n", "looking changes nothing");
+
+    for i in 0..60 {
+        write(d, &format!("many/{i}.tmp"), "");
+    }
+    let m = repo.ignore_match("*.tmp").unwrap();
+    assert_eq!((m.files.len(), m.count), (50, 60));
+    repo.ignore("*.tmp", true).unwrap();
+    assert!(
+        !repo
+            .status()
+            .unwrap()
+            .files
+            .iter()
+            .any(|f| f.path.ends_with(".tmp"))
+    );
+    assert_eq!(read(d, ".gitignore"), "old/\n", "only here");
+}

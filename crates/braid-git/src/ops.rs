@@ -1,14 +1,11 @@
 //! Writes: staging, commits, checkout, branches, tags, merge, cherry-pick,
 //! revert, reset, stashes, the controls of an operation in progress,
 //! conflicts and bisect. Every one runs git itself; nothing here edits the
-//! repo's files behind git's back except a resolved file's content and
-//! `.gitignore`.
+//! repo's files behind git's back except a resolved file's content.
 //!
 //! Names are checked with `git check-ref-format`, revisions are resolved to
 //! SHAs first, and paths always follow `--`, so nothing a person types can
 //! become an option.
-
-use std::path::Path;
 
 use serde::Serialize;
 
@@ -1018,39 +1015,6 @@ impl Repo {
         let out = self.write_checked(&args, None, live)?;
         self.done(out)
     }
-
-    // Ignoring ------------------------------------------------------------
-
-    /// Adds a pattern to `.gitignore` at the top of the repo, or to
-    /// `.git/info/exclude` when `local`.
-    pub fn ignore(&self, pattern: &str, local: bool) -> Result<()> {
-        let pattern = pattern.trim();
-        if pattern.is_empty() || pattern.contains('\n') {
-            return Err(Error::Invalid("Give one pattern.".into()));
-        }
-        let file = if local {
-            let dir = self.common_dir()?.join("info");
-            std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(e.to_string()))?;
-            dir.join("exclude")
-        } else {
-            self.root().join(".gitignore")
-        };
-        append_line(&file, pattern)
-    }
-}
-
-fn append_line(file: &Path, line: &str) -> Result<()> {
-    let mut text = std::fs::read_to_string(file).unwrap_or_default();
-    if text.lines().any(|l| l.trim() == line) {
-        return Ok(());
-    }
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(line);
-    text.push('\n');
-    std::fs::write(file, text)
-        .map_err(|e| Error::Invalid(format!("Braid can't write {}: {e}", file.display())))
 }
 
 /// Whether bytes look like a binary file: a NUL in the first 8,000.

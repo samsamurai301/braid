@@ -9,6 +9,7 @@ import { clone as cloneRepo, failure } from './api.ts';
 import { NO_COLLAPSE } from './collapse.ts';
 import type { Field, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
+import { badPattern, matcher, suggestions } from './ignore.svelte.ts';
 import { applyPatchClipboard, applyPatchFile, copyPatch, LOCAL, localName, savePatch } from './patches.ts';
 import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
@@ -686,24 +687,23 @@ export function discard(paths: string[], lines?: number): void {
   );
 }
 
-export function ignore(path: string): void {
-  const dot = path.lastIndexOf('.');
-  const slash = path.lastIndexOf('/');
-  const ext = dot > slash + 1 ? `*${path.slice(dot)}` : null;
-  const folder = slash > 0 ? `${path.slice(0, slash)}/` : null;
+/** Ignores by a pattern, starting from a file when there is one. */
+export function ignore(path: string | null = null): void {
+  const picks = path === null ? [] : suggestions(path);
+  matcher.reset();
   repo.ask({
-    title: `Ignore ${path}`,
+    title: path === null ? 'Ignore files' : `Ignore ${path}`,
     fields: [
       {
-        kind: 'select',
+        kind: 'text',
         id: 'pattern',
-        label: 'Ignore',
-        value: `/${path}`,
-        options: [
-          { value: `/${path}`, label: `This file: /${path}` },
-          ...(ext ? [{ value: ext, label: `Every ${ext} file` }] : []),
-          ...(folder ? [{ value: `/${folder}`, label: `The folder /${folder}` }] : []),
-        ],
+        label: 'Pattern',
+        value: picks[0]?.value ?? '',
+        placeholder: '*.log',
+        mono: true,
+        picks,
+        validate: badPattern,
+        help: 'As in .gitignore: * is anything in a name, ** any folders, / at the start the top of the repo, / at the end a folder, ! brings files back.',
       },
       {
         kind: 'select',
@@ -715,10 +715,13 @@ export function ignore(path: string): void {
           { value: 'exclude', label: '.git/info/exclude (only here)' },
         ],
       },
+      { kind: 'note', id: 'match', text: (v) => matcher.note(s(v, 'pattern')), tone: () => matcher.tone },
+      { kind: 'code', id: 'files', label: 'New files it matches', text: () => matcher.files },
     ],
-    submit: (v) => `Ignore ${s(v, 'pattern')}`,
+    submit: (v) => `Ignore ${s(v, 'pattern').trim() || '…'}`,
     run: async (v) => {
-      await repo.write('Ignore', 'ignore', { pattern: s(v, 'pattern'), where: s(v, 'where') }, `Ignoring ${s(v, 'pattern')}.`);
+      const pattern = s(v, 'pattern').trimStart();
+      await repo.write('Ignore', 'ignore', { pattern, where: s(v, 'where') }, `Ignoring ${pattern.trim()}.`);
     },
   });
 }
@@ -855,6 +858,7 @@ function moreActions(): RepoAction[] {
     { id: 'g:patch-paste', label: 'Apply the patch on the clipboard', detail: 'Checked before anything changes', run: () => void applyPatchClipboard() },
     { id: 'g:cleanup', label: 'Clean up branches', detail: 'Merged branches, and ones whose upstream is gone', run: () => void ex.cleanUpBranches() },
     { id: 'g:init', label: 'Create a repository', run: () => ex.createRepo() },
+    { id: 'g:ignore', label: 'Ignore files by a pattern', detail: 'Shows what it matches first', run: () => ignore() },
     { id: 'g:ignore-template', label: 'Add an ignore template', detail: 'Node, Rust, macOS and more', run: () => void ex.addIgnoreTemplate() },
     { id: 'g:commands-help', label: 'Add your own commands', run: () => ex.commandsHelp() },
   ];

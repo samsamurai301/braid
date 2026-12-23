@@ -71,7 +71,7 @@ Missing:
 - [x] **R21** The editor is the person's choice: a setting, then `core.editor` or `$VISUAL` when it's a known graphical editor, then what's installed. (test: `the_editor_is_a_setting_then_what_git_uses`, `the_setting_wins_then_git_then_visual_then_what_is_here`, ui `choosing the editor`)
 - [x] **R22** Copy or save a patch of a file, a range or local changes; apply a patch from a file or the clipboard, checked first. (test: `patches_carry_any_change_to_another_checkout`, `a_patch_is_copied_saved_checked_applied_and_undone`, ui `patches`)
 - [x] **R23** `commit.template` fills an empty commit box. Recent messages come from the repo's history as well as this browser. (test: `the_commit_template_and_past_messages_help_to_write`, ui `the commit message`)
-- [ ] **R24** Ignore by a pattern the person types, showing what it would match.
+- [x] **R24** Ignore by a pattern the person types, showing what it would match. (test: `a_pattern_shows_what_it_would_ignore_first`, `merges_collapse_and_templates_add_through_the_routes`, ui `ignoring by a pattern`)
 - [ ] **R25** Stash the picked files; a right click keeps a multi-selection.
 - [ ] **R26** The palette in the Repository view finds commits and files as well, and has every git action.
 - [x] **R27** Hunk buttons with names that tell hunks apart. (test: ui `gives every hunk’s buttons a name of their own`)

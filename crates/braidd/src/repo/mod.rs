@@ -197,6 +197,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/ai/review"), post(ai::review))
         .route("/v1/ai/agents", get(ai::agents))
         .route("/v1/init", post(tools::init))
+        .route(&format!("{r}/ignore/match"), get(reads::ignore_match))
         .route(
             &format!("{r}/ignore/templates"),
             get(tools::ignore_templates),

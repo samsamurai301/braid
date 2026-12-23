@@ -17,6 +17,8 @@ export type Field =
       /** Rewrites the value as it's typed (spaces to dashes for names). */
       transform?: (v: string) => string;
       list?: string[];
+      /** Values to pick with a button under the field; typing stays free. */
+      picks?: { value: string; label: string }[];
     }
   | { kind: 'textarea'; id: string; label: string; value: string; rows?: number; mono?: boolean; help?: string }
   | {

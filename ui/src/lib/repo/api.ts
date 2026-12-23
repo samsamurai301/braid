@@ -19,6 +19,7 @@ import type {
   Flow,
   Forge,
   History,
+  IgnoreMatch,
   IgnoreTemplate,
   Lfs,
   LfsLock,
@@ -134,6 +135,9 @@ export class RepoApi {
   /** The log; `collapse` is `all` or merge SHAs whose side is hidden. */
   log(q: LogQuery, collapse: string | null = null): Promise<Log> {
     return this.get('log', { ...logParams(q), collapse });
+  }
+  ignoreMatch(pattern: string): Promise<IgnoreMatch> {
+    return this.get('ignore/match', { pattern });
   }
   ignoreTemplates(): Promise<{ templates: IgnoreTemplate[] }> {
     return this.get('ignore/templates');

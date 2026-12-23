@@ -658,3 +658,13 @@ export interface MessageHelp {
   /** Messages of past commits here, whole, newest first. */
   recent: string[];
 }
+
+/** What an ignore pattern matches, before it's added. */
+export interface IgnoreMatch {
+  /** New files it hides (or shows again, for a pattern with `!`): the
+   * first ones, and how many there are. */
+  files: string[];
+  count: number;
+  /** Matching files git tracks already, which ignoring leaves alone. */
+  tracked: number;
+}

@@ -135,7 +135,7 @@ Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid 
 | Skip hooks; hook output shown | "Skip hooks" option; hook output in the activity | G2 |
 | Commit and push | One shortcut | G4 |
 | Warning on committing in detached HEAD, on amending a pushed commit | Both warnings | G2 |
-| Add to .gitignore, template picker | Ignore file, folder, extension or pattern; Braid's own templates, adding only missing lines | G2, G6 |
+| Add to .gitignore, template picker | Ignore file, folder, extension or any pattern, with what it matches shown first; Braid's own templates, adding only missing lines | G2, G6 |
 | Partial stash of selected files | Stash selected paths | G3 |
 | Save changes as a patch, apply a patch | Patch save and apply, with a check first | G6 |
 | AI commit message (Claude Code, Codex, Cursor) | "Write message with" the person's agent CLI; shown for editing, never committed unseen | G7 |
@@ -795,6 +795,13 @@ Added 18 Dec 2026.
 //   (in the returned window), and the lanes are laid out without them.
 interface LogCommit { /* … as before … */ collapsed: number }   // commits hidden behind this merge; 0 if none
 //   `parents` stays complete; only the graph leaves the hidden side out.
+
+// Ignoring by a pattern: GET ignore/match?pattern= → what it matches at the top of the checkout
+interface IgnoreMatch {
+  files: string[];                    // new files it hides, or shows again for a pattern with `!`: the first 50
+  count: number;                      // how many there are
+  tracked: number;                    // matching files git tracks already: ignoring leaves them alone
+}
 
 // Ignore-file templates (Fork: .gitignore template picker), written for Braid.
 // GET ignore/templates → { templates: { id: string; name: string; lines: string[] }[] }
