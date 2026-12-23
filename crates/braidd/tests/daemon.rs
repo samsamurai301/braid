@@ -407,7 +407,8 @@ async fn sessions_until(
     }
 }
 
-async fn subscribed(srv: &Server) -> Socket {
+/// Up to the snapshot: the sessions as they are now come next.
+async fn with_snapshot(srv: &Server) -> Socket {
     let mut ws = connect(srv.port, &srv.token).await.unwrap();
     let sub = serde_json::json!({ "t": "subscribe", "ws": srv.ws, "open": [srv.repo] });
     ws.send(Message::Text(sub.to_string().into()))
@@ -417,6 +418,11 @@ async fn subscribed(srv: &Server) -> Socket {
         next_any(&mut ws).await,
         ServerMsg::Snapshot { .. }
     ));
+    ws
+}
+
+async fn subscribed(srv: &Server) -> Socket {
+    let mut ws = with_snapshot(srv).await;
     // The fleet as it is now follows every subscription.
     assert!(matches!(
         next_any(&mut ws).await,
@@ -531,7 +537,8 @@ async fn events_spooled_while_braidd_was_down_come_back_as_sessions() {
         append(home, &Spooled::new(&event, now, Terminal::default())).unwrap();
     })
     .await;
-    let mut ws = subscribed(&srv).await;
+    // Replayed before the subscription, they're in its first frame.
+    let mut ws = with_snapshot(&srv).await;
     let list = sessions_until(&mut ws, Duration::from_secs(2), |l| !l.is_empty()).await;
     assert_eq!(list[0].state, "working");
     assert_eq!(list[0].repo.as_deref(), Some(srv.repo.as_str()));
