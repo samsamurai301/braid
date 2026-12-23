@@ -629,7 +629,7 @@ export async function aiReview(agent: AgentId, branch: string | null = null): Pr
   const started = Date.now();
   repo.panel = { kind: 'review', title: `${name}’s review of ${what}`, text: null, error: null, started };
   try {
-    const r = await a.aiReview(agent, null);
+    const r = await a.aiReview(agent, null, branch);
     const p = repo.panel;
     if (p?.kind === 'review' && p.started === started) repo.panel = { ...p, text: r.review.trim() || 'The agent had nothing to say.' };
   } catch (e) {

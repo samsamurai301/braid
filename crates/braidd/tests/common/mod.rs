@@ -217,3 +217,60 @@ impl Daemon {
         self.ok("undo", json!({ "id": list[0]["id"] })).await
     }
 }
+
+/// Programs that stand in for the ones Braid runs outside git (`claude`,
+/// `open`, `gh`…): each writes its arguments and its input to
+/// `$SAID/<name>`, then prints `answer`. They come first on PATH, so the
+/// test runs again in a process of its own that has them; true in there.
+pub fn with_programs(test: &str, programs: &[(&str, &str)]) -> bool {
+    if std::env::var_os("SAID").is_some() {
+        return true;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (bin, said) = (tmp.path().join("bin"), tmp.path().join("said"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&said).unwrap();
+    for (name, answer) in programs {
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SAID/{name}.args\"\npwd > \"$SAID/{name}.dir\"\n{answer}\n"
+        );
+        let path = bin.join(name);
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("SAID", &said)
+        .env("HOME", tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    false
+}
+
+/// What a stand-in program was given: `args`, `dir` or `input`.
+pub fn said(name: &str, what: &str) -> String {
+    let dir = PathBuf::from(std::env::var_os("SAID").unwrap());
+    let path = dir.join(format!("{name}.{what}"));
+    // Programs Braid starts and leaves running answer in their own time.
+    for _ in 0..100 {
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && !text.is_empty()
+        {
+            return text;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("{} was never written", path.display());
+}

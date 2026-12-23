@@ -173,8 +173,10 @@ export class RepoApi {
   aiMessage(agent: AgentId, amend: boolean): Promise<{ message: string; activity: string }> {
     return this.post('ai/message', { agent, amend });
   }
-  aiReview(agent: AgentId, base: string | null): Promise<{ review: string; activity: string }> {
-    return this.post('ai/review', { agent, base });
+  /** Reviews `branch` (null: the one checked out) against where it left
+   * `base` (null: the default branch). */
+  aiReview(agent: AgentId, base: string | null, branch: string | null): Promise<{ review: string; activity: string }> {
+    return this.post('ai/review', { agent, base, branch });
   }
   /** Opens the repo, a folder or a file in the editor, a terminal or the
    * file manager on this machine. */
