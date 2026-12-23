@@ -738,6 +738,8 @@ pub async fn conflict(
             "ours": sides.ours,
             "theirs": sides.theirs,
             "merged": sides.merged,
+            "has_ours": sides.has_ours,
+            "has_theirs": sides.has_theirs,
             "ours_label": ours,
             "theirs_label": theirs,
             "binary": sides.binary,

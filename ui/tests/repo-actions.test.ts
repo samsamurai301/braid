@@ -1,8 +1,9 @@
 // The words and choices behind the git client's actions: what a write that
 // stopped says, what aborting puts back, and what each dialog offers.
 import { describe, expect, it } from 'vitest';
+import { versions } from '../src/lib/repo/conflict.ts';
 import { abortText, stopText } from '../src/lib/repo/text.ts';
-import type { RepoState } from '../src/lib/repo/types.ts';
+import type { Conflict, RepoState } from '../src/lib/repo/types.ts';
 
 function state(over: Partial<RepoState> = {}): RepoState {
   return {
@@ -27,5 +28,32 @@ describe('an operation that stops', () => {
     const rebasing = state({ head: { branch: null, sha: 'f00', detached: true, unborn: false }, op });
     expect(abortText(rebasing)).toMatch(/^Abort the rebase\? feat\/x goes back/);
     expect(abortText(state({ op: { ...op, kind: 'merge', head_name: null } }))).toMatch(/^Abort the merge\? main goes back/);
+  });
+});
+
+describe('a conflict in a file that can’t be merged by line', () => {
+  const c: Conflict = {
+    path: 'logo.png',
+    kind: 'UU',
+    base: null,
+    ours: null,
+    theirs: null,
+    merged: null,
+    ours_label: 'main',
+    theirs_label: 'feat/logo',
+    binary: true,
+    has_ours: true,
+    has_theirs: true,
+  };
+
+  it('offers each side by its branch, though neither has text', () => {
+    expect(versions(c)).toEqual([
+      { take: 'ours', name: 'main' },
+      { take: 'theirs', name: 'feat/logo' },
+    ]);
+  });
+
+  it('offers only the side that still has the file', () => {
+    expect(versions({ ...c, kind: 'DU', has_ours: false })).toEqual([{ take: 'theirs', name: 'feat/logo' }]);
   });
 });

@@ -111,7 +111,12 @@ pub struct ConflictSides {
     pub theirs: Option<String>,
     /// The file on disk, with conflict markers.
     pub merged: Option<String>,
+    /// Not text Braid can merge by line (binary, or not UTF-8): the texts
+    /// above are left out, and one side is kept whole.
     pub binary: bool,
+    /// Whether each side has the file at all; the other one deleted it.
+    pub has_ours: bool,
+    pub has_theirs: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -848,11 +853,14 @@ impl Repo {
         let merged = std::fs::read(self.root().join(path)).ok();
         let binary = [&base, &ours, &theirs, &merged]
             .iter()
-            .any(|b| b.as_ref().is_some_and(|b| looks_binary(b)));
-        let text = |b: Option<Vec<u8>>| b.map(|b| String::from_utf8_lossy(&b).into_owned());
+            .filter_map(|b| b.as_ref())
+            .any(|b| looks_binary(b) || std::str::from_utf8(b).is_err());
+        let text = |b: Option<Vec<u8>>| b.and_then(|b| String::from_utf8(b).ok());
         Ok(ConflictSides {
             path: path.to_string(),
             kind: f.conflict.clone().unwrap_or_default(),
+            has_ours: ours.is_some(),
+            has_theirs: theirs.is_some(),
             base: if binary { None } else { text(base) },
             ours: if binary { None } else { text(ours) },
             theirs: if binary { None } else { text(theirs) },

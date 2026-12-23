@@ -306,7 +306,12 @@ export interface Conflict {
   merged: string | null;
   ours_label: string;
   theirs_label: string;
+  /** Not text to merge by line (binary, or not UTF-8): the texts above are
+   * null, and one side is kept whole. */
   binary: boolean;
+  /** Whether each side has the file; the other one deleted it. */
+  has_ours: boolean;
+  has_theirs: boolean;
 }
 
 /** Oldest first. */
