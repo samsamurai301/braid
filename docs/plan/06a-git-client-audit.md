@@ -76,7 +76,8 @@ Missing:
 - [x] **R26** The palette in the Repository view finds commits and files as well, and has every git action. (test: `files_are_found_by_name_new_ones_too`, ui `finding things in the Repository view`)
 - [x] **R27** Hunk buttons with names that tell hunks apart. (test: ui `gives every hunk’s buttons a name of their own`)
 - [x] **R28** Open a commit, branch or compare on the map (Changes lens for that range), the first half of "review as a picture". Change stories stay in M4. (test: `a_commit_or_a_branch_shows_on_the_map`, ui `a commit on the map`)
-- [ ] **R29** The budgets in `06-git-client.md` are measured on a 100,000-commit repo by a script, and CI fails when a smaller one gets slower.
+- [x] **R29** The budgets in `06-git-client.md` are measured on a 100,000-commit repo by a script, and CI fails when a smaller one gets slower. (test: `a_repo_a_tenth_of_the_size_stays_far_within_the_budgets`, `the_budgets_hold_on_a_hundred_thousand_commits`, `a_slow_first_read_is_seen_to_in_the_background_once`, ui `long lists and diffs`, `opening a repo`)
+- [ ] **R30** Drawing a 5,000-line diff in under 200 ms and scrolling at 60 fps are measured in a browser. R29 measures what the daemon does and what the page holds, not the painting.
 
 ## T · Tests
 

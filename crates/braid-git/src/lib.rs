@@ -38,6 +38,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use history::{
@@ -133,6 +134,14 @@ pub struct Commit {
     /// Unix seconds.
     pub time: i64,
     pub subject: String,
+}
+
+static COMMANDS: AtomicU64 = AtomicU64::new(0);
+
+/// How many git commands this process has run. Each is a process of its own,
+/// so what an answer takes is mostly how many it needs: the budgets watch it.
+pub fn commands_run() -> u64 {
+    COMMANDS.load(Ordering::Relaxed)
 }
 
 /// One git repository, read through the CLI.
@@ -332,6 +341,7 @@ impl Repo {
     }
 
     fn command_of(&self, git: &Path, args: &[&str]) -> Command {
+        COMMANDS.fetch_add(1, Ordering::Relaxed);
         let mut cmd = Command::new(git);
         cmd.arg("-C")
             .arg(&self.root)

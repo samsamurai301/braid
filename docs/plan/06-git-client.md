@@ -82,7 +82,7 @@ Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid 
 | Workspaces of many repos | The Braid workspace (Edge: status and fetch across all repos) | Built, G4 |
 | Activity manager (git commands and output) | Activity panel: every git command Braid ran, with output, progress and cancel | G4 |
 | Bundled or custom git instance | The system git; its version is checked at start | G1 |
-| Repository benchmark | Not a feature. The budgets below are to be measured by a script and in CI (audit R29) | Out |
+| Repository benchmark | Not a feature. The budgets below are measured by `scripts/budgets.sh`, and on a smaller repo in CI | Out |
 | Repository search | Palette search over repos, branches, commits and files | G1 |
 
 ### History and graph
@@ -426,16 +426,21 @@ The map stays home. The Repository view sits beside it, switched from the top ba
 
 ## Budgets
 
-| What | Budget |
-| --- | --- |
-| First 500 commits with graph, 100,000-commit repo, daemon warm | Under 150 ms |
-| Status, 10,000-file repo | Under 100 ms |
-| Commit details and diff, 1,000 changed lines | Under 100 ms to the first paint |
-| Scrolling the commit list | 60 fps: only visible rows are in the page |
-| Diff of 5,000 lines | Renders in under 200 ms; larger diffs load on request |
-| Staging a selection | Under 150 ms round trip |
-| Initial UI download | Still under 500 KB gzipped: the Repository view is its own chunk, loaded when first opened |
-| Daemon overhead per git command | Under 10 ms beyond git's own time |
+| What | Budget | Measured |
+| --- | --- | --- |
+| First 500 commits with graph, 100,000-commit repo, daemon warm | Under 150 ms | 46 ms (5 git commands) |
+| Opening that repo: the list, then HEAD's commit and its first diff, while the rest of the view loads | Inside the same 150 ms | 92 ms (38, with the rest of the view) |
+| Status, 10,000-file repo | Under 100 ms | 29 ms (1) |
+| Commit details and diff, 1,000 changed lines | Under 100 ms to the first paint | 22 ms (6), and then the paint |
+| Scrolling the commit list | 60 fps: only visible rows are in the page | Not measured: it takes a browser. A test holds the page to the rows in view |
+| Diff of 5,000 lines | Renders in under 200 ms; larger diffs load on request | Read in 10 ms (1). Drawing it isn't measured: it takes a browser. The first 300 rows show at once, the rest a step per frame |
+| Staging a selection | Under 150 ms round trip | 35 ms (6) |
+| Initial UI download | Still under 500 KB gzipped: the Repository view is its own chunk, loaded when first opened | 210 KB |
+| Daemon overhead per git command | Under 10 ms beyond git's own time | Under 1 ms |
+
+`scripts/budgets.sh` makes the repo with `git fast-import` and measures through the routes in-process: git, the daemon and the JSON, but no socket and no painting. The numbers are the middle of nine runs of the release build on an M4 Pro with macOS 27.2 and git 2.54 (23 Dec 2026), while the machine also did other work (load 7 on 12 cores); another round at twice the load came to 54, 97, 42, 25, 13 and 41 ms. `cargo test` runs a tenth of the size in CI against twice the budgets, and holds the number of git commands per answer close, which no slow runner blurs. `ui/scripts/budget.ts` watches the download.
+
+The first time ever is over budget: 310 to 380 ms for the list and 100 to 210 ms for status, once per repo. Git orders commits by reading them all unless the repo has its commit graph, which `git gc` writes and a fresh clone lacks. After a list slower than 100 ms the daemon has git write it (`git commit-graph write`), in the background and once per start, unless `core.commitGraph` or `gc.writeCommitGraph` is off. In the same way, after a status slower than 75 ms it lets git note which files are unchanged after all, as `git status` in a terminal does: once for each state of the index, and never while a write runs. Its other reads take no lock.
 
 ## Testing
 
