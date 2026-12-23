@@ -414,6 +414,7 @@ impl Repo {
         sha: Option<&str>,
         live: Live<'_>,
     ) -> Result<Outcome> {
+        self.external_tool_set(kind)?;
         let mut args: Vec<String> = Vec::new();
         if kind == "merge" {
             args.extend(["mergetool".into(), "-y".into(), "--no-prompt".into()]);
