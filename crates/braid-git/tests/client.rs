@@ -1883,3 +1883,51 @@ fn a_submodule_move_lists_the_commits_between() {
         (None, Some(&*one), false)
     );
 }
+
+#[test]
+fn the_commit_template_and_past_messages_help_to_write() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    assert_eq!(
+        repo.message_help().unwrap(),
+        Default::default(),
+        "no commit, no template"
+    );
+    write(d, "a.txt", "1\n");
+    commit_all(d, "one\n\nWith a body.");
+    git(d, &["commit", "-q", "--allow-empty", "-m", "#12 two"]);
+    git(d, &["checkout", "-q", "-b", "side"]);
+    git(
+        d,
+        &["commit", "-q", "--allow-empty", "-m", "one\n\nWith a body."],
+    );
+    git(d, &["checkout", "-q", "main"]);
+    git(d, &["merge", "-q", "--no-ff", "--no-edit", "side"]);
+    let mut recent = repo.message_help().unwrap().recent;
+    recent.sort();
+    assert_eq!(
+        recent,
+        ["#12 two", "one\n\nWith a body."],
+        "once each, no merge"
+    );
+
+    // From the top of the checkout, comments apart.
+    write(
+        d,
+        ".gitmessage",
+        "\n\nTicket: \n# Say why, not what.\n#\n#   - keep it short\n",
+    );
+    git(d, &["config", "commit.template", ".gitmessage"]);
+    let t = repo.message_help().unwrap().template.unwrap();
+    assert_eq!(
+        (t.path.as_str(), t.text.as_str(), t.problem),
+        (".gitmessage", "\n\nTicket: ", None)
+    );
+    assert_eq!(t.notes, "Say why, not what.\n\n  - keep it short");
+    git(d, &["config", "core.commentChar", ";"]);
+    let t = repo.message_help().unwrap().template.unwrap();
+    assert!(t.text.contains("# Say why") && t.notes.is_empty());
+    git(d, &["config", "commit.template", "gone.txt"]);
+    let t = repo.message_help().unwrap().template.unwrap();
+    assert!(t.problem.is_some() && t.text.is_empty());
+}

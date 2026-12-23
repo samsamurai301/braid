@@ -733,6 +733,11 @@ interface Stats {
 // GET editor → Editors; POST editor { editor: string | null } → Editors (one of `editors`, null: Braid picks)
 //   Order: `editor` in ~/.braid/settings.toml (a known one, or a command with {file} and {line} written there by
 //   hand), git's core.editor and $VISUAL when they name a graphical editor, then the first one installed.
+// GET message → MessageHelp, for the commit box
+interface MessageHelp {
+  template: { path: string; text: string; notes: string; problem: string | null } | null;   // commit.template; notes: its comment lines
+  recent: string[];                   // whole messages of past commits, newest first, no merges
+}
 interface PatchCheck {
   files: { path: string; added: number | null; removed: number | null }[];   // null: binary
   problem: string | null;             // git's words when it doesn't fit

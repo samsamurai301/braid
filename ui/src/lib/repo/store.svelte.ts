@@ -6,6 +6,7 @@ import { aiAgents, failure, RepoApi } from './api.ts';
 import { collapseKey, collapseParam, NO_COLLAPSE, parseCollapse, toggleCollapse, type Collapse } from './collapse.ts';
 import { clampSplit, COLUMNS_KEY, parseColumns, parseSplit, SPLIT_KEY, type Columns } from './columns.ts';
 import type { Values } from './dialogs.ts';
+import { draftKey, NO_DRAFT, parseDraft, type Draft } from './message.ts';
 import type { DialogSpec } from './dialogs.ts';
 import { knownRefs, parseShown, pruneShown, setShown, shownKey, type Shown } from './shown.ts';
 import { plural, short } from './text.ts';
@@ -114,6 +115,8 @@ class RepoStore {
   rev = $state<string | null>(null);
   /** The file picked in Local changes, and which side of it. */
   change = $state<{ path: string; from: 'work' | 'index' } | null>(null);
+  /** The commit message being written, kept per checkout. */
+  draft = $state<Draft>({ ...NO_DRAFT });
   stash = $state<number | null>(null);
   /** The title of the write running now. */
   busy = $state<string | null>(null);
@@ -129,9 +132,9 @@ class RepoStore {
    * their own data (details, diffs, blame) read it to fetch again. */
   version = $state(0);
   loadError = $state<string | null>(null);
-  /** How diffs are shown, remembered. */
   /** Marks for spaces, tabs and line ends in diffs. */
   marks = $state(loadPref('braid.diff-marks') === '1');
+  /** How diffs are shown, remembered. */
   diffLayout = $state<'inline' | 'split'>(loadPref('braid.diff-layout') === 'split' ? 'split' : 'inline');
   ws = $state<Whitespace>('none');
   context = $state(3);
@@ -183,6 +186,7 @@ class RepoStore {
     this.path = null;
     this.rev = null;
     this.change = null;
+    this.draft = parseDraft(loadPref(draftKey(key)));
     this.stash = null;
     this.problem = null;
     this.dialog = null;
@@ -313,6 +317,12 @@ class RepoStore {
     this.collapse = c;
     savePref(collapseKey(this.collapseId), JSON.stringify(c));
     void this.loadLog().catch((e: unknown) => (this.loadError = failure(e).message));
+  }
+
+  /** Keeps the message being written, or drops it. */
+  saveDraft(keep: boolean): void {
+    const { subject, body, amend } = this.draft;
+    savePref(draftKey(this.key), keep ? JSON.stringify({ subject, body, amend }) : '');
   }
 
   setMarks(on: boolean): void {

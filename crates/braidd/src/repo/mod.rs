@@ -122,6 +122,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/reflog"), get(reads::reflog))
         .route(&format!("{r}/conflict"), get(reads::conflict))
         .route(&format!("{r}/rebase/plan"), get(reads::rebase_plan))
+        .route(&format!("{r}/message"), get(reads::message))
         .route(&format!("{r}/patch"), get(patch::get))
         .route(
             &format!("{r}/undo"),

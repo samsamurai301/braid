@@ -165,6 +165,12 @@ async fn reads_come_in_the_planned_shapes() {
     assert_eq!(found["graph"].as_array().unwrap().len(), 2);
     assert_eq!(found["found"], sha.as_str());
 
+    let help = d.get("message").await;
+    assert_eq!(
+        help,
+        json!({ "template": null, "recent": ["second", "first"] })
+    );
+
     let detail = d.get(&format!("commit/{sha}")).await;
     assert_eq!(detail["subject"], "second");
     assert_eq!(detail["files"][0]["path"], "src/cart.ts");

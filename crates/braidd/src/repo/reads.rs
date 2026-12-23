@@ -1014,6 +1014,18 @@ pub async fn rebase_plan(
     .await
 }
 
+/// The commit template and past messages, for the commit box.
+pub async fn message(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(at): Query<At>,
+) -> Response {
+    match target(&app, &ws, &repo, at.wt).await {
+        Ok(t) => read(&t, |r| r.message_help()).await,
+        Err(r) => r,
+    }
+}
+
 pub async fn undo_list(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo)): UrlPath<(String, String)>,

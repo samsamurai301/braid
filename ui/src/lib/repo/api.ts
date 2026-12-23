@@ -24,6 +24,7 @@ import type {
   LfsLock,
   Log,
   LogQuery,
+  MessageHelp,
   PatchCheck,
   PatchOf,
   PatchText,
@@ -223,6 +224,10 @@ export class RepoApi {
   }
   undoList(): Promise<UndoEntry[]> {
     return this.get('undo');
+  }
+
+  message(): Promise<MessageHelp> {
+    return this.get('message');
   }
 
   /** A change as patch text. */

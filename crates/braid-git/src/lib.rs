@@ -15,6 +15,7 @@ pub mod ignore;
 pub mod lanes;
 pub mod lfs;
 pub mod log;
+pub mod message;
 pub mod ops;
 mod parse;
 pub mod patch;

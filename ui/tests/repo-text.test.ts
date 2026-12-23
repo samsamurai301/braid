@@ -3,17 +3,16 @@ import { diffParams, logParams, query } from '../src/lib/repo/api.ts';
 import { listMove, repoKey, Sequence } from '../src/lib/repo/keys.ts';
 import {
   badRefName,
-  joinMessage,
   monogram,
   opSentence,
   pushLabel,
   refName,
   renamedFrom,
-  splitMessage,
   staged,
   statusLetter,
   unstaged,
 } from '../src/lib/repo/text.ts';
+import { joinMessage, splitMessage } from '../src/lib/repo/message.ts';
 import type { FileStatus, RepoState } from '../src/lib/repo/types.ts';
 
 function state(over: Partial<RepoState> = {}): RepoState {

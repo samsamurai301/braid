@@ -131,40 +131,6 @@ export function badRefName(name: string): string | null {
 /** Spaces become dashes, as Fork does when naming a branch. */
 export const refName = (s: string): string => s.trim().replace(/\s+/g, '-');
 
-/** The last messages committed in this repo, newest first. */
-const RECENT = 'braid.recent-messages';
-export function recentMessages(repo: string): string[] {
-  try {
-    const all = JSON.parse(localStorage.getItem(RECENT) ?? '{}') as Record<string, string[]>;
-    return all[repo] ?? [];
-  } catch {
-    return [];
-  }
-}
-
-export function rememberMessage(repo: string, message: string): void {
-  try {
-    const all = JSON.parse(localStorage.getItem(RECENT) ?? '{}') as Record<string, string[]>;
-    const list = [message, ...(all[repo] ?? []).filter((m) => m !== message)].slice(0, 20);
-    all[repo] = list;
-    localStorage.setItem(RECENT, JSON.stringify(all));
-  } catch {
-    // Not remembered; nothing else changes.
-  }
-}
-
-/** Subject and description as one commit message. */
-export function joinMessage(subject: string, body: string): string {
-  const s = subject.trim();
-  const b = body.replace(/\s+$/, '');
-  return b.trim() ? `${s}\n\n${b}` : s;
-}
-
-export function splitMessage(message: string): { subject: string; body: string } {
-  const [first = '', ...rest] = message.replace(/\r\n/g, '\n').split('\n');
-  return { subject: first, body: rest.join('\n').replace(/^\n+/, '') };
-}
-
 /** Where a file was before, when the side shown is a rename or a copy: a
  * diff of the new path alone reads as a whole new file. */
 export function renamedFrom(files: FileStatus[], path: string, side: 'work' | 'index'): string | null {

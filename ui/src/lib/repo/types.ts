@@ -643,3 +643,18 @@ export interface PatchCheck {
   /** It doesn't fit because its changes are here already. */
   here: boolean;
 }
+
+/** What helps to write a commit message. */
+export interface MessageHelp {
+  template: {
+    path: string;
+    /** What the message starts as. */
+    text: string;
+    /** The template's comment lines: advice git leaves out of the message. */
+    notes: string;
+    /** Why it can't be used. */
+    problem: string | null;
+  } | null;
+  /** Messages of past commits here, whole, newest first. */
+  recent: string[];
+}
