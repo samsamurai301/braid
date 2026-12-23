@@ -55,7 +55,9 @@ export function logParams(q: LogQuery): Record<string, Param> {
     limit: q.limit,
     order: q.order,
     scope: q.scope,
-    refs: q.scope === 'refs' ? q.refs.join(',') : null,
+    // Spaces separate them: no ref name holds one, but some hold commas.
+    refs: q.scope === 'refs' ? q.refs.join(' ') : null,
+    hide: q.scope === 'all' ? q.hide.join(' ') : null,
     first_parent: q.first_parent,
     reflog: q.reflog,
     q: q.q.trim(),

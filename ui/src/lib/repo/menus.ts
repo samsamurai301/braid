@@ -4,6 +4,7 @@
 import * as act from './actions.ts';
 import { sideCount } from './collapse.ts';
 import * as ex from './extras.ts';
+import { isShown, localRef, remoteRef, tagRef, wholeRemote } from './shown.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
 import { plural, short } from './text.ts';
 import type { Branch, CommandOn, FlowKind, LogCommit, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
@@ -38,10 +39,24 @@ function openItems(path: string | null, line: number | null = null, folder = fal
   return items;
 }
 
+/** Show only this ref in the graph, or show or hide it among the others. */
+function shownItems(ref: string, current = false): MenuItem[] {
+  const on = isShown(repo.shown, ref);
+  return [
+    { label: 'Show its commits only', run: () => repo.setQuery({ scope: 'refs', refs: [ref] }) },
+    {
+      label: on ? 'Hide in the graph' : 'Show in the graph',
+      // The branch that is checked out is always there with the others.
+      disabled: current && repo.query.scope !== 'refs',
+      run: () => repo.showRef(ref, !on),
+    },
+  ];
+}
+
 export function branchMenu(b: Branch): MenuItem[] {
   const items: MenuItem[] = [];
   if (!b.current) items.push({ label: `Check out ${b.name}`, run: () => act.checkoutBranch(b.name) });
-  items.push({ label: 'Show its commits only', run: () => repo.setQuery({ scope: 'refs', refs: [b.name] }) });
+  items.push(...shownItems(localRef(b.name), b.current));
   if (!b.current) {
     items.push(
       { label: `Merge ${b.name} into ${current()}`, run: () => act.merge(b.name) },
@@ -123,24 +138,28 @@ export function flowBranchMenu(kind: FlowKind, name: string, branch: string): Me
   return [
     { label: `Finish ${branch}…`, run: () => ex.flowFinish(kind, name) },
     ...(b && !b.current ? [{ label: `Check out ${branch}`, run: () => act.checkoutBranch(branch) }] : []),
-    { label: 'Show its commits only', run: () => repo.setQuery({ scope: 'refs', refs: [branch] }) },
+    ...shownItems(localRef(branch), b?.current),
   ];
 }
 
 export function remoteMenu(name: string): MenuItem[] {
+  const all = wholeRemote(name);
+  const hidden = repo.query.scope === 'all' && repo.query.hide.includes(all);
   return [
     { label: `Fetch from ${name}`, run: () => void repo.write('Fetch', 'fetch', { remote: name, prune: true }, `Fetched from ${name}.`) },
     { label: `Edit ${name}…`, run: () => act.editRemote(name) },
     { label: `Remove ${name}…`, run: () => act.removeRemote(name), danger: true },
     sep,
     { label: 'Add a remote…', run: () => act.addRemote() },
+    sep,
+    { label: hidden ? 'Show its branches in the graph' : 'Hide its branches in the graph', run: () => repo.showRef(all, hidden) },
   ];
 }
 
 export function remoteBranchMenu(rb: RemoteBranch): MenuItem[] {
   return [
     { label: `Check out ${rb.full}`, run: () => act.checkoutRemote(rb) },
-    { label: 'Show its commits only', run: () => repo.setQuery({ scope: 'refs', refs: [rb.full] }) },
+    ...shownItems(remoteRef(rb.full)),
     { label: `Merge ${rb.full} into ${current()}`, run: () => act.merge(rb.full) },
     { label: `Rebase ${current()} onto ${rb.full}`, run: () => act.rebaseOnto(rb.full) },
     sep,
@@ -161,6 +180,7 @@ export function tagMenu(t: Tag): MenuItem[] {
   return [
     { label: `Show ${t.name}`, run: () => repo.showCommit(t.sha) },
     { label: `Check out ${t.name}`, run: () => act.checkoutCommit(t.sha) },
+    ...shownItems(tagRef(t.name)),
     { label: `Merge ${t.name} into ${current()}`, run: () => act.merge(t.name) },
     sep,
     { label: `Push ${t.name}…`, run: () => act.pushTag(t.name) },

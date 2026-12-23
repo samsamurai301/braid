@@ -6,6 +6,7 @@ import { aiAgents, failure, RepoApi } from './api.ts';
 import { collapseKey, collapseParam, NO_COLLAPSE, parseCollapse, toggleCollapse, type Collapse } from './collapse.ts';
 import type { Values } from './dialogs.ts';
 import type { DialogSpec } from './dialogs.ts';
+import { knownRefs, parseShown, pruneShown, setShown, shownKey, type Shown } from './shown.ts';
 import { plural, short } from './text.ts';
 import type {
   AiAgent,
@@ -39,6 +40,7 @@ export const defaultQuery = (): LogQuery => ({
   order: 'topo',
   scope: 'all',
   refs: [],
+  hide: [],
   first_parent: false,
   reflog: false,
   q: '',
@@ -125,6 +127,8 @@ class RepoStore {
   panel = $state<Panel | null>(null);
   /** Merges whose side is collapsed in the graph, remembered per repo. */
   collapse = $state.raw<Collapse>(NO_COLLAPSE);
+  /** The picker of the graph's branches is open. */
+  choosing = $state(false);
   private agentsAsked = false;
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -146,7 +150,8 @@ class RepoStore {
     this.files = [];
     this.refs = null;
     this.log = null;
-    this.query = defaultQuery();
+    this.query = { ...defaultQuery(), ...parseShown(loadPref(shownKey(repo))) };
+    this.choosing = false;
     this.selected = null;
     this.picked = [];
     this.menu = null;
@@ -202,7 +207,11 @@ class RepoStore {
     if (parts.includes('refs'))
       jobs.push(
         api.refs().then((r) => {
-          if (this.key === key) this.refs = r;
+          if (this.key !== key) return;
+          this.refs = r;
+          const now = this.shown;
+          const next = pruneShown(now, r);
+          if (next !== now) this.setQuery(next);
         }),
       );
     if (parts.includes('log')) jobs.push(this.loadLog());
@@ -276,8 +285,20 @@ class RepoStore {
     this.setCollapse(toggleCollapse(this.collapse, sha, merges));
   }
 
+  /** Which refs the graph shows. */
+  get shown(): Shown {
+    const { scope, refs, hide } = this.query;
+    return { scope, refs, hide };
+  }
+
+  /** Shows or hides one ref (or a whole remote) in the graph. */
+  showRef(ref: string, on: boolean): void {
+    this.setQuery(setShown(this.shown, ref, on, this.refs ? knownRefs(this.refs) : []));
+  }
+
   setQuery(q: Partial<LogQuery>): void {
     this.query = { ...this.query, ...q, limit: PAGE };
+    if ((q.scope || q.refs || q.hide) && this.api) savePref(shownKey(this.api.repo), JSON.stringify(this.shown));
     void this.loadLog().catch((e: unknown) => (this.loadError = failure(e).message));
   }
 

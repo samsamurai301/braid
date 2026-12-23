@@ -6,6 +6,7 @@
   // chevron (or z) collapses the commits its side brought in.
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import GitBranch from '@lucide/svelte/icons/git-branch';
   import Filter from '@lucide/svelte/icons/list-checks';
   import Search from '@lucide/svelte/icons/search';
   import X from '@lucide/svelte/icons/x';
@@ -15,13 +16,17 @@
   import { sideCount } from '../collapse.ts';
   import { listMove } from '../keys.ts';
   import { commitMenu } from '../menus.ts';
+  import { refName, shownLabel } from '../shown.ts';
   import { repo } from '../store.svelte.ts';
   import { dateTime, monogram, plural, refWords, short } from '../text.ts';
   import type { LogCommit } from '../types.ts';
+  import RefPicker from './RefPicker.svelte';
 
   /** Row height: --space-6. */
   const ROW = 32;
   const OVERSCAN = 8;
+  /** Hidden or picked branches named under the search. */
+  const CHIPS = 8;
 
   let scroller = $state<HTMLElement>();
   let list = $state<HTMLElement>();
@@ -78,6 +83,9 @@
   /** Narrow: author and SHA give way to the subject. */
   const narrow = $derived(width < 720);
   const cols = $derived(narrow ? `${gw + 8}px minmax(0, 1fr) 96px` : `${gw + 8}px minmax(0, 1fr) 150px 104px 72px`);
+
+  /** Refs the graph leaves out, or the only ones it shows. */
+  const left = $derived(repo.query.scope === 'refs' ? repo.query.refs : repo.query.scope === 'all' ? repo.query.hide : []);
 
   const searching = $derived(!!(repo.query.q || repo.query.author || repo.query.path || repo.query.content));
 
@@ -215,15 +223,17 @@
       <Filter size={16} strokeWidth={1.5} aria-hidden="true" />
       Filters
     </button>
-    <select
-      aria-label="Branches shown"
-      value={repo.query.scope}
-      onchange={(e) => repo.setQuery({ scope: e.currentTarget.value as 'all' | 'head' | 'refs' })}
+    <button
+      id="ref-picker-button"
+      class="bd-btn bd-btn--ghost bd-btn--sm shown"
+      aria-expanded={repo.choosing}
+      aria-controls="ref-picker"
+      title="Choose the branches in the graph"
+      onclick={() => (repo.choosing = !repo.choosing)}
     >
-      <option value="all">All branches</option>
-      <option value="head">Current branch</option>
-      {#if repo.query.scope === 'refs'}<option value="refs">{repo.query.refs.join(', ')}</option>{/if}
-    </select>
+      <GitBranch size={16} strokeWidth={1.5} aria-hidden="true" />
+      <span class="sr-only">Branches in the graph: </span><span class="shownname">{shownLabel(repo.shown)}</span>
+    </button>
     {#if searching}
       <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={clear}>
         <X size={16} strokeWidth={1.5} aria-hidden="true" />
@@ -264,6 +274,29 @@
         <input type="checkbox" checked={repo.query.reflog} onchange={(e) => repo.setQuery({ reflog: e.currentTarget.checked })} />
         <span>Lost commits</span>
       </label>
+    </div>
+  {/if}
+
+  {#if repo.choosing}<RefPicker />{/if}
+  {#if left.length}
+    <div class="chips" role="group" aria-label={repo.query.scope === 'refs' ? 'Branches picked' : 'Branches hidden'}>
+      <span>{repo.query.scope === 'refs' ? 'Showing only' : 'Hidden'}</span>
+      {#each left.slice(0, CHIPS) as ref (ref)}
+        {@const picked = repo.query.scope === 'refs'}
+        <button
+          class="chip"
+          aria-label={picked ? `Stop showing ${refName(ref)}` : `Show ${refName(ref)}`}
+          title={picked ? `Stop showing ${refName(ref)}` : `Show ${refName(ref)}`}
+          onclick={() => repo.showRef(ref, !picked)}
+        >
+          <span>{refName(ref)}</span>
+          <X size={12} strokeWidth={1.5} aria-hidden="true" />
+        </button>
+      {/each}
+      {#if left.length > CHIPS}
+        <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={() => (repo.choosing = true)}>{left.length - CHIPS} more</button>
+      {/if}
+      <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={() => repo.setQuery({ scope: 'all', refs: [], hide: [] })}>Show all</button>
     </div>
   {/if}
 
@@ -484,6 +517,48 @@
   }
   .mono {
     font: var(--code-sm) !important;
+  }
+  .shownname {
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .shown[aria-expanded='true'] {
+    background: var(--accent-soft);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    padding: var(--space-1) var(--space-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    max-width: 220px;
+    height: 22px;
+    padding: 0 var(--space-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-pill);
+    background: var(--surface-raised);
+    color: var(--ink);
+    font: var(--code-sm);
+    cursor: pointer;
+  }
+  .chip:hover {
+    background: var(--surface-sunken);
+  }
+  .chip span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .columns {
     display: grid;

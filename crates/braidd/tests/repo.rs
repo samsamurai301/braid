@@ -1091,3 +1091,83 @@ fn v_sha(d: &Daemon) -> String {
         .unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_graph_leaves_out_hidden_refs_and_shows_only_picked_ones() {
+    let d = Daemon::start().await;
+    let commit = |branch: &str, from: &str, subject: &str| {
+        git(&d.web, &["checkout", "-q", "-B", branch, from]);
+        git(&d.web, &["commit", "-q", "--allow-empty", "-m", subject]);
+    };
+    commit("feat/one", "main", "one");
+    // A comma is allowed in a ref's name.
+    commit("feat/two,2", "main", "two");
+    commit("tmp", "main", "theirs");
+    git(&d.web, &["update-ref", "refs/remotes/origin/main", "tmp"]);
+    git(
+        &d.web,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    commit("tmp", "main", "tagged");
+    git(&d.web, &["tag", "v1", "tmp"]);
+    git(&d.web, &["checkout", "-q", "main"]);
+    git(&d.web, &["branch", "-qD", "tmp"]);
+
+    let subjects = |log: &Value| -> Vec<String> {
+        let mut s: Vec<String> = log["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["subject"].as_str().unwrap().to_string())
+            .collect();
+        s.sort();
+        s
+    };
+    let labels = |log: &Value| -> Vec<String> {
+        log["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| c["refs"].as_array().unwrap())
+            .map(|r| r["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let all = subjects(&d.get("log").await);
+    let without = |gone: &[&str]| -> Vec<String> {
+        all.iter()
+            .filter(|s| !gone.contains(&s.as_str()))
+            .cloned()
+            .collect()
+    };
+    assert!(without(&["one", "two", "theirs", "tagged"]).len() + 4 == all.len());
+
+    let log = d.get("log?hide=refs/heads/feat/one%20refs/tags/v1").await;
+    assert_eq!(subjects(&log), without(&["one", "tagged"]));
+    // origin/HEAD is another name for origin/main, not a way around it.
+    let log = d.get("log?hide=refs/remotes/origin/main").await;
+    assert_eq!(subjects(&log), without(&["theirs"]));
+    let log = d.get("log?hide=refs/remotes/origin/*").await;
+    assert_eq!(subjects(&log), without(&["theirs"]));
+    // A hidden ref whose commit is still listed loses its label, except the
+    // branch that is checked out.
+    git(&d.web, &["branch", "same"]);
+    let log = d.get("log?hide=refs/heads/same%20refs/heads/main").await;
+    assert_eq!(subjects(&log), all);
+    let names = labels(&log);
+    assert!(
+        names.contains(&"main".into()) && !names.contains(&"same".into()),
+        "{names:?}"
+    );
+
+    let log = d
+        .get("log?scope=refs&refs=refs/heads/feat/one%20refs/heads/feat/two,2%20refs/heads/gone")
+        .await;
+    assert_eq!(subjects(&log), without(&["theirs", "tagged"]));
+
+    let (status, v) = d.call("GET", &d.url("log?hide=--all"), None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+}

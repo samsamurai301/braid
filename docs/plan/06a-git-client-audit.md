@@ -59,7 +59,7 @@ Faults:
 
 Missing:
 
-- [ ] **R12** Hide a branch, remote or tag from the graph; pick several refs to show; both remembered per repo.
+- [x] **R12** Hide a branch, remote or tag from the graph; pick several refs to show; both remembered per repo. (test: `the_graph_leaves_out_hidden_refs_and_shows_only_picked_ones`, ui `refs in the graph`)
 - [ ] **R13** Stashes as rows in the graph.
 - [ ] **R14** Compare a branch, remote branch or tag with HEAD, and any commit or ref with the working tree.
 - [ ] **R15** A SHA in the search selects that commit in the full history and scrolls to it.

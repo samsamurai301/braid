@@ -41,6 +41,10 @@ pub struct LogQuery {
     /// `None`: every branch, remote and tag (and HEAD). `Some(empty)`:
     /// HEAD only. `Some(refs)`: those refs.
     pub refs: Option<Vec<String>>,
+    /// Refs left out of "every ref", with their labels: full names
+    /// (`refs/heads/old`), or a whole remote (`refs/remotes/origin/*`).
+    /// What HEAD reaches is always listed.
+    pub hide: Vec<String>,
     pub first_parent: bool,
     /// Include commits only the reflogs reach ("lost commits").
     pub reflog: bool,
@@ -88,6 +92,9 @@ impl Repo {
                 return Ok((Vec::new(), false));
             }
         }
+        if let Some(bad) = q.hide.iter().find(|h| !can_hide(h)) {
+            return Err(Error::Invalid(format!("{bad} is not a full ref name.")));
+        }
         let limit = q.limit.max(1);
         let max = format!("--max-count={}", limit + 1);
         let mut args: Vec<String> = vec![
@@ -131,7 +138,15 @@ impl Repo {
         }
         match &q.refs {
             None => {
-                args.extend(["--branches".into(), "--remotes".into(), "--tags".into()]);
+                for kind in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
+                    let hidden = q.hide.iter().filter(|h| h.starts_with(kind));
+                    args.extend(hidden.map(|h| format!("--exclude={h}")));
+                    if kind == "refs/remotes/" && !q.hide.is_empty() {
+                        // Another name for a branch that may be hidden.
+                        args.push("--exclude=refs/remotes/*/HEAD".into());
+                    }
+                    args.push(format!("--glob={kind}*"));
+                }
                 if self.head()?.sha.is_some() {
                     args.push("HEAD".into());
                 }
@@ -142,6 +157,8 @@ impl Repo {
                 }
             }
             Some(refs) => {
+                // A ref picked earlier may be gone by now.
+                args.push("--ignore-missing".into());
                 args.push("--end-of-options".into());
                 for r in refs {
                     if r.starts_with('-') {
@@ -160,6 +177,11 @@ impl Repo {
         let mut commits = parse_log_records(&out);
         let more = commits.len() > limit;
         commits.truncate(limit);
+        if q.refs.is_none() && !q.hide.is_empty() {
+            for c in &mut commits {
+                c.refs.retain(|l| l.current || !hidden(l, &q.hide));
+            }
+        }
         Ok((commits, more))
     }
 
@@ -267,6 +289,27 @@ impl Repo {
         }
         Ok(entries)
     }
+}
+
+/// Whether `name` is a full ref name, or one of its folders ending in
+/// `/*`, and so safe as a pattern: refs can't hold glob characters.
+fn can_hide(name: &str) -> bool {
+    let plain = name.strip_suffix("/*").unwrap_or(name);
+    name.starts_with("refs/")
+        && !plain.contains(|c: char| c.is_whitespace() || c.is_control() || "*?[\\".contains(c))
+}
+
+fn hidden(label: &RefLabel, hide: &[String]) -> bool {
+    let full = match label.kind.as_str() {
+        "branch" => format!("refs/heads/{}", label.name),
+        "remote" => format!("refs/remotes/{}", label.name),
+        "tag" => format!("refs/tags/{}", label.name),
+        _ => return false,
+    };
+    hide.iter().any(|h| match h.strip_suffix('*') {
+        Some(folder) => full.starts_with(folder),
+        None => *h == full,
+    })
 }
 
 /// Parses `log -z` output in [`FORMAT`].

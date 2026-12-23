@@ -262,7 +262,7 @@ Every repo route is `/v1/repos/{ws}/{repo}/…`, where `{ws}` is the workspace I
 | `GET rebase/plan` | Commits an interactive rebase onto a revision would replay |
 | `GET patch` | A patch for a commit, a range or the working tree |
 
-`log` takes `limit` (default 500, at most 5,000), `order` (`topo` or `date`), `scope` (`all`, `head` or `refs` with `refs=a,b`), `first_parent`, `reflog`, and the search filters `q` (message, case-insensitive; a hex string of 4 or more also matches SHA prefixes), `author`, `path` and `content` (commits whose diff adds or removes text matching it, `-G`).
+`log` takes `limit` (default 500, at most 5,000), `order` (`topo` or `date`), `scope` (`all`, `head` or `refs` with `refs=<full names separated by spaces>`), `hide` (refs left out of `all`, written the same way; `refs/remotes/origin/*` hides a whole remote), `first_parent`, `reflog`, and the search filters `q` (message, case-insensitive; a hex string of 4 or more also matches SHA prefixes), `author`, `path` and `content` (commits whose diff adds or removes text matching it, `-G`).
 
 ### Writes
 

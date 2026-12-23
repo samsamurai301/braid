@@ -266,7 +266,12 @@ pub struct LogParams {
     limit: Option<usize>,
     order: Option<String>,
     scope: Option<String>,
+    /// With `scope=refs`: full ref names, separated by spaces, which no ref
+    /// name can hold.
     refs: Option<String>,
+    /// Refs left out of `scope=all`, the same way; `refs/remotes/x/*` hides
+    /// a whole remote.
+    hide: Option<String>,
     first_parent: Option<String>,
     reflog: Option<String>,
     q: Option<String>,
@@ -285,6 +290,14 @@ fn some(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+/// Ref names separated by spaces.
+fn names(list: Option<&str>) -> Vec<String> {
+    list.unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
 pub async fn log(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo)): UrlPath<(String, String)>,
@@ -296,16 +309,7 @@ pub async fn log(
     };
     let refs = match p.scope.as_deref() {
         Some("head") => Some(Vec::new()),
-        Some("refs") => Some(
-            p.refs
-                .as_deref()
-                .unwrap_or_default()
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect(),
-        ),
+        Some("refs") => Some(names(p.refs.as_deref())),
         _ => None,
     };
     let q = some(p.q.clone());
@@ -314,6 +318,7 @@ pub async fn log(
         limit: p.limit.unwrap_or(500).clamp(1, LOG_MAX),
         date_order: p.order.as_deref() == Some("date"),
         refs,
+        hide: names(p.hide.as_deref()),
         first_parent: flag(&p.first_parent),
         reflog: flag(&p.reflog),
         grep: q.clone(),

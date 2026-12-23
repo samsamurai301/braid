@@ -106,7 +106,8 @@ describe('query strings', () => {
       limit: 500,
       order: 'topo',
       scope: 'refs',
-      refs: ['main', 'feat/x'],
+      refs: ['refs/heads/main', 'refs/heads/feat/x,2'],
+      hide: ['refs/tags/v1'],
       first_parent: false,
       reflog: true,
       q: ' fix ',
@@ -114,7 +115,7 @@ describe('query strings', () => {
       path: '',
       content: '',
     });
-    expect(query(p)).toBe('?limit=500&order=topo&scope=refs&refs=main%2Cfeat%2Fx&reflog=1&q=fix');
+    expect(query(p)).toBe('?limit=500&order=topo&scope=refs&refs=refs%2Fheads%2Fmain+refs%2Fheads%2Ffeat%2Fx%2C2&reflog=1&q=fix');
   });
 
   it('leaves whitespace out when it is shown as is', () => {

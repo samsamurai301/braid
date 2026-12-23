@@ -787,6 +787,14 @@ export function actionList(): RepoAction[] {
       run: () => repo.setQuery({ scope: repo.query.scope === 'head' ? 'all' : 'head', refs: [] }),
     },
     {
+      id: 'g:refs',
+      label: 'Choose the branches in the graph',
+      run: () => {
+        repo.mode = 'history';
+        repo.choosing = true;
+      },
+    },
+    {
       id: 'g:first',
       label: repo.query.first_parent ? 'Show every parent' : 'Show first parents only',
       run: () => repo.setQuery({ first_parent: !repo.query.first_parent }),

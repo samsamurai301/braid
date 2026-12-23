@@ -390,7 +390,10 @@ export interface LogQuery {
   limit: number;
   order: 'topo' | 'date';
   scope: 'all' | 'head' | 'refs';
+  /** With scope `refs`: full ref names. */
   refs: string[];
+  /** With scope `all`: full names of the refs left out. */
+  hide: string[];
   first_parent: boolean;
   reflog: boolean;
   q: string;
