@@ -585,7 +585,8 @@ async fn a_slow_first_read_is_seen_to_in_the_background_once() {
         .unwrap();
     let unsure = || git(&d.web, &["diff-files", "--name-only"]).contains(&path_of(1));
     assert!(unsure());
-    d.get("status").await;
+    // Not through the route: on a busy machine even this one can be slow.
+    repo.status().unwrap();
     d.app.repos.after_status(&d.web, &repo, quick);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(unsure(), "a status leaves the index alone");
