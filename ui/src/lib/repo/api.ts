@@ -27,6 +27,7 @@ import type {
   RebasePlan,
   Reflog,
   Refs,
+  RepoBrief,
   RepoState,
   Stale,
   Stats,
@@ -223,6 +224,11 @@ export class RepoApi {
     if (isSvgPath(path)) return svgUrl(new Uint8Array(await res.arrayBuffer()));
     return URL.createObjectURL(await res.blob());
   }
+}
+
+/** The branch and changes of every repo of a workspace, or of one. */
+export function repoBriefs(ws: string, repo: string | null = null): Promise<{ repos: RepoBrief[] }> {
+  return api(`/v1/repos/${encodeURIComponent(ws)}${query({ repo })}`);
 }
 
 /** Every activity of a workspace, newest first. */

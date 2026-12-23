@@ -109,6 +109,96 @@ pub async fn state(
     .await
 }
 
+/// One repo of a workspace at a glance, for the Repository view's tabs.
+#[derive(Serialize)]
+struct RepoBrief {
+    id: String,
+    name: String,
+    branch: Option<String>,
+    sha: Option<String>,
+    /// Paths with uncommitted changes, conflicts and new files included.
+    changed: usize,
+    conflicted: usize,
+    ahead: u64,
+    behind: u64,
+    /// Why its status couldn't be read.
+    error: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct BriefParams {
+    /// Only this repo.
+    repo: Option<String>,
+}
+
+/// `git status` of several repos at once is bounded by the disk, not the
+/// CPU: a few at a time.
+const BRIEFS_AT_ONCE: usize = 8;
+
+/// Every repo of the workspace, read from git now.
+pub async fn briefs(
+    State(app): State<Arc<AppState>>,
+    UrlPath(ws): UrlPath<String>,
+    Query(p): Query<BriefParams>,
+) -> Response {
+    let Some(h) = app.find(&ws).await else {
+        return err(StatusCode::NOT_FOUND, "No such workspace.");
+    };
+    let only = some(p.repo);
+    let repos: Vec<braid_graph::RepoInfo> = h
+        .lock()
+        .ws
+        .repos()
+        .into_iter()
+        .filter(|r| r.error.is_none())
+        .filter(|r| only.as_ref().is_none_or(|o| r.id.to_string() == *o))
+        .collect();
+    let gate = Arc::new(tokio::sync::Semaphore::new(BRIEFS_AT_ONCE));
+    let jobs: Vec<_> = repos
+        .into_iter()
+        .map(|r| {
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                let _turn = gate.acquire_owned().await;
+                tokio::task::spawn_blocking(move || brief(r)).await
+            })
+        })
+        .collect();
+    let mut out = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        if let Ok(Ok(b)) = job.await {
+            out.push(b);
+        }
+    }
+    Json(json!({ "repos": out })).into_response()
+}
+
+fn brief(r: braid_graph::RepoInfo) -> RepoBrief {
+    let mut out = RepoBrief {
+        id: r.id.to_string(),
+        name: r.name,
+        branch: None,
+        sha: None,
+        changed: 0,
+        conflicted: 0,
+        ahead: 0,
+        behind: 0,
+        error: None,
+    };
+    match Repo::open(&r.root).and_then(|repo| repo.status()) {
+        Ok(s) => {
+            out.branch = s.branch;
+            out.sha = s.sha;
+            out.changed = s.files.len();
+            out.conflicted = s.files.iter().filter(|f| f.conflict.is_some()).count();
+            out.ahead = s.ahead;
+            out.behind = s.behind;
+        }
+        Err(e) => out.error = Some(e.to_string()),
+    }
+    out
+}
+
 pub async fn status(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo)): UrlPath<(String, String)>,

@@ -66,6 +66,9 @@ class App {
   repoWt = $state<string | null>(null);
   /** Bumps for every `repo` frame: { repo, n }. */
   repoPulse = $state<{ repo: string; n: number }>({ repo: '', n: 0 });
+  /** Told of every `repo` frame, whichever repo it names: frames that
+   * arrive together would show `repoPulse` readers only the last. */
+  readonly repoListeners = new Set<(repo: string) => void>();
   /** Git commands braidd ran in this workspace, newest first. */
   activities = $state<Activity[]>([]);
   /** Set by the Repository view while it's open. */
@@ -175,7 +178,9 @@ class App {
       return;
     }
     if (msg.t === 'repo') {
-      if (msg.ws === this.ws) this.repoPulse = { repo: msg.repo, n: this.repoPulse.n + 1 };
+      if (msg.ws !== this.ws) return;
+      this.repoPulse = { repo: msg.repo, n: this.repoPulse.n + 1 };
+      for (const f of this.repoListeners) f(msg.repo);
       return;
     }
     if (msg.t === 'activity') {

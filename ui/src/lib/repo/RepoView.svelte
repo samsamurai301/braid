@@ -11,13 +11,14 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import Upload from '@lucide/svelte/icons/upload';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { app } from '../app.svelte.ts';
   import * as act from './actions.ts';
   import { repoKey, typing } from './keys.ts';
   import { toolbarMore } from './menus.ts';
   import { repo } from './store.svelte.ts';
-  import { opSentence, plural, pullLabel, pushLabel, short } from './text.ts';
+  import { Tabs } from './tabs.svelte.ts';
+  import { opSentence, plural, pullLabel, pushLabel, tabInfo } from './text.ts';
   import ActionDialog from './components/ActionDialog.svelte';
   import ActivityPanel from './components/ActivityPanel.svelte';
   import BlameView from './components/BlameView.svelte';
@@ -36,6 +37,13 @@
   import RebaseDialog from './components/RebaseDialog.svelte';
   import ReflogView from './components/ReflogView.svelte';
   import Sidebar from './components/Sidebar.svelte';
+
+  let {
+    tabs = new Tabs(),
+  }: {
+    /** Every repo's branch and changes, for the tabs. */
+    tabs?: Tabs;
+  } = $props();
 
   let showOutput = $state(false);
   const MODE_WORDS: Record<string, string> = {
@@ -86,6 +94,17 @@
     if (p.n && p.repo === app.repo) repo.pulse();
   });
 
+  const repoIds = $derived(repos.map((r) => r.id).join(' '));
+
+  // Read them all when the view opens, when a repo joins or leaves, and
+  // when the stream is back: changes made meanwhile sent no frame.
+  $effect(() => {
+    void repoIds;
+    if (!app.ws || app.status !== 'open') return;
+    void tabs.load(app.ws);
+    untrack(() => repo.state && repo.pulse());
+  });
+
   // The palette's git actions, kept current.
   $effect(() => {
     app.repoActions = act.actionList();
@@ -93,7 +112,11 @@
 
   onMount(() => {
     void tick().then(() => document.querySelector<HTMLElement>('.commits [role="listbox"], .tree')?.focus());
+    const touched = (id: string): void => tabs.touch(id);
+    app.repoListeners.add(touched);
     return () => {
+      app.repoListeners.delete(touched);
+      tabs.stop();
       app.repoActions = [];
       repo.menu = null;
       repo.dialog = null;
@@ -217,6 +240,7 @@
   <div class="tabs" role="tablist" aria-label="Repos in this workspace">
     {#each repos as r, i (r.id)}
       {@const on = r.id === app.repo}
+      {@const tab = tabInfo(on && st ? { state: st, files: repo.files.length } : null, tabs.briefs[r.id], r.branch)}
       <button
         id="tab-{r.id}"
         role="tab"
@@ -227,14 +251,11 @@
         onkeydown={(e) => tabKey(e, i)}
       >
         <span class="tname">{r.name}</span>
-        {#if on && st}
-          <span class="tbranch">{st.head.branch ?? short(st.head.sha)}</span>
-          {#if app.repoWt}<span class="twt">worktree</span>{/if}
-          {#if st.counts.staged + st.counts.unstaged + st.counts.untracked + st.counts.conflicted > 0}
-            <span class="tdot" title="Uncommitted changes" aria-label="has uncommitted changes"></span>
-          {/if}
-        {:else if r.branch}
-          <span class="tbranch">{r.branch}</span>
+        {#if tab.branch}<span class="tbranch">{tab.branch}</span>{/if}
+        {#if on && app.repoWt}<span class="twt">worktree</span>{/if}
+        {#if tab.changed}
+          <span class="tdot" title={plural(tab.changed, 'uncommitted change')}></span>
+          <span class="sr-only">, {plural(tab.changed, 'uncommitted change')}</span>
         {/if}
       </button>
     {/each}

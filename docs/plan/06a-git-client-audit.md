@@ -53,7 +53,7 @@ Faults:
 - [x] **R6** SVG diffs show a broken image and hide the text and line staging. (test: `shows an SVG as an image and as text with line staging`, `gives an SVG to <img> as inert data, bytes intact`; braidd still never serves one as a document: `svg_is_never_served_as_a_document`)
 - [x] **R7** A single hunk over 5,000 lines (any big new file) is cut to nothing and reads "No changes". (test: `a_hunk_longer_than_the_limit_shows_its_start`)
 - [x] **R8** "Create a repository" accepts `~/…` and the daemon refuses it. (test: `create_and_clone_take_a_path_from_home`)
-- [ ] **R9** Repo tabs show a stale branch, and only the active tab shows changes. Status for every repo of the workspace, kept fresh.
+- [x] **R9** Repo tabs show a stale branch, and only the active tab shows changes. Status for every repo of the workspace, kept fresh. (test: `every_repo_of_the_workspace_reports_its_branch_and_changes`, `read a repo again when braidd says it changed, once per burst`)
 - [ ] **R10** The activity list shows a fixed label instead of the command that ran, and leaves out init and worktree operations.
 - [ ] **R11** Palette entries for worktrees, the inbox and the fleet act on the hidden map from the Repository view.
 

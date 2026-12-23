@@ -11,6 +11,21 @@ export interface RepoState {
   stashes: number;
 }
 
+/** One repo of the workspace at a glance, read from git (GET
+ * /v1/repos/{ws}). */
+export interface RepoBrief {
+  id: string;
+  name: string;
+  branch: string | null;
+  sha: string | null;
+  /** Paths with uncommitted changes. */
+  changed: number;
+  conflicted: number;
+  ahead: number;
+  behind: number;
+  error: string | null;
+}
+
 export type OpKind = 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'bisect';
 
 export interface RepoOp {

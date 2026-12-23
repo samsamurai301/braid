@@ -199,6 +199,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(tools::ignore_template),
         )
         .route("/v1/clone", post(writes::clone))
+        .route("/v1/repos/{ws}", get(reads::briefs))
         .route("/v1/activity", get(reads::activity_list))
         .route("/v1/activity/{id}/cancel", post(writes::activity_cancel))
         .layer(DefaultBodyLimit::max(BODY_MAX))

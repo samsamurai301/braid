@@ -967,3 +967,46 @@ async fn create_and_clone_take_a_path_from_home() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(v["error"].as_str().unwrap().contains('~'), "{v}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_repo_of_the_workspace_reports_its_branch_and_changes() {
+    let d = Daemon::start().await;
+    let api = d.web.parent().unwrap().join("api");
+    let (status, v) = d
+        .call(
+            "POST",
+            "/v1/init",
+            Some(json!({ "path": api.display().to_string(), "ws": d.ws })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    pin(&api);
+    std::fs::write(api.join("a.txt"), "a\n").unwrap();
+    git(&api, &["add", "-A"]);
+    git(&api, &["commit", "-qm", "first"]);
+    git(&api, &["checkout", "-q", "-b", "feat/tabs"]);
+    std::fs::write(api.join("a.txt"), "b\n").unwrap();
+    std::fs::write(api.join("new.txt"), "n\n").unwrap();
+
+    // Read from git now, whatever the map last knew.
+    let (status, all) = d.call("GET", &format!("/v1/repos/{}", d.ws), None).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    let repos = all["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 2);
+    let named = |n: &str| repos.iter().find(|r| r["name"] == n).unwrap();
+    assert_eq!(named("api")["branch"], "feat/tabs");
+    assert_eq!(named("api")["changed"], 2);
+    assert_eq!(named("web")["branch"], "main");
+    assert_eq!(named("web")["changed"], 0);
+
+    let id = named("api")["id"].as_str().unwrap().to_string();
+    git(&api, &["checkout", "-q", "-f", "-b", "other"]);
+    let (_, one) = d
+        .call("GET", &format!("/v1/repos/{}?repo={id}", d.ws), None)
+        .await;
+    assert_eq!(one["repos"].as_array().unwrap().len(), 1);
+    assert_eq!(one["repos"][0]["branch"], "other");
+    assert_eq!(one["repos"][0]["changed"], 1);
+    let (status, _) = d.call("GET", "/v1/repos/nope", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

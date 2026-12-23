@@ -1,7 +1,7 @@
 // Words for the Repository view: status letters, counts, labels for
 // actions with numbers in them, and small formatting.
 
-import type { ChangeStatus, Code, FileStatus, RefLabel, RepoOp, RepoState } from './types.ts';
+import type { ChangeStatus, Code, FileStatus, RefLabel, RepoBrief, RepoOp, RepoState } from './types.ts';
 
 export const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7) : '');
 
@@ -172,4 +172,17 @@ export function renamedFrom(files: FileStatus[], path: string, side: 'work' | 'i
   if (!f?.orig) return null;
   const code = side === 'work' ? f.work : f.index;
   return code === 'R' || code === 'C' ? f.orig : null;
+}
+
+export interface TabInfo {
+  branch: string | null;
+  changed: number;
+}
+
+/** What a repo's tab says. The shown repo's own state wins (it may be one
+ * of its worktrees); any other repo's comes from its brief. */
+export function tabInfo(shown: { state: RepoState; files: number } | null, brief: RepoBrief | undefined, mapped: string | null): TabInfo {
+  if (shown) return { branch: shown.state.head.branch ?? short(shown.state.head.sha), changed: shown.files };
+  if (brief) return { branch: brief.branch ?? (brief.sha ? short(brief.sha) : null), changed: brief.changed };
+  return { branch: mapped, changed: 0 };
 }

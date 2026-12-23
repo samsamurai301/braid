@@ -1,10 +1,14 @@
 // What the Repository view's components draw, rendered to HTML.
 import { render } from 'svelte/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { app } from '../src/lib/app.svelte.ts';
 import { svgUrl } from '../src/lib/repo/api.ts';
 import DiffPane from '../src/lib/repo/components/DiffPane.svelte';
+import RepoView from '../src/lib/repo/RepoView.svelte';
 import { repo } from '../src/lib/repo/store.svelte.ts';
-import type { DiffFile, DiffLine } from '../src/lib/repo/types.ts';
+import { Tabs } from '../src/lib/repo/tabs.svelte.ts';
+import { tabInfo } from '../src/lib/repo/text.ts';
+import type { DiffFile, DiffLine, RepoBrief } from '../src/lib/repo/types.ts';
 
 const line = (k: DiffLine['k'], t: string, o: number | null, n: number | null): DiffLine => ({ k, t, o, n });
 
@@ -75,5 +79,52 @@ describe('a file’s diff', () => {
     expect(pane({ file: file({ status: 'R', orig: 'src/b.ts' }) })).toContain('Renamed, with no change to its content.');
     expect(pane({ file: file({ new_mode: '100755' }) })).toContain('Only the file’s mode changed.');
     expect(pane({ file: file({ status: 'A', old_mode: null }) })).toContain('A new, empty file.');
+  });
+});
+
+const brief = (id: string, over: Partial<RepoBrief> = {}): RepoBrief => ({
+  id, name: id, branch: 'main', sha: 'a'.repeat(40), changed: 0, conflicted: 0, ahead: 0, behind: 0, error: null, ...over,
+});
+
+describe('repo tabs', () => {
+  it('read a repo again when braidd says it changed, once per burst', async () => {
+    vi.useFakeTimers();
+    const now = new Map([['web', brief('web')], ['api', brief('api')]]);
+    const asked: (string | null)[] = [];
+    const tabs = new Tabs((_ws, only = null) => {
+      asked.push(only);
+      return Promise.resolve({ repos: [...now.values()].filter((b) => !only || b.id === only) });
+    });
+    await tabs.load('w');
+    expect(tabs.briefs.api?.branch).toBe('main');
+    now.set('api', brief('api', { branch: 'feat/x', changed: 3 }));
+    tabs.touch('api');
+    tabs.touch('api');
+    tabs.touch('web');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asked).toEqual([null, 'api', 'web']);
+    expect(tabs.briefs.api).toMatchObject({ branch: 'feat/x', changed: 3 });
+    tabs.stop();
+    vi.useRealTimers();
+  });
+
+  it('show the branch and changes of every repo, not only the open one', () => {
+    expect(tabInfo(null, brief('api', { branch: 'feat/x', changed: 3 }), 'main')).toEqual({ branch: 'feat/x', changed: 3 });
+    expect(tabInfo(null, brief('api', { branch: null }), 'main').branch).toBe('aaaaaaa');
+    expect(tabInfo(null, undefined, 'main')).toEqual({ branch: 'main', changed: 0 });
+  });
+
+  it('draw a dot and say the count for a repo that isn’t open', () => {
+    app.ws = 'w';
+    app.workspaces = [{ id: 'w', name: 'acme', root: '/acme', version: 1, files: 0, lines: 0, changes: 0, repos: ['web', 'api'].map((id) => ({
+      id, name: id, path: id, branch: 'main', sha: null, error: null, files: 0, changes: 0,
+    })) }];
+    app.repo = 'web';
+    const tabs = new Tabs();
+    tabs.briefs = { api: brief('api', { branch: 'feat/x', changed: 3 }) };
+    const { body } = render(RepoView, { props: { tabs } });
+    const tab = body.slice(body.indexOf('id="tab-api"'), body.indexOf('</button>', body.indexOf('id="tab-api"')));
+    expect(text(tab)).toContain('feat/x , 3 uncommitted changes');
+    expect(tab).toContain('title="3 uncommitted changes"');
   });
 });

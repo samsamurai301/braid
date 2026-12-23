@@ -630,6 +630,16 @@ interface Activity {
 
 // stream frame { t: 'repo', ws, repo }: refetch what you show for this repo.
 
+// GET /v1/repos/{ws}[?repo=<id>] → { repos: RepoBrief[] }: every repo of the workspace
+// (or one), read from git now, for the repo tabs.
+interface RepoBrief {
+  id: string; name: string;
+  branch: string | null; sha: string | null;
+  changed: number; conflicted: number;     // paths, new files included
+  ahead: number; behind: number;
+  error: string | null;
+}
+
 // GET /v1/repos/{ws}/{repo}/undo → the latest entries, newest first
 interface UndoEntry { id: string; title: string; time: number; available: boolean }
 ```
