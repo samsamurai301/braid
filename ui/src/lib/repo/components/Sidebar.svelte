@@ -4,6 +4,8 @@
   // move and open, Enter acts (checks out a branch, shows a tag), the menu
   // key or a right click shows everything else. A branch dragged onto
   // another offers to merge or rebase; the branch menus do the same by key.
+  // Several branches, tags or stashes are picked as in a file list: ⌘ click
+  // or Ctrl Space for one more, Shift for a range, ⌘A for all of a kind.
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
@@ -18,6 +20,7 @@
     flowMenu,
     lfsMenu,
     lfsPatternMenu,
+    pickedMenu,
     remoteBranchMenu,
     remoteMenu,
     showStash,
@@ -26,6 +29,7 @@
     tagMenu,
     worktreeMenu,
   } from '../menus.ts';
+  import { pickable, pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../pick.ts';
   import { repo, type MenuItem } from '../store.svelte.ts';
   import { plural } from '../text.ts';
   import { parentOf, sidebar, visible, type TreeNode } from '../tree.ts';
@@ -44,6 +48,9 @@
   let filter = $state('');
   let active = $state<string>('history');
   let tree = $state<HTMLElement>();
+  /** Rows picked to act on together, and where a range starts. */
+  let picks = $state<string[]>([]);
+  let anchor = $state<string | null>(null);
   /** A branch being dragged, the row it's over, and what a screen reader
    * hears about it. */
   let dragging = $state<Dragged | null>(null);
@@ -103,6 +110,29 @@
   const changes = $derived(repo.files.length);
   const nodes = $derived(repo.refs ? sidebar({ refs: repo.refs, changes, filter, lfs: repo.lfs, flow: repo.flow }) : []);
   const rows = $derived(visible(nodes, open, !!filter.trim()));
+
+  const picked = $derived(pickedRows(rows, picks));
+  const many = $derived(picked.length > 1);
+
+  function unpick(): void {
+    picks = [];
+    anchor = null;
+  }
+
+  function click(n: TreeNode, e: MouseEvent): void {
+    if ((e.metaKey || e.ctrlKey) && pickable(n)) {
+      picks = togglePick(rows, picks, active, n.id);
+      anchor = n.id;
+      active = n.id;
+    } else if (e.shiftKey && pickable(rows.find((r) => r.id === (anchor ?? active)))) {
+      anchor ??= active;
+      picks = rangePick(rows, anchor, n.id);
+      active = n.id;
+    } else {
+      unpick();
+      activate(n, false);
+    }
+  }
 
   // Follow the view: Local changes or All commits light up.
   $effect(() => {
@@ -164,6 +194,7 @@
   }
 
   function menuFor(n: TreeNode): MenuItem[] | null {
+    if (many && picks.includes(n.id)) return pickedMenu(picked);
     const d = n.data;
     switch (d.kind) {
       case 'branch':
@@ -195,13 +226,43 @@
 
   function showMenu(n: TreeNode, at: { x: number; y: number } | HTMLElement): void {
     const items = menuFor(n);
-    if (items) repo.openMenu(n.label, items, at);
+    if (items) repo.openMenu(many && picks.includes(n.id) ? pickedWords(picked) : n.label, items, at);
   }
 
   function onKey(e: KeyboardEvent): void {
     const i = rows.findIndex((r) => r.id === active);
     const n = rows[i];
     let next = -1;
+    if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && pickable(n)) {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      let j = i + step;
+      while (rows[j] && rows[j]?.kind !== n.kind) j += step;
+      const to = rows[j];
+      if (!to) return;
+      anchor ??= n.id;
+      picks = rangePick(rows, anchor, to.id);
+      active = to.id;
+      document.getElementById(`sb-${to.id}`)?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a' && pickable(n)) {
+      e.preventDefault();
+      picks = pickAll(rows, n.id);
+      return;
+    }
+    if (e.ctrlKey && e.key === ' ' && pickable(n)) {
+      e.preventDefault();
+      picks = togglePick(rows, picks, active, n.id);
+      anchor = n.id;
+      return;
+    }
+    if (e.key === 'Escape' && picks.length) {
+      e.preventDefault();
+      unpick();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     switch (e.key) {
       case 'ArrowDown':
       case 'j':
@@ -250,6 +311,7 @@
     e.preventDefault();
     const target = rows[next];
     if (target) {
+      unpick();
       active = target.id;
       document.getElementById(`sb-${target.id}`)?.scrollIntoView({ block: 'nearest' });
       // Moving onto a ref shows its commit, as Fork does.
@@ -306,6 +368,7 @@
     class="tree"
     role="tree"
     aria-label="Branches, remotes, tags and more"
+    aria-multiselectable="true"
     tabindex="0"
     bind:this={tree}
     aria-activedescendant={rows.some((r) => r.id === active) ? `sb-${active}` : undefined}
@@ -321,10 +384,12 @@
         tabindex="-1"
         aria-level={n.level}
         aria-expanded={hasKids ? open.has(n.id) || !!filter.trim() : undefined}
-        aria-selected={n.id === active}
+        aria-selected={many ? picks.includes(n.id) : n.id === active}
         aria-label={label(n)}
         class="row {n.kind}"
         class:active={n.id === active}
+        class:picked={many && picks.includes(n.id)}
+        class:unpicked={many && !picks.includes(n.id)}
         class:current={d.kind === 'branch' && d.branch.current}
         class:drop={dropOn === n.id}
         draggable={draggedFrom(n) ? 'true' : undefined}
@@ -336,11 +401,11 @@
         }}
         ondrop={(e) => drop(n, e)}
         style:padding-left="calc({n.level - 1} * var(--space-3) + var(--space-2))"
-        onclick={() => activate(n, false)}
+        onclick={(e) => click(n, e)}
         ondblclick={() => activate(n, true)}
         oncontextmenu={(e) => {
-          const items = menuFor(n);
-          if (!items) return;
+          if (!picks.includes(n.id)) unpick();
+          if (!menuFor(n)) return;
           e.preventDefault();
           active = n.id;
           showMenu(n, { x: e.clientX, y: e.clientY });
@@ -367,6 +432,7 @@
             aria-label="Actions for {n.label}"
             onclick={(e) => {
               e.stopPropagation();
+              if (!picks.includes(n.id)) unpick();
               active = n.id;
               showMenu(n, e.currentTarget);
             }}
@@ -377,13 +443,22 @@
       </li>
     {/each}
   </ul>
+  {#if many}
+    <div class="picks" role="group" aria-label="What’s picked">
+      <span role="status">{pickedWords(picked)}</span>
+      <button class="bd-btn bd-btn--sm" aria-haspopup="menu" onclick={(e) => repo.openMenu(pickedWords(picked), pickedMenu(picked), e.currentTarget)}>
+        Actions
+      </button>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={unpick}>Clear</button>
+    </div>
+  {/if}
   <p class="sr-only" aria-live="polite">{dragNote}</p>
 </nav>
 
 <style>
   .side {
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     background: var(--surface);
     border-right: 1px solid var(--line);
@@ -399,6 +474,8 @@
     padding: 0 var(--space-2);
   }
   .tree {
+    flex: 1;
+    min-height: 0;
     list-style: none;
     margin: 0;
     padding: 0 0 var(--space-3);
@@ -421,8 +498,21 @@
   .row:hover {
     background: var(--surface-sunken);
   }
-  .row.active {
+  .row.active:not(.unpicked),
+  .row.picked {
     background: var(--accent-soft);
+  }
+  .picks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    padding: var(--space-2);
+    border-top: 1px solid var(--line);
+    font: var(--body-sm);
+  }
+  .picks span {
+    flex: 1;
   }
   /* A branch something is dropped on: outlined like a selection. */
   .row.drop {

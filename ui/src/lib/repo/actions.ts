@@ -13,7 +13,7 @@ import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
 import { abortText, badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
 import type { WorkspaceInfo } from '../types.ts';
-import type { Branch as RepoBranch, LogCommit, RemoteBranch as RepoRemoteBranch } from './types.ts';
+import type { Branch as RepoBranch, LogCommit, RemoteBranch as RepoRemoteBranch, Stash } from './types.ts';
 
 const s = (v: Values, id: string): string => (typeof v[id] === 'string' ? (v[id] as string) : '');
 const b = (v: Values, id: string): boolean => v[id] === true;
@@ -388,12 +388,24 @@ export async function deleteNamed(names: string[], copies: string[] = []): Promi
   });
 }
 
-export function deleteRemoteBranch(rb: RepoRemoteBranch): void {
+/** Deletes branches on their remotes, one push per remote. braidd refuses a
+ * push when one of its branches changed since the last fetch. */
+export function deleteRemoteBranches(list: RepoRemoteBranch[]): void {
+  if (!list.length) return;
+  const on = [...new Set(list.map((x) => x.remote))];
+  const what = list.length === 1 ? (list[0]?.full ?? '') : `${list.length} remote branches`;
+  const them = list.length === 1 ? 'the branch' : 'them';
   repo.confirm(
-    `Delete ${rb.full}`,
-    `Delete ${rb.name} on ${rb.remote}? Everyone who uses ${rb.remote} loses the branch there. Your local branches stay.`,
-    `Delete ${rb.full}`,
-    () => repo.write('Delete remote branch', 'branch/delete', { names: [rb.name], remote: rb.remote, force: false }, `Deleted ${rb.full}.`),
+    `Delete ${what}`,
+    `Delete ${list.map((x) => x.full).join(', ')}? Everyone who uses ${on.join(' and ')} loses ${them} there, and Braid can’t undo it. Your local branches stay.`,
+    `Delete ${what}`,
+    async () => {
+      for (const remote of on) {
+        const names = list.filter((x) => x.remote === remote).map((x) => x.name);
+        const done = names.length === 1 ? `Deleted ${remote}/${names[0]}.` : `Deleted ${names.length} branches on ${remote}.`;
+        if (!(await repo.write('Delete remote branches', 'remote/delete-branch', { remote, names }, done))) return;
+      }
+    },
   );
 }
 
@@ -423,6 +435,68 @@ export function fastForward(br: RepoBranch): void {
     { branch: br.name, to: br.upstream },
     `Fast-forwarded ${br.name} to ${br.upstream}.`,
   );
+}
+
+/** What fast-forwarding would move: branches that are only behind, and not
+ * checked out in another worktree. */
+export const canFastForward = (br: RepoBranch): boolean => !!br.upstream && !br.gone && br.behind > 0 && br.ahead === 0 && !br.worktree;
+
+export function fastForwardAll(list: RepoBranch[]): void {
+  void repo.write(
+    'Fast-forward',
+    'branch/ff',
+    { branches: list.map((x) => x.name) },
+    `Fast-forwarded ${list.length === 1 ? list[0]?.name : plural(list.length, 'branch', 'branches')}.`,
+  );
+}
+
+/** Pushes several branches, each to the one it tracks; those that track
+ * none go to one remote, under their own names, and track that. */
+export function pushBranches(list: RepoBranch[]): void {
+  if (!remotes().length) {
+    repo.say('This repo has no remotes. Add one to push.');
+    return;
+  }
+  const what = plural(list.length, 'branch', 'branches');
+  const fresh = list.filter((x) => !onRemote(x.upstream));
+  const places = (v: Values): { branch: string; remote: string; to: string; track: boolean }[] =>
+    list.map((x) => {
+      const up = onRemote(x.upstream);
+      return { branch: x.name, remote: up?.remote ?? s(v, 'remote'), to: up?.branch ?? x.name, track: !up };
+    });
+  repo.ask({
+    title: `Push ${what}`,
+    fields: [
+      ...(fresh.length
+        ? [
+            {
+              kind: 'select',
+              id: 'remote',
+              label: `${fresh.map((x) => x.name).join(', ')} to`,
+              value: defaultRemote(),
+              options: remotes().map((r) => ({ value: r, label: r })),
+              help: 'Not on a remote yet. From then on it’s tracked there.',
+            } as Field,
+          ]
+        : []),
+      {
+        kind: 'code',
+        id: 'places',
+        label: 'What goes where',
+        text: (v) =>
+          places(v)
+            .map((x, i) => {
+              const n = list[i]?.ahead ?? 0;
+              return `${x.branch} → ${x.remote}/${x.to}${x.track ? ' (new)' : n ? ` (${plural(n, 'commit')})` : ' (nothing new)'}`;
+            })
+            .join('\n'),
+      },
+    ],
+    submit: () => `Push ${what}`,
+    run: async (v) => {
+      await repo.write('Push', 'push/branches', { branches: places(v) }, `Pushed ${what}.`);
+    },
+  });
 }
 
 /** Checks out a branch by name; a remote branch gets a local branch that
@@ -478,16 +552,30 @@ export function newTag(at?: string): void {
         { name, at: s(v, 'at').trim(), message: message || null, sign: b(v, 'sign') },
         `Tagged ${name}.`,
       );
-      if (r && b(v, 'push')) pushTag(name, true);
+      if (r && b(v, 'push')) await repo.write('Push tag', 'tag/push', { remote: defaultRemote(), names: [name] }, `Pushed ${name} to ${defaultRemote()}.`);
     },
   });
 }
 
-export function pushTag(name: string, now = false): void {
-  const run = (): Promise<unknown> =>
-    repo.write('Push tag', 'push', { remote: defaultRemote(), branch: `refs/tags/${name}`, to: `refs/tags/${name}`, force: 'no' }, `Pushed ${name} to ${defaultRemote()}.`);
-  if (now) void run();
-  else repo.confirm(`Push ${name}`, `Push the tag ${name} to ${defaultRemote()}?`, `Push ${name}`, run, false);
+export function pushTags(names: string[]): void {
+  const rs = remotes();
+  if (!rs.length) {
+    repo.say('This repo has no remotes. Add one to push.');
+    return;
+  }
+  const what = names.length === 1 ? names[0] : plural(names.length, 'tag');
+  repo.ask({
+    title: `Push ${what}`,
+    fields: [
+      { kind: 'note', id: 'why', text: `Push ${names.join(', ')}? A tag the remote has already, on another commit, is refused.` },
+      { kind: 'select', id: 'remote', label: 'To', value: defaultRemote(), options: rs.map((r) => ({ value: r, label: r })) },
+    ],
+    submit: (v) => `Push ${what} to ${s(v, 'remote')}`,
+    run: async (v) => {
+      const remote = s(v, 'remote');
+      await repo.write('Push tags', 'tag/push', { remote, names }, `Pushed ${what} to ${remote}.`);
+    },
+  });
 }
 
 export function deleteTags(names: string[]): void {
@@ -497,10 +585,17 @@ export function deleteTags(names: string[]): void {
   repo.ask({
     title: `Delete ${what}`,
     fields: [
-      { kind: 'note', id: 'why', text: `Delete ${what} from this repo?` },
+      {
+        kind: 'note',
+        id: 'why',
+        text: (v) =>
+          b(v, 'remote')
+            ? `Delete ${names.join(', ')} here and on ${defaultRemote()}? Braid can undo the deletion here, not on ${defaultRemote()}.`
+            : `Delete ${names.join(', ')} from this repo? Braid can undo this.`,
+      },
       ...(rs.length ? [{ kind: 'check', id: 'remote', label: `Also delete on ${defaultRemote()}`, value: false } as Field] : []),
     ],
-    submit: () => `Delete ${what}`,
+    submit: (v) => `Delete ${what}${b(v, 'remote') ? ` here and on ${defaultRemote()}` : ''}`,
     danger: true,
     run: async (v) => {
       await repo.write('Delete tag', 'tag/delete', { names, remote: b(v, 'remote') ? defaultRemote() : null }, `Deleted ${what}.`);
@@ -759,10 +854,11 @@ export function stashApply(index: number, pop: boolean): void {
   });
 }
 
-export function stashDrop(indexes: number[]): void {
-  const what = indexes.length === 1 ? `stash@{${indexes[0]}}` : plural(indexes.length, 'stash', 'stashes');
-  repo.confirm(`Drop ${what}`, `Drop ${what}? Braid can undo this.`, `Drop ${what}`, () =>
-    repo.write('Drop stash', 'stash/drop', { indexes }, `Dropped ${what}.`),
+export function stashDrop(list: Stash[]): void {
+  if (!list.length) return;
+  const what = list.length === 1 ? `stash@{${list[0]?.index}}` : plural(list.length, 'stash', 'stashes');
+  repo.confirm(`Drop ${what}`, `Drop ${list.map((x) => x.message || `stash@{${x.index}}`).join(', ')}? Braid can undo this.`, `Drop ${what}`, () =>
+    repo.write('Drop stash', 'stash/drop', { indexes: list.map((x) => x.index), shas: list.map((x) => x.sha) }, `Dropped ${what}.`),
   );
 }
 

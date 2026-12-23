@@ -30,6 +30,30 @@ pub struct PushOpts {
     pub set_upstream: bool,
 }
 
+/// One of several branches to push.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct BranchPush {
+    pub branch: String,
+    pub remote: String,
+    /// Its name there.
+    pub to: String,
+    /// Track it afterwards.
+    #[serde(default)]
+    pub track: bool,
+}
+
+/// What a porcelain push line means: `<refs>\t[rejected] (fetch first)`.
+fn why_refused(rest: &str) -> String {
+    let said = rest.split('\t').next_back().unwrap_or(rest);
+    if said.contains("(fetch first)") || said.contains("(non-fast-forward)") {
+        return "it has commits this one doesn't. Pull first, then push again".into();
+    }
+    match said.split_once('(') {
+        Some((_, reason)) => reason.trim_end_matches(')').to_string(),
+        None => said.to_string(),
+    }
+}
+
 fn plain(word: &str, what: &str) -> Result<()> {
     if word.is_empty() || word.starts_with('-') || word.contains(char::is_whitespace) {
         return Err(Error::Invalid(format!("{word} isn't a valid {what}.")));
@@ -204,6 +228,88 @@ impl Repo {
         self.outcome(out.text)
     }
 
+    /// Pushes branches, each to its own place, never forced. When a remote
+    /// refuses some, the others have gone and the error says which.
+    pub fn push_branches(&self, pushes: &[BranchPush], live: Live<'_>) -> Result<Outcome> {
+        if pushes.is_empty() {
+            return Err(Error::Invalid("No branch named.".into()));
+        }
+        for p in pushes {
+            self.check_remote(&p.remote)?;
+            self.check_branch_name(&p.branch)?;
+            self.check_branch_name(&p.to)?;
+        }
+        // git takes one remote at a time, and --set-upstream for all it's
+        // given or none.
+        let mut groups: Vec<(&str, bool)> = Vec::new();
+        for p in pushes {
+            if !groups.contains(&(&p.remote, p.track)) {
+                groups.push((&p.remote, p.track));
+            }
+        }
+        let (mut text, mut went, mut refused) = (String::new(), Vec::new(), Vec::new());
+        for (remote, track) in groups {
+            let these: Vec<&BranchPush> = pushes
+                .iter()
+                .filter(|p| p.remote == remote && p.track == track)
+                .collect();
+            let mut args: Vec<String> =
+                vec!["push".into(), "--progress".into(), "--porcelain".into()];
+            if track {
+                args.push("--set-upstream".into());
+            }
+            args.push(remote.to_string());
+            args.extend(
+                these
+                    .iter()
+                    .map(|p| format!("refs/heads/{}:refs/heads/{}", p.branch, p.to)),
+            );
+            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+            let out = self.exec(
+                &argv,
+                Exec {
+                    live,
+                    ..Exec::default()
+                },
+            )?;
+            if out.cancelled {
+                return Err(Error::Cancelled);
+            }
+            text.push_str(&out.text);
+            let answer = String::from_utf8_lossy(&out.stdout).into_owned();
+            for p in these {
+                let spec = format!("refs/heads/{}:refs/heads/{}", p.branch, p.to);
+                let line = answer.lines().find_map(|l| {
+                    l.split_once('\t')
+                        .filter(|(_, r)| r.split('\t').next() == Some(&spec))
+                });
+                match line {
+                    Some((flag, _)) if flag != "!" => went.push(p.branch.as_str()),
+                    Some((_, rest)) => refused.push(format!(
+                        "{remote}/{} didn't take {}: {}.",
+                        p.to,
+                        p.branch,
+                        why_refused(rest)
+                    )),
+                    None => refused.push(format!(
+                        "{} didn't get to {remote}: {}",
+                        p.branch,
+                        out.text.trim()
+                    )),
+                }
+            }
+        }
+        if !refused.is_empty() {
+            let sent = if went.is_empty() {
+                String::new()
+            } else {
+                format!("Pushed {}. ", went.join(", "))
+            };
+            return Err(Error::Invalid(format!("{sent}{}", refused.join(" "))));
+        }
+        self.outcome(text)
+    }
+
     /// Pushes tags by name.
     pub fn push_tags(&self, remote: &str, names: &[String], live: Live<'_>) -> Result<Outcome> {
         self.check_remote(remote)?;
@@ -223,33 +329,48 @@ impl Repo {
         self.outcome(out.text)
     }
 
-    /// Deletes branches or tags on a remote.
-    pub fn delete_remote_refs(
+    /// Deletes tags on a remote. One it doesn't have stops nothing.
+    pub fn delete_remote_tags(
         &self,
         remote: &str,
-        refs: &[String],
-        tags: bool,
+        names: &[String],
         live: Live<'_>,
     ) -> Result<Outcome> {
         self.check_remote(remote)?;
-        if refs.is_empty() {
-            return Err(Error::Invalid("Nothing named.".into()));
+        if names.is_empty() {
+            return Err(Error::Invalid("No tag named.".into()));
         }
-        let full: Vec<String> = refs
-            .iter()
-            .map(|r| {
-                plain(r, "name")?;
-                Ok(if tags {
-                    format!(":refs/tags/{r}")
-                } else {
-                    format!(":refs/heads/{r}")
-                })
-            })
-            .collect::<Result<_>>()?;
-        let mut args = vec!["push", "--progress", remote];
-        args.extend(full.iter().map(String::as_str));
-        let out = self.exec_checked(&args, live)?;
+        let mut args = vec!["push".to_string(), "--progress".into(), remote.to_string()];
+        for n in names {
+            plain(n, "tag name")?;
+            args.push(format!(":refs/tags/{n}"));
+        }
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.exec_checked(&argv, live)?;
         self.outcome(out.text)
+    }
+
+    /// Deletes branches on a remote: all of them, or none when one has
+    /// changed since the last fetch.
+    pub fn delete_remote_branches(
+        &self,
+        remote: &str,
+        names: &[String],
+        live: Live<'_>,
+    ) -> Result<Outcome> {
+        if names.is_empty() {
+            return Err(Error::Invalid("No branch named.".into()));
+        }
+        let known = self.remote_branches()?;
+        let mut refs = Vec::new();
+        for n in names {
+            let Some(b) = known.iter().find(|b| b.remote == remote && b.name == *n) else {
+                return Err(Error::Invalid(format!("There is no {remote}/{n}.")));
+            };
+            refs.push((b.name.clone(), Some(b.sha.clone()), None));
+        }
+        let text = self.push_seen(remote, &refs, live)?;
+        self.outcome(text)
     }
 
     /// Renames a branch here and `there`, the branch on a remote it tracks

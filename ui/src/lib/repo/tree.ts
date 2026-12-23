@@ -179,7 +179,8 @@ export function sidebar({ refs, changes, filter, lfs = null, flow = null }: Side
   );
   const stashes = refs.stashes.map(
     (s): TreeNode => ({
-      id: `s:${s.index}`,
+      // The commit too: an index names another stash once one is added.
+      id: `s:${s.index}:${s.sha}`,
       label: s.message || `stash@{${s.index}}`,
       kind: 'stash',
       level: 2,

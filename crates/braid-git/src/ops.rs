@@ -655,37 +655,63 @@ impl Repo {
         to: Option<&str>,
         live: Live<'_>,
     ) -> Result<Outcome> {
-        self.check_branch_name(branch)?;
+        self.fast_forward(&[(branch, to)], live)
+    }
+
+    /// Moves branches forward to their upstreams: all of them, or none when
+    /// one can't.
+    pub fn fast_forward_all(&self, names: &[String], live: Live<'_>) -> Result<Outcome> {
+        let moves: Vec<_> = names.iter().map(|n| (n.as_str(), None)).collect();
+        self.fast_forward(&moves, live)
+    }
+
+    fn fast_forward(&self, moves: &[(&str, Option<&str>)], live: Live<'_>) -> Result<Outcome> {
         let branches = self.branches()?;
-        let Some(b) = branches.iter().find(|b| b.name == branch) else {
-            return Err(Error::Invalid(format!("There is no branch {branch}.")));
-        };
-        let target = match to {
-            Some(t) => t.to_string(),
-            None => b
-                .upstream
-                .clone()
-                .ok_or_else(|| Error::Invalid(format!("{branch} has no upstream.")))?,
-        };
-        let sha = self.commit_sha(&target)?;
-        if !self.is_ancestor(&b.sha, &sha)? {
-            return Err(Error::Invalid(format!(
-                "{branch} can't fast-forward to {target}: they have diverged."
-            )));
+        let (mut refs, mut here) = (Vec::new(), None);
+        for (branch, to) in moves {
+            self.check_branch_name(branch)?;
+            let Some(b) = branches.iter().find(|b| b.name == *branch) else {
+                return Err(Error::Invalid(format!("There is no branch {branch}.")));
+            };
+            let target = to
+                .map(str::to_string)
+                .or_else(|| b.upstream.clone())
+                .ok_or_else(|| Error::Invalid(format!("{branch} has no upstream.")))?;
+            let sha = self.commit_sha(&target)?;
+            if !self.is_ancestor(&b.sha, &sha)? {
+                return Err(Error::Invalid(format!(
+                    "{branch} can't fast-forward to {target}: they have diverged."
+                )));
+            }
+            if b.worktree.is_some() {
+                return Err(Error::Invalid(format!(
+                    "{branch} is checked out in another worktree; update it there."
+                )));
+            }
+            if b.current {
+                here = Some(sha);
+            } else {
+                refs.push((
+                    format!("refs/heads/{branch}"),
+                    Some(sha),
+                    Some(b.sha.clone()),
+                ));
+            }
         }
-        if b.worktree.is_some() {
-            return Err(Error::Invalid(format!(
-                "{branch} is checked out in another worktree; update it there."
-            )));
+        // The one checked out first: local changes can stop it.
+        let mut text = String::new();
+        if let Some(sha) = here {
+            text = self
+                .write_checked(&["merge", "--ff-only", &sha], None, live)?
+                .text;
         }
-        let out = if b.current {
-            self.write_checked(&["merge", "--ff-only", &sha], None, live)?
-        } else {
-            let r = format!("refs/heads/{branch}");
-            let msg = format!("fast-forward to {target}");
-            self.write_checked(&["update-ref", "-m", &msg, &r, &sha, &b.sha], None, live)?
-        };
-        self.done(out)
+        self.update_refs(&refs, "fast-forward")?;
+        Ok(Outcome {
+            ok: true,
+            output: text,
+            conflicts: Vec::new(),
+            sha: self.head()?.sha,
+        })
     }
 
     // Tags -------------------------------------------------------------

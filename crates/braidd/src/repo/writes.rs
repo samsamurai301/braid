@@ -15,7 +15,7 @@ use braid_git::ops::{
     StashOpts, Take,
 };
 use braid_git::rebase::{RebaseOpts, Step, StepAction};
-use braid_git::remote::{Force, PushOpts};
+use braid_git::remote::{BranchPush, Force, PushOpts};
 use braid_git::run::Live;
 use serde::Deserialize;
 use serde_json::json;
@@ -413,8 +413,6 @@ pub struct NamesIn {
     names: Vec<String>,
     #[serde(default)]
     force: bool,
-    #[serde(default)]
-    remote: Option<String>,
     /// The branches on remotes that these track (`origin/feat`), to delete
     /// too.
     #[serde(default)]
@@ -428,20 +426,6 @@ pub async fn branch_delete(
     Json(b): Json<NamesIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
-    // With a remote, the names are branches on it.
-    if let Some(remote) = b.remote.clone().filter(|r| !r.is_empty()) {
-        let title = format!(
-            "Delete {} on {remote}",
-            plural(b.names.len(), "branch", "branches")
-        );
-        return run_write(
-            app,
-            t,
-            w(title, "git push --delete", Plan::None),
-            move |r, live| r.delete_remote_refs(&remote, &b.names, false, live),
-        )
-        .await;
-    }
     let title = match b.names.as_slice() {
         [one] => format!("Delete branch {one}"),
         many => format!("Delete {} branches", many.len()),
@@ -490,9 +474,14 @@ pub async fn branch_upstream(
 
 #[derive(Deserialize)]
 pub struct FfIn {
+    /// One branch, to `to` or its upstream.
+    #[serde(default)]
     branch: String,
     #[serde(default)]
     to: Option<String>,
+    /// Several, each to its upstream.
+    #[serde(default)]
+    branches: Vec<String>,
 }
 
 pub async fn branch_ff(
@@ -502,6 +491,19 @@ pub async fn branch_ff(
     Json(b): Json<FfIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
+    if !b.branches.is_empty() {
+        let title = format!(
+            "Fast-forward {}",
+            plural(b.branches.len(), "branch", "branches")
+        );
+        return run_write(
+            app,
+            t,
+            w(title, "git merge --ff-only", Plan::Repo),
+            move |r, live| r.fast_forward_all(&b.branches, live),
+        )
+        .await;
+    }
     let branch = b.branch.clone();
     let current = match peek(&t, move |r| {
         Ok(r.head()?.branch.as_deref() == Some(branch.as_str()))
@@ -571,11 +573,19 @@ pub async fn tag_create(
     .await
 }
 
+#[derive(Deserialize)]
+pub struct TagsIn {
+    names: Vec<String>,
+    /// Delete them on this remote too.
+    #[serde(default)]
+    remote: Option<String>,
+}
+
 pub async fn tag_delete(
     State(app): State<Arc<AppState>>,
     ids: Ids,
     Query(at): Query<At>,
-    Json(b): Json<NamesIn>,
+    Json(b): Json<TagsIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
     let title = match b.names.as_slice() {
@@ -584,12 +594,44 @@ pub async fn tag_delete(
     };
     let plan = Plan::Refs(b.names.iter().map(|n| format!("refs/tags/{n}")).collect());
     run_write(app, t, w(title, "git tag -d", plan), move |r, live| {
+        // The remote first: when it can't be reached, they stay here too.
+        let there = match b.remote.filter(|p| !p.is_empty()) {
+            Some(remote) => r.delete_remote_tags(&remote, &b.names, live)?.output,
+            None => String::new(),
+        };
         let mut out = r.tag_delete(&b.names, live)?;
-        if let Some(remote) = b.remote.filter(|p| !p.is_empty()) {
-            let gone = r.delete_remote_refs(&remote, &b.names, true, live)?;
-            out.output.push_str(&gone.output);
-        }
+        out.output.insert_str(0, &there);
         Ok(out)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct BranchesPushIn {
+    branches: Vec<BranchPush>,
+}
+
+pub async fn push_branches(
+    State(app): State<Arc<AppState>>,
+    ids: Ids,
+    Query(at): Query<At>,
+    Json(b): Json<BranchesPushIn>,
+) -> Response {
+    let t = resolve!(app, ids, at);
+    let title = format!("Push {}", plural(b.branches.len(), "branch", "branches"));
+    let new: Vec<&str> = b
+        .branches
+        .iter()
+        .filter(|p| p.track)
+        .map(|p| p.branch.as_str())
+        .collect();
+    let plan = if new.is_empty() {
+        Plan::None
+    } else {
+        Plan::Config(Some(format!("Track where {} went", new.join(", "))))
+    };
+    run_write(app, t, w(title, "git push", plan), move |r, live| {
+        r.push_branches(&b.branches, live)
     })
     .await
 }
@@ -923,6 +965,10 @@ pub async fn stash_apply(
 #[derive(Deserialize)]
 pub struct StashDropIn {
     indexes: Vec<u32>,
+    /// The commits these were when they were picked: a stash made since
+    /// moves every index.
+    #[serde(default)]
+    shas: Vec<String>,
 }
 
 pub async fn stash_drop(
@@ -937,7 +983,23 @@ pub async fn stash_drop(
         app,
         t,
         w(title, "git stash drop", Plan::StashList),
-        move |r, live| r.stash_drop(&b.indexes, live),
+        move |r, live| {
+            if !b.shas.is_empty() {
+                let now = r.stash_list()?;
+                let same = b.indexes.len() == b.shas.len()
+                    && b.indexes
+                        .iter()
+                        .zip(&b.shas)
+                        .all(|(i, sha)| now.iter().any(|s| s.index == *i && s.sha == *sha));
+                if !same {
+                    return Err(braid_git::Error::Invalid(
+                        "The stashes have changed since, so nothing was dropped. Look again."
+                            .into(),
+                    ));
+                }
+            }
+            r.stash_drop(&b.indexes, live)
+        },
     )
     .await
 }
@@ -1127,7 +1189,7 @@ pub async fn remote_delete_branch(
         app,
         t,
         w(title, "git push --delete", Plan::None),
-        move |r, live| r.delete_remote_refs(&b.remote, &b.names, false, live),
+        move |r, live| r.delete_remote_branches(&b.remote, &b.names, live),
     )
     .await
 }

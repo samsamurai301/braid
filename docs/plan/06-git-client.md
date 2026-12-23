@@ -278,6 +278,8 @@ interface WriteResult {
 }
 ```
 
+A page may pick the activity's ID and send it as the `x-braid-activity` header (letters, digits and dashes, 4 to 64), so it can cancel a write before that has answered; a cancelled write answers 409 with `cancelled: true`.
+
 Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with `{ error }`; git failures answer 500 with `{ error, output, activity }`. Names are checked with `git check-ref-format`, revisions are resolved to SHAs before use, and paths always follow `--`, so nothing a person types can become a git option.
 
 | Route | Body |
@@ -286,17 +288,18 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `lines` | `{ path, from: 'work'|'index', action: 'stage'|'unstage'|'discard', key, lines: [hunk, line][] }` |
 | `commit` | `{ message, amend?, signoff?, sign?: bool|null, no_verify?, allow_empty? }` |
 | `checkout` | `{ rev, create?: string, track?: bool }` |
-| `branch/create`, `branch/rename`, `branch/delete`, `branch/upstream`, `branch/ff` | `{ name, at, checkout? }`, `{ from, to, on_remote?: "origin/feat" }`, `{ names, force?, on_remotes?: ["origin/feat"] }` (with the branches they track on remotes, refused when one changed since the last fetch or another branch tracks it; all of them or none; 409 with `unmerged: { name, commits }[]` when some have commits no other branch has), `{ branch, upstream: string|null }`, `{ branch, to? }` |
-| `tag/create`, `tag/delete` | `{ name, at, message?, sign? }`, `{ names }` |
+| `branch/create`, `branch/rename`, `branch/delete`, `branch/upstream`, `branch/ff` | `{ name, at, checkout? }`, `{ from, to, on_remote?: "origin/feat" }`, `{ names, force?, on_remotes?: ["origin/feat"] }` (with the branches they track on remotes, refused when one changed since the last fetch or another branch tracks it; all of them or none; 409 with `unmerged: { name, commits }[]` when some have commits no other branch has), `{ branch, upstream: string|null }`, `{ branch, to? }` or `{ branches }` (each to its upstream, all or none) |
+| `tag/create`, `tag/delete`, `tag/push` | `{ name, at, message?, sign? }`, `{ names, remote? }` (on the remote first), `{ remote, names }` |
 | `merge` | `{ rev, ff: 'auto'|'no'|'only', squash?, no_commit?, message? }` |
 | `rebase` | `{ onto, steps?: Step[], autostash?, update_refs?, autosquash? }` |
 | `cherry-pick`, `revert` | `{ shas, x?, mainline?, no_commit? }` |
 | `reset`, `reset-file` | `{ to, mode: 'soft'|'mixed'|'hard' }`, `{ path, rev }` |
-| `stash/push`, `stash/apply`, `stash/drop` | `{ message?, paths?, untracked?, keep_index? }`, `{ index, pop?, reinstate_index? }`, `{ indexes }` |
+| `stash/push`, `stash/apply`, `stash/drop` | `{ message?, paths?, untracked?, keep_index? }`, `{ index, pop?, reinstate_index? }`, `{ indexes, shas? }` (with `shas`, refused when an index names another stash by now) |
 | `op` | `{ action: 'continue'|'skip'|'abort', message? }` |
 | `resolve` | `{ path, take?: 'ours'|'theirs', content?: string, delete?: bool }` |
-| `remote/add`, `remote/edit`, `remote/remove` | `{ name, url }`, `{ name, new_name?, url?, push_url? }`, `{ name }` |
+| `remote/add`, `remote/edit`, `remote/remove`, `remote/delete-branch` | `{ name, url }`, `{ name, new_name?, url?, push_url? }`, `{ name }`, `{ remote, names }` (all or none, refused when one changed since the last fetch) |
 | `fetch`, `pull`, `push` | `{ remote?, prune?, tags? }`, `{ remote?, branch?, rebase?, autostash? }`, `{ remote, branch, to?, force: 'no'|'lease'|'force', tags?, set_upstream? }` |
+| `push/branches` | `{ branches: { branch, remote, to, track? }[] }` (never forced; when a remote refuses one, the error names it and those that went) |
 | `bisect` | `{ action: 'start'|'good'|'bad'|'skip'|'reset', rev? }` |
 | `ignore` | `{ pattern, where: 'gitignore'|'exclude' }` |
 | `undo` | `{ id }` |

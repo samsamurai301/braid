@@ -166,6 +166,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/fetch"), post(writes::fetch))
         .route(&format!("{r}/pull"), post(writes::pull))
         .route(&format!("{r}/push"), post(writes::push))
+        .route(&format!("{r}/push/branches"), post(writes::push_branches))
         .route(&format!("{r}/bisect"), post(writes::bisect))
         .route(&format!("{r}/ignore"), post(writes::ignore))
         .route(&format!("{r}/patch/apply"), post(writes::patch_apply))

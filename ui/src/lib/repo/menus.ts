@@ -7,6 +7,7 @@ import * as ex from './extras.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
 import { plural, short } from './text.ts';
 import type { Branch, CommandOn, FlowKind, LogCommit, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
+import type { TreeNode } from './tree.ts';
 import { app } from '../app.svelte.ts';
 
 const sep: MenuItem = { separator: true };
@@ -151,7 +152,7 @@ export function remoteBranchMenu(rb: RemoteBranch): MenuItem[] {
         app.newWorktree();
       },
     },
-    { label: `Delete ${rb.full} on ${rb.remote}…`, run: () => act.deleteRemoteBranch(rb), danger: true },
+    { label: `Delete ${rb.full} on ${rb.remote}…`, run: () => act.deleteRemoteBranches([rb]), danger: true },
     sep,
     { label: 'Copy name', run: () => void copy(rb.full, 'the branch name') },
   ];
@@ -163,11 +164,57 @@ export function tagMenu(t: Tag): MenuItem[] {
     { label: `Check out ${t.name}`, run: () => act.checkoutCommit(t.sha) },
     { label: `Merge ${t.name} into ${current()}`, run: () => act.merge(t.name) },
     sep,
-    { label: `Push ${t.name}…`, run: () => act.pushTag(t.name) },
+    { label: `Push ${t.name}…`, run: () => act.pushTags([t.name]) },
     { label: `Delete ${t.name}…`, run: () => act.deleteTags([t.name]), danger: true },
     sep,
     { label: 'Copy name', run: () => void copy(t.name, 'the tag name') },
   ];
+}
+
+/** Several rows of one kind picked in the sidebar: what can be done with
+ * all of them, with how many of them that is. */
+export function pickedMenu(rows: TreeNode[]): MenuItem[] {
+  const list = rows.map((r) => r.data);
+  const branches = list.flatMap((d) => (d.kind === 'branch' ? [d.branch] : []));
+  const there = list.flatMap((d) => (d.kind === 'remote-branch' ? [d.branch] : []));
+  const tags = list.flatMap((d) => (d.kind === 'tag' ? [d.tag.name] : []));
+  const stashes = list.flatMap((d) => (d.kind === 'stash' ? [d.stash] : []));
+  if (branches.length) {
+    const forward = branches.filter(act.canFastForward);
+    const here = branches.some((b) => b.current);
+    return [
+      { label: 'Show only their commits', run: () => repo.setQuery({ scope: 'refs', refs: branches.map((b) => b.name) }) },
+      sep,
+      { label: `Push ${plural(branches.length, 'branch', 'branches')}…`, run: () => act.pushBranches(branches) },
+      {
+        label: forward.length ? `Fast-forward ${plural(forward.length, 'branch', 'branches')}` : 'None can fast-forward',
+        disabled: !forward.length,
+        run: () => act.fastForwardAll(forward),
+      },
+      sep,
+      {
+        label: here ? 'Can’t delete the branch you’re on' : `Delete ${plural(branches.length, 'branch', 'branches')}…`,
+        disabled: here,
+        danger: true,
+        run: () => act.deleteBranches(branches.map((b) => b.name)),
+      },
+    ];
+  }
+  if (there.length) {
+    return [
+      { label: 'Show only their commits', run: () => repo.setQuery({ scope: 'refs', refs: there.map((b) => b.full) }) },
+      sep,
+      { label: `Delete ${there.length} remote branches…`, run: () => act.deleteRemoteBranches(there), danger: true },
+    ];
+  }
+  if (tags.length) {
+    return [
+      { label: `Push ${plural(tags.length, 'tag')}…`, run: () => act.pushTags(tags) },
+      sep,
+      { label: `Delete ${plural(tags.length, 'tag')}…`, run: () => act.deleteTags(tags), danger: true },
+    ];
+  }
+  return [{ label: `Drop ${plural(stashes.length, 'stash', 'stashes')}…`, run: () => act.stashDrop(stashes), danger: true }];
 }
 
 export function stashMenu(s: Stash): MenuItem[] {
@@ -177,7 +224,7 @@ export function stashMenu(s: Stash): MenuItem[] {
     { label: 'Pop (apply and drop)', run: () => act.stashApply(s.index, true) },
     { label: 'Rename…', run: () => ex.renameStash(s.index, s.message) },
     sep,
-    { label: 'Drop…', run: () => act.stashDrop([s.index]), danger: true },
+    { label: 'Drop…', run: () => act.stashDrop([s]), danger: true },
   ];
 }
 

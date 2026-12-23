@@ -193,3 +193,201 @@ async fn nothing_goes_when_the_remote_moved_or_another_branch_tracks_it() {
     assert_eq!(there(&bare, "heads"), "feat someone's\nmain second");
     assert!(d.at("feat").is_some(), "it stays here too");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_branches_are_pushed_each_to_its_own_place() {
+    let d = Daemon::start().await;
+    let (origin, fork) = (d.origin(), d.remote("fork"));
+    d.git(&["branch", "fresh"]);
+    d.git(&["branch", "one"]);
+    d.git(&["push", "-qu", "fork", "one:elsewhere"]);
+    d.git(&["switch", "-q", "one"]);
+    d.commit("a.ts", "1\n", "more of one");
+    d.git(&["switch", "-q", "main"]);
+    let done = d
+        .ok(
+            "push/branches",
+            json!({ "branches": [
+                { "branch": "one", "remote": "fork", "to": "elsewhere", "track": false },
+                { "branch": "fresh", "remote": "origin", "to": "fresh", "track": true },
+            ] }),
+        )
+        .await;
+    assert_eq!(there(&fork, "heads"), "elsewhere more of one\nmain second");
+    assert_eq!(there(&origin, "heads"), "fresh second\nmain second");
+    assert_eq!(tracks(&d, "fresh"), "origin/fresh");
+    assert_eq!(tracks(&d, "one"), "fork/elsewhere");
+    assert!(done["undo"].is_string(), "what fresh tracks can be undone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_refused_for_one_branch_says_which_went() {
+    let d = Daemon::start().await;
+    let bare = d.origin();
+    for b in ["one", "two"] {
+        d.git(&["branch", b]);
+        d.git(&["push", "-qu", "origin", b]);
+    }
+    someone_pushes(&d, &bare, "two");
+    for b in ["one", "two"] {
+        d.git(&["switch", "-q", b]);
+        d.commit(&format!("{b}.ts"), "1\n", &format!("more of {b}"));
+    }
+    let (status, v) = d
+        .post(
+            "push/branches",
+            json!({ "branches": [
+                { "branch": "one", "remote": "origin", "to": "one", "track": false },
+                { "branch": "two", "remote": "origin", "to": "two", "track": false },
+            ] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let why = v["error"].as_str().unwrap();
+    assert!(
+        why.contains("Pushed one.") && why.contains("origin/two"),
+        "{why}"
+    );
+    assert_eq!(
+        there(&bare, "heads"),
+        "main second\none more of one\ntwo someone's"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_branches_fast_forward_together_or_not_at_all() {
+    let d = Daemon::start().await;
+    d.origin();
+    for b in ["one", "two", "split"] {
+        d.git(&["switch", "-qc", b]);
+        d.commit(&format!("{b}.ts"), "1\n", b);
+        d.git(&["push", "-qu", "origin", b]);
+        d.git(&["reset", "-q", "--hard", "HEAD~"]);
+    }
+    d.commit("other.ts", "1\n", "not on origin");
+    d.git(&["switch", "-q", "one"]);
+    let before = d.git(&["for-each-ref", "refs/heads"]);
+    let (status, v) = d
+        .post("branch/ff", json!({ "branches": ["one", "two", "split"] }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v["error"].as_str().unwrap().contains("split"), "{v}");
+    assert_eq!(d.git(&["for-each-ref", "refs/heads"]), before);
+
+    d.ok("branch/ff", json!({ "branches": ["one", "two"] }))
+        .await;
+    assert_eq!(d.tip("one"), d.tip("origin/one"));
+    assert_eq!(d.tip("two"), d.tip("origin/two"));
+    assert!(
+        d.web.join("one.ts").exists(),
+        "the one checked out, on disk"
+    );
+    d.undo("Fast-forward 2 branches").await;
+    assert_eq!(d.git(&["for-each-ref", "refs/heads"]), before);
+    assert_eq!(d.dirt(), "");
+    // One, to a place of its own.
+    d.ok("branch/ff", json!({ "branch": "two", "to": "origin/two" }))
+        .await;
+    assert_eq!(d.tip("two"), d.tip("origin/two"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tags_are_pushed_and_deleted_together() {
+    let d = Daemon::start().await;
+    let bare = d.origin();
+    d.ok(
+        "tag/create",
+        json!({ "name": "v1", "at": "HEAD~", "message": "One", "sign": false }),
+    )
+    .await;
+    for t in ["v2", "v3"] {
+        d.ok(
+            "tag/create",
+            json!({ "name": t, "at": "HEAD", "message": null, "sign": false }),
+        )
+        .await;
+    }
+    assert_eq!(d.git(&["cat-file", "-t", "v1"]), "tag");
+    d.ok(
+        "tag/push",
+        json!({ "remote": "origin", "names": ["v1", "v2"] }),
+    )
+    .await;
+    assert_eq!(there(&bare, "tags"), "v1 One\nv2 second");
+    // v3 was never pushed: that stops nothing.
+    d.ok(
+        "tag/delete",
+        json!({ "names": ["v1", "v2", "v3"], "remote": "origin" }),
+    )
+    .await;
+    assert_eq!(
+        (there(&bare, "tags"), d.git(&["tag"])),
+        (String::new(), String::new())
+    );
+    d.undo("Delete 3 tags").await;
+    assert_eq!(d.git(&["tag"]), "v1\nv2\nv3");
+    assert_eq!(there(&bare, "tags"), "");
+
+    // When the remote can't be reached, the tags stay here as well.
+    std::fs::rename(&bare, d.root.join("away.git")).unwrap();
+    let (status, _) = d
+        .post("tag/delete", json!({ "names": ["v1"], "remote": "origin" }))
+        .await;
+    assert!(!status.is_success());
+    assert_eq!(d.git(&["tag"]), "v1\nv2\nv3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_branches_are_deleted_together_as_last_seen() {
+    let d = Daemon::start().await;
+    let bare = d.origin();
+    for b in ["one", "two", "three"] {
+        d.git(&["push", "-q", "origin", &format!("main:{b}")]);
+    }
+    someone_pushes(&d, &bare, "three");
+    let (status, v) = d
+        .post(
+            "remote/delete-branch",
+            json!({ "remote": "origin", "names": ["one", "three"] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v["error"].as_str().unwrap().contains("origin/three"), "{v}");
+    assert_eq!(there(&bare, "heads").lines().count(), 4, "one stays too");
+    d.ok(
+        "remote/delete-branch",
+        json!({ "remote": "origin", "names": ["one", "two"] }),
+    )
+    .await;
+    assert_eq!(there(&bare, "heads"), "main second\nthree someone's");
+    assert_eq!(
+        d.git(&["for-each-ref", "--format=%(refname:short)", "refs/remotes"]),
+        "origin/main\norigin/three"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stashes_are_dropped_only_when_they_are_still_the_ones_shown() {
+    let d = Daemon::start().await;
+    for name in ["one", "two", "three"] {
+        d.write("src/cart.ts", &format!("{name}\n"));
+        d.git(&["stash", "push", "-qm", name]);
+    }
+    let shas = [d.tip("stash@{1}"), d.tip("stash@{2}")];
+    let drop = json!({ "indexes": [1, 2], "shas": shas });
+    // A terminal stashes something: every index moves by one.
+    d.write("src/cart.ts", "four\n");
+    d.git(&["stash", "push", "-qm", "four"]);
+    let (status, _) = d.post("stash/drop", drop).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(d.git(&["stash", "list"]).lines().count(), 4);
+    d.ok(
+        "stash/drop",
+        json!({ "indexes": [3, 2], "shas": [shas[1], shas[0]] }),
+    )
+    .await;
+    assert_eq!(
+        d.git(&["stash", "list", "--format=%gs"]),
+        "On main: four\nOn main: three"
+    );
+}

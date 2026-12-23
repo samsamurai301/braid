@@ -2,8 +2,10 @@
 // each test goes from the menu item to the request braidd gets.
 import { describe, expect, it, vi } from 'vitest';
 import { actionList } from '../src/lib/repo/actions.ts';
-import { branchesMenu, branchMenu } from '../src/lib/repo/menus.ts';
+import { branchesMenu, branchMenu, pickedMenu } from '../src/lib/repo/menus.ts';
+import { pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../src/lib/repo/pick.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
+import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
 import type { UndoEntry } from '../src/lib/repo/types.ts';
 import { branch, client, refs, remote } from './support/client.ts';
 
@@ -198,5 +200,92 @@ describe('undo', () => {
     actionList().find((a) => a.label === 'Show what can be undone')?.run();
     expect(repo.panel).toEqual({ kind: 'undo' });
     expect(actionList().map((a) => a.label)).toContain('Undo the last git action');
+  });
+});
+
+describe('several rows of the sidebar', () => {
+  const remotes = [remote('origin', ['main', 'a', 'b']), remote('fork', ['a'])];
+  const branches = [
+    branch('main', 'abc', { current: true, upstream: 'origin/main' }),
+    branch('a', 'f01', { upstream: 'origin/a', behind: 2 }),
+    branch('b', 'f02', { upstream: 'origin/b', ahead: 1, behind: 1 }),
+    branch('c/d', 'f03'),
+  ];
+  const stashes = [0, 1, 2].map((index) => ({ index, sha: `s${index}`, message: `On main: ${index}`, time: 0 }));
+  const tags = ['v1', 'v2'].map((name) => ({ name, sha: 'f00', annotated: false, message: '', time: 0 }));
+  const rows = (): TreeNode[] => {
+    client.show({ refs: { branches, remotes, stashes, tags } });
+    const all = sidebar({ refs: refs({ branches, remotes, stashes, tags }), changes: 0, filter: '' });
+    return visible(all, new Set(), true);
+  };
+
+  it('are picked one by one or as a range, one kind at a time', () => {
+    const r = rows();
+    // The row you're on comes along with the first pick.
+    expect(togglePick(r, [], 'b:a', 'b:b')).toEqual(['b:a', 'b:b']);
+    expect(togglePick(r, ['b:a', 'b:b'], 'b:b', 'b:a')).toEqual(['b:b']);
+    expect(togglePick(r, ['b:a', 'b:b'], 'b:b', 't:v1')).toEqual(['t:v1']);
+    expect(togglePick(r, [], 'history', 'b:a')).toEqual(['b:a']);
+    expect(togglePick(r, ['b:a'], 'b:a', 'sec:tags')).toEqual(['b:a']);
+    // Folders and other kinds in between are left out.
+    expect(rangePick(r, 'b:c/d', 'b:b')).toEqual(['b:c/d', 'b:a', 'b:b']);
+    expect(rangePick(r, 't:v2', 's:1:s1')).toEqual(['t:v2', 't:v1']);
+    expect(pickAll(r, 'rb:origin/a')).toEqual(['rb:origin/a', 'rb:origin/b', 'rb:origin/main']);
+    // What isn't there to see isn't acted on.
+    expect(pickedRows(visible(sidebar({ refs: refs({ branches }), changes: 0, filter: '' }), new Set(['sec:branches'])), ['b:a', 'b:c/d']).map((x) => x.id)).toEqual(['b:a']);
+    expect(pickedWords(pickedRows(r, ['b:a', 'b:b']))).toBe('2 branches picked');
+  });
+
+  it('push each to its own place, and the new ones where you say', async () => {
+    const r = rows();
+    client.pick(pickedMenu(pickedRows(r, ['b:a', 'b:b', 'b:c/d'])), 'Push 3 branches…');
+    const places = client.field('places');
+    expect(places?.kind === 'code' && typeof places.text === 'function' && places.text(client.values())).toBe(
+      'c/d → origin/c/d (new)\na → origin/a (nothing new)\nb → origin/b (1 commit)',
+    );
+    await client.submit({ remote: 'fork' });
+    expect(client.sent).toEqual([
+      {
+        path: 'push/branches',
+        body: {
+          branches: [
+            { branch: 'c/d', remote: 'fork', to: 'c/d', track: true },
+            { branch: 'a', remote: 'origin', to: 'a', track: false },
+            { branch: 'b', remote: 'origin', to: 'b', track: false },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('fast-forward those that can, and delete unless you’re on one', async () => {
+    const r = rows();
+    client.pick(pickedMenu(pickedRows(r, ['b:a', 'b:b'])), 'Fast-forward 1 branch');
+    expect(client.sent[0]).toEqual({ path: 'branch/ff', body: { branches: ['a'] } });
+    client.pick(pickedMenu(pickedRows(r, ['b:a', 'b:b'])), 'Delete 2 branches…');
+    await client.submit({ remote: true });
+    expect(client.sent[1]?.body).toEqual({ names: ['a', 'b'], force: false, on_remotes: ['origin/a', 'origin/b'] });
+    expect(client.labels(pickedMenu(pickedRows(r, ['b:main', 'b:a'])))).toContain('Can’t delete the branch you’re on');
+  });
+
+  it('of tags, stashes and remote branches go in one request each', async () => {
+    const r = rows();
+    client.pick(pickedMenu(pickedRows(r, ['t:v1', 't:v2'])), 'Push 2 tags…');
+    await client.submit({ remote: 'fork' });
+    client.pick(pickedMenu(pickedRows(r, ['t:v1', 't:v2'])), 'Delete 2 tags…');
+    expect(client.words()).toContain('Delete v2, v1 from this repo?');
+    await client.submit({ remote: true });
+    client.pick(pickedMenu(pickedRows(r, ['s:0:s0', 's:2:s2'])), 'Drop 2 stashes…');
+    await client.submit();
+    client.pick(pickedMenu(pickedRows(r, ['rb:origin/a', 'rb:origin/b', 'rb:fork/a'])), 'Delete 3 remote branches…');
+    expect(client.words()).toContain('Everyone who uses origin and fork loses them there, and Braid can’t undo it.');
+    await client.submit();
+    expect(client.sent).toEqual([
+      { path: 'tag/push', body: { remote: 'fork', names: ['v2', 'v1'] } },
+      { path: 'tag/delete', body: { names: ['v2', 'v1'], remote: 'origin' } },
+      { path: 'stash/drop', body: { indexes: [0, 2], shas: ['s0', 's2'] } },
+      { path: 'remote/delete-branch', body: { remote: 'origin', names: ['a', 'b'] } },
+      { path: 'remote/delete-branch', body: { remote: 'fork', names: ['a'] } },
+    ]);
   });
 });

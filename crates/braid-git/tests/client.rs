@@ -1106,7 +1106,7 @@ fn remotes_fetch_pull_push_and_clone() {
         quiet(),
     )
     .unwrap();
-    repo.delete_remote_refs("origin", &["copy".into()], false, quiet())
+    repo.delete_remote_branches("origin", &["copy".into()], quiet())
         .unwrap();
     assert_eq!(git(bare.path(), &["branch", "--list", "copy"]), "");
     assert!(repo.remote_test("origin", quiet()).unwrap().ok);
