@@ -434,8 +434,8 @@ The map stays home. The Repository view sits beside it, switched from the top ba
 | Opening that repo: the list, then HEAD's commit and its first diff, while the rest of the view loads | Inside the same 150 ms | 92 ms (38, with the rest of the view) |
 | Status, 10,000-file repo | Under 100 ms | 29 ms (1) |
 | Commit details and diff, 1,000 changed lines | Under 100 ms to the first paint | 22 ms (6), and then the paint |
-| Scrolling the commit list | 60 fps: only visible rows are in the page | Not measured: it takes a browser. A test holds the page to the rows in view |
-| Diff of 5,000 lines | Renders in under 200 ms; larger diffs load on request | Read in 10 ms (1). Drawing it isn't measured: it takes a browser. The first 300 rows show at once, the rest a step per frame |
+| Scrolling the commit list | 60 fps: only visible rows are in the page | Not measured in frames. A test holds the page to the rows in view |
+| Diff of 5,000 lines | Renders in under 200 ms; larger diffs load on request | Read in 10 ms (1). The first 200 rows are laid out 80 to 89 ms after the click, inline and side by side; the rest follow a step per frame. On CI's runner, without a graphics card: painted after 186 and 134 ms, all of it after 1.3 and 0.9 s, and scrolling at 14 and 16 ms a frame (median; 95th percentile 42 and 28) |
 | Staging a selection | Under 150 ms round trip | 35 ms (6) |
 | Initial UI download | Still under 500 KB gzipped: the Repository view is its own chunk, loaded when first opened | 210 KB |
 | Daemon overhead per git command | Under 10 ms beyond git's own time | Under 1 ms |

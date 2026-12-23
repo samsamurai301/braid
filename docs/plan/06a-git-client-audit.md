@@ -77,13 +77,28 @@ Missing:
 - [x] **R27** Hunk buttons with names that tell hunks apart. (test: ui `gives every hunk’s buttons a name of their own`)
 - [x] **R28** Open a commit, branch or compare on the map (Changes lens for that range), the first half of "review as a picture". Change stories stay in M4. (test: `a_commit_or_a_branch_shows_on_the_map`, ui `a commit on the map`)
 - [x] **R29** The budgets in `06-git-client.md` are measured on a 100,000-commit repo by a script, and CI fails when a smaller one gets slower. (test: `a_repo_a_tenth_of_the_size_stays_far_within_the_budgets`, `the_budgets_hold_on_a_hundred_thousand_commits`, `a_slow_first_read_is_seen_to_in_the_background_once`, ui `long lists and diffs`, `opening a repo`)
-- [ ] **R30** Drawing a 5,000-line diff in under 200 ms and scrolling at 60 fps are measured in a browser. R29 measures what the daemon does and what the page holds, not the painting.
+- [x] **R30** Drawing a 5,000-line diff in under 200 ms and scrolling at 60 fps are measured in a browser. R29 measures what the daemon does and what the page holds, not the painting. (test: `a 5,000-line diff shows at once and scrolls smoothly`, inline and side by side, in `ui/e2e/speed.spec.ts`)
+- [x] **R31** Found by looking: side by side, a long line on the left was printed over the right one; inline, the hunk buttons and the row colours ended where the window did. (test: `long lines never cover each other, and the hunk buttons stay in view` in `ui/e2e/speed.spec.ts`)
+- [x] **R32** Found by looking: a bisect mark with local changes in the way left a commit both good and bad, with no way on. (tests: `a_bisect_mark_git_cant_follow_leaves_nothing_behind` in `crates/braidd/tests/writes.rs`; "says what a bisect found, or why it can’t tell" in `ui/tests/repo-text.test.ts`)
 
 ## T · Tests
 
 - [ ] **T1** Browser tests that write: stage a file, a hunk and a line; commit; amend; branch, merge with a conflict, resolve and continue; undo; stash; push to a local remote. In a throwaway workspace, in CI.
 - [ ] **T2** Layout measured in the browser (`ui/e2e/layout.spec.ts`), and the screenshots looked at by a person.
 - [x] **T3** Every write route has a test against real git (rebase, cherry-pick, revert, tags, stash drop, bisect, submodules, fast-forward, upstream, reset file, remote edit, remove and test had none). (tests: `every_write_route_is_called_by_a_test` fails when a route has none; the last ones were `a_reset_keeps_what_its_kind_keeps_and_is_undone`, `a_pull_brings_their_commits_and_is_undone`, `a_pull_request_is_opened_and_checked_out_through_the_cli`, `git_lfs_gets_what_was_asked` and `a_message_is_written_from_what_is_staged`. `gh`, `glab`, `git-lfs`, Claude Code and Codex are stand-ins there: none was run for real)
+
+## Known, not fixed
+
+Found on the way and left, each because it is rare and loses nothing that was committed:
+
+- Cancelling a checkout part-way leaves the files git already wrote as local changes.
+- A custom command holds the checkout's lock while it runs, so other writes wait for it.
+- Repos with SHA-256 object names aren't supported.
+- What undo keeps of files and stashes hangs on no ref, so `git gc` can drop it after about two weeks; undo then says so. The refs under `refs/braid/undo/` aren't removed when an entry falls out of the 30 that are kept.
+- Testing a remote's push URL leaves out what the person's config sets for that remote, such as a proxy.
+- A file can't be taken out of git and kept on disk (`git rm --cached`) from the app.
+
+Nothing was tried with a real `gh`, `glab`, `git-lfs`, Claude Code or Codex: the tests use stand-ins. The oldest git, 2.38, comes from its release notes; the tests ran on 2.54 and 2.56.
 
 ## Decided, not missing
 
