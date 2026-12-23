@@ -39,7 +39,15 @@ export type Field =
    * that follows the other fields. */
   | { kind: 'code'; id: string; label: string; text: string | ((all: Values) => string) }
   /** A link that opens in a new tab. */
-  | { kind: 'link'; id: string; label: string; url: string };
+  | { kind: 'link'; id: string; label: string; url: string }
+  /** A button that tries the values out before they're used, and says how
+   * that went. */
+  | { kind: 'test'; id: string; label: string; run: (all: Values) => Promise<Tried> };
+
+export interface Tried {
+  ok: boolean;
+  text: string;
+}
 
 export type Tone = 'warn' | 'crit' | 'ok';
 
@@ -55,7 +63,7 @@ export interface DialogSpec {
 
 export function initialValues(fields: Field[]): Values {
   const v: Values = {};
-  for (const f of fields) if (f.kind !== 'note' && f.kind !== 'code' && f.kind !== 'link') v[f.id] = f.value;
+  for (const f of fields) if (f.kind !== 'note' && f.kind !== 'code' && f.kind !== 'link' && f.kind !== 'test') v[f.id] = f.value;
   return v;
 }
 

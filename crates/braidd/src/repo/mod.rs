@@ -571,13 +571,20 @@ async fn turn<'a>(
 
 /// How long a program that runs beside the client has to fail before Braid
 /// answers that it's open.
-const OPENING: Duration = Duration::from_millis(1500);
+pub const OPENING: Duration = Duration::from_millis(1500);
 
-/// Runs something that stays open until the person closes it, like a diff or
-/// merge tool: an activity with output and cancel, but no lock and no undo,
-/// so everything else keeps working meanwhile. Answers once it has opened, or
-/// has ended before that.
-pub async fn run_beside<F>(app: Arc<AppState>, t: Target, w: Write, f: F) -> Response
+/// Runs something that changes nothing git keeps: an activity with output and
+/// cancel, but no lock and no undo, so everything else keeps working
+/// meanwhile. Answers when it has ended. Something that stays open until the
+/// person closes it, like a diff or merge tool, has `opens`: it's answered
+/// for once that has passed.
+pub async fn run_beside<F>(
+    app: Arc<AppState>,
+    t: Target,
+    w: Write,
+    opens: Option<Duration>,
+    f: F,
+) -> Response
 where
     F: FnOnce(&Repo, Live<'_>) -> braid_git::Result<Outcome> + Send + 'static,
 {
@@ -603,7 +610,11 @@ where
         app.repos.changed(&t.ws, &t.repo);
         let _ = tell.send(done);
     });
-    let out = match tokio::time::timeout(OPENING, told).await {
+    let told = match opens {
+        Some(after) => tokio::time::timeout(after, told).await,
+        None => Ok(told.await),
+    };
+    let out = match told {
         Ok(Ok(Err(e))) => return git_err(e, Some(id)),
         Ok(Ok(Ok(out))) if !out.ok => {
             let e = braid_git::Error::Failed {
@@ -614,8 +625,9 @@ where
             return git_err(e, Some(id));
         }
         Ok(Ok(Ok(out))) => out.output,
+        Ok(Err(_)) => return err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
         // Still open.
-        _ => String::new(),
+        Err(_) => String::new(),
     };
     Json(WriteOut {
         ok: true,

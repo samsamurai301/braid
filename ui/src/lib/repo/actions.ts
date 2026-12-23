@@ -7,7 +7,7 @@ import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
 import { clone as cloneRepo, failure, fetchAll as fetchEvery, gitSettings, setGitSettings } from './api.ts';
 import { NO_COLLAPSE } from './collapse.ts';
-import type { Field, Values } from './dialogs.ts';
+import type { Field, Tried, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
 import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
@@ -239,16 +239,38 @@ export function push(branch?: string): void {
   });
 }
 
+/** Asks a remote, or a URL, whether it answers. It changes nothing. */
+async function answers(body: { name: string } | { url: string }): Promise<Tried> {
+  const r = await repo.run('Test the connection', async (id) => (await repo.api?.post('remote/test', body, id)) ?? null);
+  if (r) return { ok: true, text: r.output ?? '' };
+  const why = repo.problem;
+  repo.problem = null;
+  return { ok: false, text: why?.message ?? 'Stopped.' };
+}
+
+export async function testRemote(name: string): Promise<void> {
+  const how = await answers({ name });
+  if (how.ok) repo.say(how.text.replace(/^It /, `${name} `));
+  else if (how.text !== 'Stopped.') repo.problem = { message: `${name} doesn’t answer. ${how.text}`, output: null };
+}
+
 export function addRemote(): void {
   repo.ask({
     title: 'Add a remote',
     fields: [
       nameField('name', 'Name', remotes().includes('origin') ? '' : 'origin'),
       { kind: 'text', id: 'url', label: 'URL', value: '', mono: true, validate: (v) => (v.trim() ? null : 'Give the remote’s URL.') },
+      {
+        kind: 'test',
+        id: 'test',
+        label: 'Test the connection',
+        run: async (v) => (s(v, 'url').trim() ? answers({ url: s(v, 'url').trim() }) : { ok: false, text: 'Give the remote’s URL first.' }),
+      },
     ],
     submit: (v) => (s(v, 'name') ? `Add ${s(v, 'name')}` : 'Add remote'),
     run: async (v) => {
-      await repo.write('Add remote', 'remote/add', { name: s(v, 'name').trim(), url: s(v, 'url').trim() }, `Added ${s(v, 'name')}.`);
+      const r = await repo.write('Add remote', 'remote/add', { name: s(v, 'name').trim(), url: s(v, 'url').trim() }, `Added ${s(v, 'name')}.`);
+      return !!r || !repo.problem;
     },
   });
 }
@@ -262,6 +284,21 @@ export function editRemote(name: string): void {
       nameField('new_name', 'Name', name),
       { kind: 'text', id: 'url', label: 'Fetch URL', value: r.fetch_url, mono: true },
       { kind: 'text', id: 'push_url', label: 'Push URL', value: r.push_url, mono: true, help: 'Leave it as the fetch URL unless pushes go elsewhere.' },
+      {
+        kind: 'test',
+        id: 'test',
+        label: 'Test the connection',
+        run: async (v) => {
+          const [url, push] = [s(v, 'url').trim(), s(v, 'push_url').trim()];
+          // Unchanged: the remote itself, with whatever git's config adds to it.
+          if (url === r.fetch_url && push === r.push_url) return answers({ name });
+          const how = await answers({ url });
+          // Until someone sets it apart, the push URL follows the fetch URL.
+          if (!how.ok || push === url || (push === r.push_url && r.push_url === r.fetch_url)) return how;
+          const there = await answers({ url: push });
+          return there.ok ? { ok: true, text: `${how.text} Its push URL answers too.` } : { ok: false, text: `Fetching works, but the push URL doesn’t: ${there.text}` };
+        },
+      },
     ],
     submit: () => 'Save remote',
     run: async (v) => {
@@ -269,7 +306,8 @@ export function editRemote(name: string): void {
       if (s(v, 'new_name') && s(v, 'new_name') !== name) body.new_name = s(v, 'new_name');
       if (s(v, 'url') !== r.fetch_url) body.url = s(v, 'url');
       if (s(v, 'push_url') !== r.push_url) body.push_url = s(v, 'push_url');
-      await repo.write('Edit remote', 'remote/edit', body, `Saved ${s(v, 'new_name') || name}.`);
+      const saved = await repo.write('Edit remote', 'remote/edit', body, `Saved ${s(v, 'new_name') || name}.`);
+      return !!saved || !repo.problem;
     },
   });
 }

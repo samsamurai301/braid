@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::undo::Plan;
-use super::{At, Target, Write, err, git_err, read, run_beside, run_write, target};
+use super::{At, OPENING, Target, Write, err, git_err, read, run_beside, run_write, target};
 use crate::state::AppState;
 
 type Ids = UrlPath<(String, String)>;
@@ -364,15 +364,21 @@ pub async fn external(
         Ok(Err(e)) => return git_err(e, None),
         Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
     }
-    run_beside(app, t, w(title, command, Plan::None), move |r, live| {
-        r.external_tool(
-            kind,
-            &b.path,
-            b.from.as_deref().unwrap_or("work"),
-            b.sha.as_deref(),
-            live,
-        )
-    })
+    run_beside(
+        app,
+        t,
+        w(title, command, Plan::None),
+        Some(OPENING),
+        move |r, live| {
+            r.external_tool(
+                kind,
+                &b.path,
+                b.from.as_deref().unwrap_or("work"),
+                b.sha.as_deref(),
+                live,
+            )
+        },
+    )
     .await
 }
 

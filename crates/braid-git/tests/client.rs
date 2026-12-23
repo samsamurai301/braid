@@ -1131,7 +1131,11 @@ fn remotes_fetch_pull_push_and_clone() {
     repo.delete_remote_branches("origin", &["copy".into()], quiet())
         .unwrap();
     assert_eq!(git(bare.path(), &["branch", "--list", "copy"]), "");
-    assert!(repo.remote_test("origin", quiet()).unwrap().ok);
+    let there = git(bare.path(), &["branch", "--format=%(refname)"]);
+    assert_eq!(
+        repo.remote_test("origin", quiet()).unwrap(),
+        there.lines().count()
+    );
     repo.remote_edit("origin", Some("upstream"), None, None, quiet())
         .unwrap();
     assert_eq!(repo.remotes().unwrap()[0].name, "upstream");

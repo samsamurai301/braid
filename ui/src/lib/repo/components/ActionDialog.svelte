@@ -4,7 +4,7 @@
   import Check from '@lucide/svelte/icons/check';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { tick } from 'svelte';
-  import { initialValues, invalid, type DialogSpec, type Values } from '../dialogs.ts';
+  import { initialValues, invalid, type DialogSpec, type Field, type Tried, type Values } from '../dialogs.ts';
   import { repo } from '../store.svelte.ts';
 
   let { spec }: { spec: DialogSpec } = $props();
@@ -18,6 +18,10 @@
   /** It didn't work, and the dialog stayed open to try again. */
   let failed = $state(false);
   let tried = $state(false);
+  /** The test that's running, and how the last one went, for the values it
+   * was given: others say nothing yet. */
+  let testing = $state(false);
+  let tested = $state<(Tried & { of: string }) | null>(null);
   let from: HTMLElement | null = null;
 
   $effect(() => {
@@ -28,6 +32,8 @@
     slow = false;
     stopping = false;
     failed = false;
+    testing = false;
+    tested = null;
     from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     void tick().then(() => {
       if (dialog && !dialog.open) dialog.showModal();
@@ -39,6 +45,7 @@
 
   const why = $derived(invalid(spec.fields, values));
   const label = $derived(spec.submit(values));
+  const answer = $derived(tested?.of === JSON.stringify(values) ? tested : null);
 
   function close(): void {
     if (dialog?.open) dialog.close();
@@ -52,6 +59,7 @@
    * running; the dialog goes once git has ended. */
   function cancel(): void {
     if (!running) {
+      if (testing) void repo.cancel();
       close();
       return;
     }
@@ -60,10 +68,23 @@
     void repo.cancel();
   }
 
+  async function test(f: Field & { kind: 'test' }): Promise<void> {
+    if (testing || running) return;
+    const mine = spec;
+    const of = JSON.stringify(values);
+    testing = true;
+    tested = null;
+    const how = await f.run($state.snapshot(values));
+    if (spec !== mine) return;
+    testing = false;
+    tested = { ...how, of };
+  }
+
   async function submit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     tried = true;
     if (why || running) return;
+    if (testing) await repo.cancel();
     running = true;
     failed = false;
     const mine = spec;
@@ -125,6 +146,18 @@
         </div>
       {:else if f.kind === 'link'}
         <p class="note"><a href={f.url} target="_blank" rel="noopener noreferrer">{f.label}</a></p>
+      {:else if f.kind === 'test'}
+        <div class="test">
+          <button type="button" class="bd-btn bd-btn--sm" aria-disabled={testing || running ? 'true' : undefined} onclick={() => void test(f)}>
+            {testing ? 'Testing…' : f.label}
+          </button>
+          <p class="note" class:crit={answer && !answer.ok} role="status">
+            {#if answer}
+              {#if answer.ok}<Check size={16} strokeWidth={1.5} aria-hidden="true" />{:else}<TriangleAlert size={16} strokeWidth={1.5} aria-hidden="true" />{/if}
+              <span>{answer.text}</span>
+            {/if}
+          </p>
+        </div>
       {:else if f.kind === 'check'}
         {#if !f.show || f.show(values)}
           <label class="check">
@@ -295,6 +328,15 @@
     text-decoration: underline;
     text-underline-offset: 2px;
     overflow-wrap: anywhere;
+  }
+  .test {
+    display: grid;
+    gap: var(--space-2);
+    justify-items: start;
+  }
+  .test .bd-btn[aria-disabled='true'] {
+    opacity: 0.6;
+    cursor: default;
   }
   .code {
     margin: 0;

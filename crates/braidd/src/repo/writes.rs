@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::undo::Plan;
-use super::{At, Target, Write, err, git_err, run_write, target};
+use super::{At, Target, Write, err, git_err, run_beside, run_write, target};
 use crate::state::AppState;
 
 type Ids = UrlPath<(String, String)>;
@@ -1176,13 +1176,42 @@ pub async fn remote_test(
     Json(b): Json<RemoteIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
-    let title = format!("Test remote {}", b.name);
-    run_write(
-        app,
-        t,
-        w(title, "git ls-remote", Plan::None),
-        move |r, live| r.remote_test(&b.name, live),
-    )
+    let url = b.url.map(|u| u.trim().to_string());
+    let title = match &url {
+        Some(u) => format!("Test {u}"),
+        None => format!("Test the remote {}", b.name),
+    };
+    let w = w(title, "git ls-remote", Plan::None);
+    // It changes nothing, so a remote that doesn't answer holds nothing up.
+    run_beside(app, t, w, None, move |r, live| {
+        let n = match &url {
+            Some(u) => r.url_test(u, live)?,
+            None => r.remote_test(&b.name, live)?,
+        };
+        let mut says = match n {
+            0 => "It answers, and has no branches yet.".to_string(),
+            n => format!("It answers, and has {}.", plural(n, "branch", "branches")),
+        };
+        let elsewhere = match url {
+            Some(_) => None,
+            None => {
+                let all = r.remotes()?;
+                all.into_iter()
+                    .find(|x| x.name == b.name && x.push_url != x.fetch_url)
+            }
+        };
+        if let Some(remote) = elsewhere {
+            r.url_test(&remote.push_url, live).map_err(|e| match e {
+                braid_git::Error::Cancelled => e,
+                e => braid_git::Error::Invalid(format!(
+                    "Fetching works, but the push URL doesn't: {}",
+                    super::words(&e)
+                )),
+            })?;
+            says.push_str(" Its push URL answers too.");
+        }
+        ok_outcome(r, says)
+    })
     .await
 }
 

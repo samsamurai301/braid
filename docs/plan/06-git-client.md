@@ -298,6 +298,7 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `op` | `{ action: 'continue'|'skip'|'abort', message? }` |
 | `resolve` | `{ path, take?: 'ours'|'theirs', content?: string, delete?: bool }` |
 | `remote/add`, `remote/edit`, `remote/remove`, `remote/delete-branch` | `{ name, url }`, `{ name, new_name?, url?, push_url? }`, `{ name }`, `{ remote, names }` (all or none, refused when one changed since the last fetch) |
+| `remote/test` | `{ name }` (its fetch URL, and its push URL when that's another) or `{ url }` for one that isn't a remote yet; `output` says how many branches it has. No lock: it changes nothing |
 | `fetch`, `pull`, `push` | `{ remote?, prune?, tags? }`, `{ remote?, branch?, rebase?, autostash? }`, `{ remote, branch, to?, force: 'no'|'lease'|'force', tags?, set_upstream? }` |
 | `push/branches` | `{ branches: { branch, remote, to, track? }[] }` (never forced; when a remote refuses one, the error names it and those that went) |
 | `bisect` | `{ action: 'start'|'good'|'bad'|'skip'|'reset', rev? }` |

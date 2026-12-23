@@ -611,16 +611,20 @@ impl Repo {
     }
 
     /// Checks a remote answers, without changing anything.
-    pub fn remote_test(&self, remote: &str, live: Live<'_>) -> Result<Outcome> {
+    pub fn remote_test(&self, remote: &str, live: Live<'_>) -> Result<usize> {
         self.check_remote(remote)?;
+        self.branches_at(remote, live)
+    }
+
+    /// [`Repo::remote_test`] for a URL that may not be a remote's yet.
+    pub fn url_test(&self, url: &str, live: Live<'_>) -> Result<usize> {
+        plain(url, "URL")?;
+        self.branches_at(url, live)
+    }
+
+    fn branches_at(&self, remote: &str, live: Live<'_>) -> Result<usize> {
         let out = self.exec_checked(&["ls-remote", "--heads", remote], live)?;
-        self.outcome(String::new()).map(|mut o| {
-            o.output = format!(
-                "{} branches",
-                String::from_utf8_lossy(&out.stdout).lines().count()
-            );
-            o
-        })
+        Ok(String::from_utf8_lossy(&out.stdout).lines().count())
     }
 
     fn outcome(&self, text: String) -> Result<Outcome> {

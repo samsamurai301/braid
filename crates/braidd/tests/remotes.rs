@@ -9,7 +9,7 @@ use std::path::Path;
 
 use axum::http::StatusCode;
 use common::{Daemon, git};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The remote's branches (or tags), each with its commit's subject.
 fn there(bare: &Path, kind: &str) -> String {
@@ -390,4 +390,118 @@ async fn stashes_are_dropped_only_when_they_are_still_the_ones_shown() {
         d.git(&["stash", "list", "--format=%gs"]),
         "On main: four\nOn main: three"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_is_tested_before_and_after_it_is_added() {
+    let d = Daemon::start().await;
+    let origin = d.origin();
+    d.git(&["push", "-q", "origin", "main:next"]);
+    let empty = d.root.join("empty.git");
+    d.git(&["init", "-q", "--bare", empty.to_str().unwrap()]);
+    let says = |v: Value| v["output"].as_str().unwrap().to_string();
+
+    let by_name = json!({ "name": "origin" });
+    let v = d.ok("remote/test", by_name.clone()).await;
+    assert_eq!(says(v), "It answers, and has 2 branches.");
+    let v = d.ok("remote/test", json!({ "url": origin })).await;
+    assert_eq!(says(v), "It answers, and has 2 branches.");
+    let v = d.ok("remote/test", json!({ "url": empty })).await;
+    assert_eq!(says(v), "It answers, and has no branches yet.");
+
+    let (status, v) = d.post("remote/test", json!({ "url": "/no/x.git" })).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        v["error"],
+        "'/no/x.git' does not appear to be a git repository."
+    );
+    for body in [
+        json!({ "name": "nope" }),
+        json!({ "url": "--upload-pack=x" }),
+    ] {
+        let (status, v) = d.post("remote/test", body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    }
+
+    d.ok(
+        "remote/edit",
+        json!({ "name": "origin", "push_url": empty }),
+    )
+    .await;
+    let v = d.ok("remote/test", by_name.clone()).await;
+    assert_eq!(
+        says(v),
+        "It answers, and has 2 branches. Its push URL answers too."
+    );
+    d.ok(
+        "remote/edit",
+        json!({ "name": "origin", "push_url": "/no/x.git" }),
+    )
+    .await;
+    let (status, v) = d.post("remote/test", by_name).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let why = "Fetching works, but the push URL doesn't: '/no/x.git' does not appear to be a git repository.";
+    assert_eq!(v["error"], why);
+    assert_eq!(d.get("undo").await, json!([]), "a test changes nothing");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_that_hangs_holds_nothing_up_and_can_be_cancelled() {
+    let d = Daemon::start().await;
+    d.origin();
+    let hang = "sleep 30; git-upload-pack";
+    d.git(&["config", "remote.origin.uploadpack", hang]);
+    let (answer, ()) = tokio::join!(
+        d.post_as("remote-test", "remote/test", json!({ "name": "origin" })),
+        async {
+            d.wait_for("remote-test", "running").await;
+            d.write("new.txt", "x\n");
+            let started = std::time::Instant::now();
+            d.ok("stage", json!({ "paths": ["new.txt"] })).await;
+            assert!(started.elapsed().as_secs() < 5, "staging doesn't wait");
+            d.call("POST", "/v1/activity/remote-test/cancel", None)
+                .await;
+        }
+    );
+    assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
+    assert_eq!(answer.1["cancelled"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_is_added_edited_and_removed() {
+    let d = Daemon::start().await;
+    let (a, b) = (d.root.join("a.git"), d.root.join("b.git"));
+    for bare in [&a, &b] {
+        d.git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+    }
+    d.ok("remote/add", json!({ "name": "up", "url": a })).await;
+    assert_eq!(d.git(&["remote", "get-url", "up"]), a.to_str().unwrap());
+    let (status, v) = d
+        .post("remote/add", json!({ "name": "up", "url": b }))
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(v["error"].as_str().unwrap().contains("already exists"));
+
+    d.git(&["push", "-qu", "up", "main"]);
+    d.ok(
+        "remote/edit",
+        json!({ "name": "up", "new_name": "company", "url": b, "push_url": a }),
+    )
+    .await;
+    assert_eq!(d.git(&["remote"]), "company");
+    let url = |kind: &[&str]| {
+        let args = [&["remote", "get-url"], kind, &["company"]].concat();
+        d.git(&args)
+    };
+    assert_eq!(url(&[]), b.to_str().unwrap());
+    assert_eq!(url(&["--push"]), a.to_str().unwrap());
+    assert_eq!(
+        d.git(&["rev-parse", "--abbrev-ref", "@{u}"]),
+        "company/main"
+    );
+
+    d.ok("remote/remove", json!({ "name": "company" })).await;
+    assert_eq!(d.git(&["remote"]), "");
+    let left = d.git(&["for-each-ref", "refs/remotes"]);
+    assert_eq!(left, "", "its remote branches go with it");
 }

@@ -372,6 +372,8 @@ export interface WriteResult {
   conflicts?: string[];
   /** An undo entry, when it can be undone. */
   undo?: string;
+  /** What the command said. */
+  output?: string;
   /** A created pull request, or a URL command's address. */
   url?: string;
 }

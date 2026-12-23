@@ -138,6 +138,7 @@ export function remotesMenu(): MenuItem[] {
 export function remoteMenu(name: string): MenuItem[] {
   return [
     { label: `Fetch from ${name}`, run: () => void repo.write('Fetch', 'fetch', { remote: name, prune: true }, `Fetched from ${name}.`) },
+    { label: `Test the connection to ${name}`, run: () => void act.testRemote(name) },
     { label: `Edit ${name}…`, run: () => act.editRemote(name) },
     { label: `Remove ${name}…`, run: () => act.removeRemote(name), danger: true },
     sep,

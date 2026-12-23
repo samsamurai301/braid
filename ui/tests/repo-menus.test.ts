@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as act from '../src/lib/repo/actions.ts';
 import { actionList } from '../src/lib/repo/actions.ts';
-import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu, remotesMenu, stashMenu, tagMenu, toolbarMore } from '../src/lib/repo/menus.ts';
+import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu, remoteMenu, remotesMenu, stashMenu, tagMenu, toolbarMore } from '../src/lib/repo/menus.ts';
 import { pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../src/lib/repo/pick.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
@@ -332,6 +332,59 @@ describe('a stash’s menu', () => {
     expect([repo.mode, repo.stash, repo.stashOnDisk]).toEqual(['stash', 1, true]);
     client.pick(items, 'Show changes');
     expect(repo.stashOnDisk).toBe(false);
+  });
+});
+
+describe('testing a remote’s connection', () => {
+  const says = (output: string) => ({ body: { ok: true, activity: 'a1', output } });
+  const tryIt = async (over: Record<string, string>) => {
+    const f = client.field('test');
+    if (f?.kind !== 'test') throw new Error('The dialog has no test');
+    return f.run(client.values(over));
+  };
+
+  it('from its menu', async () => {
+    client.show({ refs: { remotes: [remote('origin')] } });
+    client.on('remote/test', says('It answers, and has 2 branches.'));
+    client.pick(remoteMenu('origin'), 'Test the connection to origin');
+    await vi.waitFor(() => expect(repo.notice).toBe('origin answers, and has 2 branches.'));
+    expect(client.sent).toEqual([{ path: 'remote/test', body: { name: 'origin' } }]);
+
+    client.on('remote/test', { status: 500, body: { error: 'Git can’t reach the remote.' } });
+    client.pick(remoteMenu('origin'), 'Test the connection to origin');
+    await vi.waitFor(() => expect(repo.problem?.message).toBe('origin doesn’t answer. Git can’t reach the remote.'));
+  });
+
+  it('before it’s added', async () => {
+    client.show();
+    client.on('remote/test', says('It answers, and has no branches yet.'));
+    act.addRemote();
+    expect(await tryIt({})).toEqual({ ok: false, text: 'Give the remote’s URL first.' });
+    expect(await tryIt({ url: ' /w/up.git ' })).toEqual({ ok: true, text: 'It answers, and has no branches yet.' });
+    expect(client.sent).toEqual([{ path: 'remote/test', body: { url: '/w/up.git' } }]);
+    client.on('remote/test', { status: 500, body: { error: 'Host key verification failed.' } });
+    expect(await tryIt({ url: 'git@x:y.git' })).toEqual({ ok: false, text: 'Host key verification failed.' });
+    expect(repo.problem).toBeNull();
+  });
+
+  it('while it’s edited: what’s typed, and the push URL when it’s another', async () => {
+    const origin = remote('origin');
+    client.show({ refs: { remotes: [origin] } });
+    client.on('remote/test', (b) => (b.url === '/no' ? { status: 500, body: { error: 'Not there.' } } : says('It answers, and has 1 branch.')));
+    act.editRemote('origin');
+    await tryIt({});
+    await tryIt({ url: '/w/a.git' });
+    expect(client.sent.map((x) => x.body)).toEqual([{ name: 'origin' }, { url: '/w/a.git' }]);
+    expect(await tryIt({ url: '/w/a.git', push_url: '/w/b.git' })).toEqual({ ok: true, text: 'It answers, and has 1 branch. Its push URL answers too.' });
+    expect(await tryIt({ push_url: '/no' })).toEqual({ ok: false, text: 'Fetching works, but the push URL doesn’t: Not there.' });
+  });
+
+  it('leaves the dialog open when the remote can’t be added', async () => {
+    client.show();
+    client.on('remote/add', { status: 500, body: { error: 'Remote up already exists.' } });
+    act.addRemote();
+    await client.submit({ name: 'up', url: '/w/up.git' });
+    expect(repo.dialog?.title).toBe('Add a remote');
   });
 });
 
