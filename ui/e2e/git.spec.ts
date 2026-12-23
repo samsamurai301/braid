@@ -40,6 +40,13 @@ test.beforeAll(async ({ request }) => {
   lab.write('stashing/notes.txt', notes({ 3: 'third' }));
   lab.write('stashing/new.txt', 'new\n');
 
+  lab.repo('switching', { 'notes.txt': notes(), 'plain.txt': 'plain\n' });
+  lab.git('switching', 'checkout', '-qb', 'other');
+  lab.commit('switching', 'Theirs', { 'notes.txt': notes({ 5: 'theirs' }) });
+  lab.git('switching', 'checkout', '-q', 'main');
+  lab.write('switching/notes.txt', notes({ 5: 'mine' }));
+  lab.write('switching/plain.txt', 'plainer\n');
+
   await lab.add(request);
 });
 
@@ -276,4 +283,35 @@ test('stash everything, then pop it', async ({ page }) => {
   await expect.poll(() => lab.git('stashing', 'stash', 'list')).toBe('');
   expect(lab.read('stashing/notes.txt')).toBe(notes({ 3: 'third' }));
   expect(lab.read('stashing/new.txt')).toBe('new\n');
+});
+
+test('changes in the way of a checkout come along, and one undo takes it all back', async ({ page }) => {
+  await open(page, 'switching');
+  const git = (...args: string[]): string => lab.git('switching', ...args);
+  await page.getByRole('tree').getByRole('treeitem', { name: /^other\b/ }).dblclick();
+
+  // Nothing is checked out before the person says so.
+  const dialog = page.getByRole('dialog', { name: 'Take your changes to other?' });
+  await expect(dialog).toContainText('notes.txt');
+  expect(git('branch', '--show-current')).toBe('main');
+  await submit(page).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => git('status', '--porcelain')).toContain('UU notes.txt');
+  expect(git('branch', '--show-current')).toBe('other');
+  expect(lab.read('switching/plain.txt')).toBe('plainer\n');
+  // They conflict, so the stash keeps them whole.
+  expect(git('show', 'stash@{0}:notes.txt')).toBe(notes({ 5: 'mine' }).trimEnd());
+
+  await page.getByRole('button', { name: 'Resolve', exact: true }).click();
+  const conflict = page.getByRole('group', { name: 'Conflict 1 of 1' });
+  await expect(conflict).toContainText('the stash');
+  await expect(conflict).toContainText('line 5');
+
+  await page.getByRole('toolbar', { name: 'Git actions' }).getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Undo' })).toContainText('Check out other');
+  await submit(page).click();
+  await expect.poll(() => git('branch', '--show-current')).toBe('main');
+  await expect.poll(() => git('stash', 'list')).toBe('');
+  expect(lab.read('switching/notes.txt')).toBe(notes({ 5: 'mine' }));
+  expect(lab.read('switching/plain.txt')).toBe('plainer\n');
 });
