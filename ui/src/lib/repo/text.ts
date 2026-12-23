@@ -1,7 +1,7 @@
 // Words for the Repository view: status letters, counts, labels for
 // actions with numbers in them, and small formatting.
 
-import type { ChangeStatus, Code, FileStatus, RefLabel, RepoBrief, RepoOp, RepoState } from './types.ts';
+import type { ChangeStatus, Code, CommitAuthorship, FileStatus, Grade, RefLabel, RepoBrief, RepoOp, RepoState } from './types.ts';
 
 export const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7) : '');
 
@@ -196,4 +196,42 @@ export function tabInfo(shown: { state: RepoState; files: number } | null, brief
   if (shown) return { branch: shown.state.head.branch ?? short(shown.state.head.sha), changed: shown.files };
   if (brief) return { branch: brief.branch ?? (brief.sha ? short(brief.sha) : null), changed: brief.changed };
   return { branch: mapped, changed: 0 };
+}
+
+/** A share in whole percent, never 100 or 0 for almost all or nearly none. */
+export function sharePercent(part: number, total: number): string {
+  if (part <= 0 || total <= 0) return '0%';
+  if (part < total && part / total > 0.995) return 'over 99%';
+  return part / total < 0.005 ? 'under 1%' : `${Math.round((part / total) * 100)}%`;
+}
+
+/** Who wrote what a commit adds, in a sentence. */
+export function shareWords(a: CommitAuthorship, merge = false): string {
+  const total = a.ai + a.mixed + a.human + a.unknown;
+  const by = a.agents.length ? a.agents.join(' and ') : 'an agent';
+  const unknown = `no evidence for ${plural(a.unknown, 'line')}`;
+  if (total === a.unknown) return `Unknown: ${unknown} this commit adds.`;
+  const parts: string[] = [];
+  if (a.ai) {
+    const how = merge ? plural(a.ai, 'line') : `${sharePercent(a.ai, total)} of the added lines (${a.ai.toLocaleString('en')} of ${total.toLocaleString('en')})`;
+    parts.push(`${how} by ${by}`);
+  }
+  if (a.mixed) parts.push(`${plural(a.mixed, 'line')} by ${a.ai ? 'an agent' : by}, then changed by a person`);
+  if (a.human) parts.push(`${plural(a.human, 'line')} by ${a.people.length ? a.people.join(' and ') : 'a person'}`);
+  if (a.unknown) parts.push(unknown);
+  const said = parts.join('; ');
+  const own = merge ? ' in the merge itself. The commits it brings in say who wrote theirs' : '';
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)}${own}.`;
+}
+
+/** What an evidence grade stands for. */
+export function gradeWords(g: Grade): string {
+  const words: Record<Grade, string> = {
+    A: 'captured from the agent',
+    B: 'observed during a live session',
+    C: 'imported from another tool',
+    D: 'a weak signal',
+    U: 'none',
+  };
+  return `Evidence grade ${g}: ${words[g]}`;
 }

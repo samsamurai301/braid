@@ -205,10 +205,19 @@ export interface Signature {
   key: string | null;
 }
 
-export interface AiSummary {
-  ai_lines: number;
+/** Who wrote the lines a commit adds, as the note sealed with it says. */
+export interface CommitAuthorship {
+  ai: number;
+  mixed: number;
+  human: number;
+  /** No evidence either way; never counted as human. */
+  unknown: number;
+  /** Named by the note, most lines first. */
   agents: string[];
+  people: string[];
   sessions: number;
+  /** The weakest evidence behind a claim here; null without a claim. */
+  grade: Grade | null;
 }
 
 export interface CommitDetail {
@@ -226,7 +235,8 @@ export interface CommitDetail {
   refs: RefLabel[];
   files: ChangedFile[];
   signature: Signature;
-  ai: AiSummary | null;
+  /** Null when it adds no lines, and for a merge whose own note says nothing. */
+  authorship: CommitAuthorship | null;
 }
 
 export interface DiffLine {

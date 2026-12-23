@@ -557,13 +557,14 @@ interface Log {
 // GET commit/{sha}?parent=   files are the changes against the parent'th parent (default 1)
 interface ChangedFile { path: string; orig: string | null; status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T'; added: number | null; removed: number | null; binary: boolean }
 interface Signature { status: 'good' | 'bad' | 'unknown' | 'expired' | 'revoked' | 'error' | 'none'; signer: string | null; key: string | null }
-interface AiSummary { ai_lines: number; agents: string[]; sessions: number }
+// Lines the commit adds, by who wrote them. grade: the weakest evidence behind a claim, null without one.
+interface CommitAuthorship { ai: number; mixed: number; human: number; unknown: number; agents: string[]; people: string[]; sessions: number; grade: Grade | null }
 interface CommitDetail {
   sha: string; parents: string[]; children: string[];
   author: string; email: string; time: number;
   committer: string; committer_email: string; commit_time: number;
   subject: string; body: string; refs: RefLabel[];
-  files: ChangedFile[]; signature: Signature; ai: AiSummary | null;
+  files: ChangedFile[]; signature: Signature; authorship: CommitAuthorship | null;
 }
 
 // GET compare?from=&to= → { from: string; to: string; only_from: number; only_to: number }   (SHAs, commit counts)

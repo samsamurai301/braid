@@ -68,6 +68,72 @@ pub fn counts(lines: &[LineAuthor]) -> Counts {
     c
 }
 
+/// Who wrote the lines one commit added, from its notes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CommitShare {
+    #[serde(flatten)]
+    pub lines: Counts,
+    /// Agents and people the notes name, most lines first.
+    pub agents: Vec<String>,
+    pub people: Vec<String>,
+    pub sessions: usize,
+    /// The weakest evidence behind a claim here; None without a claim.
+    pub grade: Option<Grade>,
+}
+
+/// Counts the lines `commit` added over `parent` by who wrote them. None
+/// when no note claims one of them: they are all unknown.
+pub fn commit_share(
+    repo: &Repo,
+    commit: &str,
+    parent: Option<&str>,
+) -> Result<Option<CommitShare>> {
+    let noted = Noted::load(repo, commit)?;
+    if noted.index.is_empty() {
+        return Ok(None);
+    }
+    let mut out = CommitShare::default();
+    let mut agents: HashMap<String, u64> = HashMap::new();
+    let mut people: HashMap<String, u64> = HashMap::new();
+    let mut sessions: HashSet<&str> = HashSet::new();
+    for file in repo.added_lines(parent, commit)? {
+        for (line, _) in &file.lines {
+            let Some((key, kind)) = noted.claim(&file.path, *line) else {
+                out.lines.unknown += 1;
+                continue;
+            };
+            match kind {
+                Kind::Ai => out.lines.ai += 1,
+                Kind::Mixed => out.lines.mixed += 1,
+                Kind::Human => out.lines.human += 1,
+                Kind::Unknown => out.lines.unknown += 1,
+            }
+            let (grade, author) = noted.who(key);
+            out.grade = out.grade.max(Some(grade));
+            match author {
+                Some(Author::Agent(a)) => *agents.entry(a.tool_name()).or_default() += 1,
+                Some(Author::Human(p)) => *people.entry(p).or_default() += 1,
+                None => {}
+            }
+            if kind != Kind::Human {
+                sessions.insert(crate::gitai::session_of(key));
+            }
+        }
+    }
+    if out.grade.is_none() {
+        return Ok(None);
+    }
+    let by_lines = |m: HashMap<String, u64>| {
+        let mut v: Vec<(String, u64)> = m.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        v.into_iter().map(|(name, _)| name).collect()
+    };
+    out.sessions = sessions.len();
+    out.agents = by_lines(agents);
+    out.people = by_lines(people);
+    Ok(Some(out))
+}
+
 struct Noted {
     ai: Option<AuthorshipLog>,
     braid: BraidNote,
@@ -115,6 +181,15 @@ impl Noted {
             }
         }
         Noted { ai, braid, index }
+    }
+
+    /// The evidence grade of a key's claims, and who the key stands for.
+    fn who(&self, key: &str) -> (Grade, Option<Author>) {
+        let author = self.ai.as_ref().and_then(|l| l.author(key)).or_else(|| {
+            let session = self.braid.session(key)?;
+            Some(Author::Agent(session.agent.clone()))
+        });
+        (self.braid.grade(key).unwrap_or(Grade::C), author)
     }
 
     /// Who the notes say wrote `line` of `path`.
@@ -317,12 +392,13 @@ impl Blamer {
                 continue;
             };
             if let Some((key, kind)) = noted.claim(&b.orig_path, b.orig_line) {
+                let (grade, who) = noted.who(key);
                 author.kind = kind;
-                author.grade = noted.braid.grade(key).unwrap_or(Grade::C);
-                match noted.ai.as_ref().and_then(|l| l.author(key)) {
+                author.grade = grade;
+                match who {
                     Some(Author::Agent(a)) => author.agent = Some(a),
                     Some(Author::Human(p)) => author.person = Some(p),
-                    None => author.agent = noted.braid.session(key).map(|s| s.agent.clone()),
+                    None => {}
                 }
             }
             out.push(author);

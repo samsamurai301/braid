@@ -170,7 +170,7 @@ async fn reads_come_in_the_planned_shapes() {
     assert_eq!(detail["files"][0]["path"], "src/cart.ts");
     assert_eq!(detail["files"][0]["added"], 1);
     assert_eq!(detail["signature"]["status"], "none");
-    assert_eq!(detail["ai"], Value::Null);
+    assert_eq!(detail["authorship"]["unknown"], 1);
     let parent = detail["parents"][0].as_str().unwrap().to_string();
     let first = d.get(&format!("commit/{parent}")).await;
     assert_eq!(first["children"][0], sha.as_str());
@@ -1405,4 +1405,81 @@ async fn a_sha_finds_its_commit_however_old() {
     );
     let log = d.get("log?q=0123456789abcdef").await;
     assert_eq!(log["commits"].as_array().unwrap().len(), 0);
+}
+
+/// `text` in `path` as an agent's tool call leaves it: on disk and, with
+/// the lines it inserted, in the ledger.
+fn agent_writes(d: &Daemon, ledger: &braid_prov::Ledger, path: &str, text: &str) {
+    let file = d.web.join(path);
+    let before = std::fs::read_to_string(&file).unwrap_or_default();
+    std::fs::write(&file, text).unwrap();
+    let (inserted, removed) = braid_prov::inserted_lines(&before, text);
+    ledger
+        .record(&braid_prov::Capture {
+            session: braid_prov::SessionInfo {
+                key: braid_prov::session_key("claude", "one"),
+                agent: braid_prov::AgentId::new("claude", "one", "test-model"),
+                braid_session: None,
+            },
+            worktree: d.web.clone(),
+            path: path.to_string(),
+            inserted,
+            removed,
+        })
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_says_who_wrote_the_lines_it_adds() {
+    let d = Daemon::start().await;
+    let repo = braid_git::Repo::open(&d.web).unwrap();
+    let ledger = braid_prov::Ledger::open_in(&d.web.join("../../home")).unwrap();
+    let written = "export const total = (cart) => cart.length;\nexport const empty = [];\n";
+    agent_writes(&d, &ledger, "src/pay.ts", written);
+    // The person rewords one of its lines and adds one of their own, which
+    // nothing vouches for.
+    std::fs::write(
+        d.web.join("src/pay.ts"),
+        "export const total = (cart) => cart.size;\nexport const empty = [];\nlet mine = 1;\n",
+    )
+    .unwrap();
+    git(&d.web, &["add", "-A"]);
+    git(&d.web, &["commit", "-qm", "pay"]);
+    braid_prov::seal(
+        Some(&ledger),
+        &repo,
+        "HEAD",
+        &[],
+        braid_prov::seal::Sources::Certain,
+    )
+    .unwrap();
+    let who = d.get("commit/HEAD").await["authorship"].clone();
+    assert_eq!(
+        who,
+        json!({ "ai": 1, "mixed": 1, "human": 0, "unknown": 1, "agents": ["Claude Code"],
+                "people": [], "sessions": 1, "grade": "A" })
+    );
+
+    // Without a note every line is unknown, never human.
+    let who = d.get("commit/HEAD~1").await["authorship"].clone();
+    assert_eq!(
+        (
+            who["unknown"].clone(),
+            who["human"].clone(),
+            who["grade"].clone()
+        ),
+        (json!(1), json!(0), Value::Null)
+    );
+
+    // A commit that only deletes adds no lines to speak of, and a merge
+    // leaves its branch's lines to the branch's commits.
+    std::fs::write(d.web.join("src/cart.ts"), "a\nc\n").unwrap();
+    git(&d.web, &["commit", "-qam", "less"]);
+    assert_eq!(d.get("commit/HEAD").await["authorship"], Value::Null);
+    git(&d.web, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    std::fs::write(d.web.join("side.ts"), "s\n").unwrap();
+    git(&d.web, &["add", "-A"]);
+    git(&d.web, &["commit", "-qm", "side"]);
+    git(&d.web, &["merge", "-q", "--no-edit", "main"]);
+    assert_eq!(d.get("commit/HEAD").await["authorship"], Value::Null);
 }

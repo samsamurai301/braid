@@ -8,8 +8,9 @@
   import { fileMenu } from '../menus.ts';
   import { repo } from '../store.svelte.ts';
   import Linked from './Linked.svelte';
-  import { dateTime, plural, refWords, short } from '../text.ts';
+  import { dateTime, refWords, short } from '../text.ts';
   import type { CommitDetail, DiffFile } from '../types.ts';
+  import CommitAuthorship from './CommitAuthorship.svelte';
   import DiffPane from './DiffPane.svelte';
   import FileList from './FileList.svelte';
 
@@ -155,16 +156,9 @@
             <dt>Signature</dt>
             <dd><span class="bd-badge bd-badge--{sig.tone}">{sig.text}</span></dd>
           {/if}
-          {#if detail.ai}
-            <dt>Authorship</dt>
-            <dd class="ai">
-              <span class="bd-auth bd-auth--ai" aria-hidden="true"></span>
-              <span>
-                {plural(detail.ai.ai_lines, 'line')} written by {detail.ai.agents.length ? detail.ai.agents.join(' and ') : 'an agent'}{detail.ai.sessions
-                  ? ` in ${plural(detail.ai.sessions, 'session')}`
-                  : ''}, from the note sealed with this commit.
-              </span>
-            </dd>
+          {#if detail.authorship}
+            <dt>Written by</dt>
+            <dd><CommitAuthorship of={detail.authorship} merge={detail.parents.length > 1} /></dd>
           {/if}
         </dl>
       {/if}
@@ -282,11 +276,6 @@
     padding: 0 var(--space-1);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-sm);
-  }
-  .ai {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
   }
   .icon {
     width: 24px;

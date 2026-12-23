@@ -64,7 +64,7 @@ Missing:
 - [x] **R14** Compare a branch, remote branch or tag with HEAD, and any commit or ref with the working tree. (test: `a_ref_compares_with_head_and_with_the_files_on_disk`, ui `comparing by name`)
 - [x] **R15** A SHA in the search selects that commit in the full history and scrolls to it. (test: `a_sha_finds_its_commit_however_old`, ui `a SHA in the search`)
 - [x] **R16** Columns that resize by drag and by key, and can be hidden; widths and the split are remembered. (test: ui `the commit list’s columns`)
-- [ ] **R17** The AI share of a commit in words and as a ribbon, not only a line count.
+- [x] **R17** The AI share of a commit in words and as a ribbon, not only a line count. (test: `a_commit_says_who_wrote_the_lines_it_adds`, ui `who wrote a commit`)
 - [ ] **R18** Show whitespace: marks for spaces, tabs and line endings.
 - [ ] **R19** Sizes for binary files, before and after.
 - [ ] **R20** Submodule diffs that list the commits between.

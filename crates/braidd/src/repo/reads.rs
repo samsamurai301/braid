@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use braid_git::Repo;
 use braid_git::diff::{DiffOpts, DiffSpec, Whitespace};
 use braid_git::log::{LogCommit, LogQuery};
+use braid_git::show::ChangedFile;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -482,34 +483,36 @@ pub async fn log(
     .await
 }
 
-#[derive(Serialize)]
-struct AiSummary {
-    ai_lines: u64,
-    agents: Vec<String>,
-    sessions: usize,
-}
-
-fn ai_summary(repo: &Repo, sha: &str) -> Option<AiSummary> {
-    let text = repo.note(braid_prov::AI_REF, sha).ok().flatten()?;
-    let log = braid_prov::AuthorshipLog::parse(&text).ok()?;
-    let mut ai_lines = 0u64;
-    let mut agents: Vec<String> = Vec::new();
-    let mut sessions: HashSet<String> = HashSet::new();
-    for (_, _, key) in log.lines() {
-        if let Some(braid_prov::gitai::Author::Agent(a)) = log.author(key) {
-            ai_lines += 1;
-            let name = a.tool_name();
-            if !agents.contains(&name) {
-                agents.push(name);
+/// Who wrote what a commit adds. None when it adds no lines, and for a
+/// merge nothing in its own note speaks for: the commits it brings in carry
+/// theirs. A line without evidence is unknown, never human.
+fn authorship(
+    repo: &Repo,
+    sha: &str,
+    parents: &[String],
+    files: &[ChangedFile],
+) -> Option<braid_prov::CommitShare> {
+    let merge = parents.len() > 1;
+    let parent = parents.first().map(String::as_str);
+    match braid_prov::commit_share(repo, sha, parent).ok().flatten() {
+        Some(mut share) => {
+            if merge {
+                share.lines.unknown = 0;
             }
-            sessions.insert(braid_prov::gitai::session_of(key).to_string());
+            Some(share)
+        }
+        None if merge => None,
+        None => {
+            let unknown = files.iter().filter_map(|f| f.added).sum();
+            (unknown > 0).then(|| braid_prov::CommitShare {
+                lines: braid_prov::Counts {
+                    unknown,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
         }
     }
-    (ai_lines > 0).then_some(AiSummary {
-        ai_lines,
-        agents,
-        sessions: sessions.len(),
-    })
 }
 
 #[derive(Deserialize, Default)]
@@ -539,7 +542,7 @@ pub async fn commit(
         }
         let files = r.changed_files(&info.sha, base)?;
         let children = r.children_of(&info.sha, 20_000)?;
-        let ai = ai_summary(r, &info.sha);
+        let authorship = authorship(r, &info.sha, &info.parents, &files);
         Ok(json!({
             "sha": info.sha,
             "parents": info.parents,
@@ -555,7 +558,7 @@ pub async fn commit(
             "refs": info.refs,
             "files": files,
             "signature": info.signature,
-            "ai": ai,
+            "authorship": authorship,
         }))
     })
     .await
