@@ -62,3 +62,17 @@ test('added, removed and unchanged code lines up', async ({ page }) => {
   const lefts = await page.locator('.diff .line .t').evaluateAll((els) => [...new Set(els.map((e) => Math.round(e.getBoundingClientRect().x)))]);
   expect(lefts).toHaveLength(1);
 });
+
+test('a banner that stays takes its own room, and gives it back', async ({ page }) => {
+  await page.route('**/v1/git', (r) => r.fulfill({ json: { version: '2.30.1', problem: 'Braid needs git 2.38 or later, and this machine has 2.30.1.' } }));
+  await openRepo(page);
+  const banner = page.getByRole('alert').filter({ hasText: 'Braid needs git 2.38' });
+  await expect(banner).toBeVisible();
+  const view = page.locator('.repo-view');
+  const at = await box(banner);
+  // It lay on the tabs and the git buttons.
+  await expect.poll(async () => (await box(view)).y).toBeGreaterThanOrEqual(at.y + at.height - 1);
+  await banner.getByRole('button', { name: 'Hide', exact: true }).click();
+  await expect(banner).toBeHidden();
+  await expect.poll(async () => (await box(view)).y).toBeLessThanOrEqual(at.y + 1);
+});

@@ -57,6 +57,8 @@ class App {
   message = $state<string | null>(null);
   /** Why the git on this machine won't do, until it's put away. */
   gitProblem = $state<string | null>(null);
+  /** How much of the Repository view's top the lasting banners take. */
+  bannerRoom = $state(0);
   status = $state<StreamStatus>('connecting');
   workspaces = $state<WorkspaceInfo[]>([]);
   ws = $state<string | null>(null);

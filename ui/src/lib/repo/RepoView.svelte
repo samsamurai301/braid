@@ -266,7 +266,7 @@
 
 <svelte:window onkeydown={onKey} onfocus={() => repo.pulse(['state', 'status'])} />
 
-<div class="repo-view">
+<div class="repo-view" style:top="{app.bannerRoom}px">
   <div class="tabs">
     <div class="list" role="tablist" aria-label="Repos in this workspace">
       {#each repos as r, i (r.id)}
