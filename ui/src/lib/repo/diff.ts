@@ -231,6 +231,7 @@ export interface Counted {
 }
 
 export function countLines(f: DiffFile): Counted {
+  if (f.whole) return { added: f.whole[0], removed: f.whole[1] };
   let added = 0;
   let removed = 0;
   for (const h of f.hunks)

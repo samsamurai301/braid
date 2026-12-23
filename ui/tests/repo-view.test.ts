@@ -125,11 +125,13 @@ describe('a file’s diff', () => {
     const cut = file({
       status: 'A',
       truncated: true,
+      whole: [7000, 0],
       hunks: [{ header: '@@ -0,0 +1,7000 @@', old_start: 0, old_lines: 0, new_start: 1, new_lines: 7000, lines: [line('+', 'a', null, 1)] }],
     });
     const out = text(render(DiffPane, { props: { shown: { file: cut }, side: 'work' } }).body);
     expect(out).toContain('Stage the lines shown Discard the lines shown');
     expect(out).toContain('This diff is long, so only the start is shown.');
+    expect(out).toContain('+7000 −0');
     expect(out).not.toContain('No changes');
   });
 

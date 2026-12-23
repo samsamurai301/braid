@@ -1906,12 +1906,13 @@ fn a_hunk_longer_than_the_limit_shows_its_start() {
     assert!(cut.truncated);
     assert_eq!(cut.hunks.len(), 1);
     assert_eq!(cut.hunks[0].lines.len(), braid_git::diff::MAX_LINES);
+    assert_eq!(cut.whole, Some((7_000, 0)));
     let full = DiffOpts {
         full: true,
         ..opts.clone()
     };
     let all = repo.diff(&DiffSpec::Work, &full).unwrap().remove(0);
-    assert!(!all.truncated);
+    assert!(!all.truncated && all.whole.is_none());
     assert_eq!(all.hunks[0].lines.len(), 7_000);
 
     // Lines picked in the cut diff still name the same lines.

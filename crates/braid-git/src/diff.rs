@@ -56,6 +56,8 @@ pub struct DiffFile {
     pub submodule: Option<SubmoduleMove>,
     pub hunks: Vec<Hunk>,
     pub truncated: bool,
+    /// Lines added and removed in all of it, when only the start is here.
+    pub whole: Option<(usize, usize)>,
     /// A hash of this file's patch text, so a selection made on one
     /// version of the diff is never applied to another.
     pub key: String,
@@ -326,6 +328,11 @@ impl Repo {
 /// Cuts a file's diff to its first [`MAX_LINES`] lines, in the middle of a
 /// hunk when need be: a new file is one hunk however long it is.
 fn cut(f: &mut DiffFile) {
+    let all = |k: char| {
+        let lines = f.hunks.iter().flat_map(|h| &h.lines);
+        lines.filter(|l| l.k == k).count()
+    };
+    let whole = (all('+'), all('-'));
     let mut room = MAX_LINES;
     for i in 0..f.hunks.len() {
         let len = f.hunks[i].lines.len();
@@ -336,6 +343,7 @@ fn cut(f: &mut DiffFile) {
         f.hunks[i].lines.truncate(room);
         f.hunks.truncate(i + usize::from(room > 0));
         f.truncated = true;
+        f.whole = Some(whole);
         return;
     }
 }
@@ -519,6 +527,7 @@ fn parse_file(raw: Raw, chunks: &[&str]) -> DiffFile {
         submodule: None,
         hunks,
         truncated: false,
+        whole: None,
         header,
         blobs: raw.blobs,
     }
@@ -919,6 +928,7 @@ diff --git \"a/empty \\\"one\\\".txt\" \"b/empty \\\"one\\\".txt\"\nnew file mod
                 lines: ls,
             }],
             truncated: false,
+            whole: None,
             key: String::new(),
             header: vec![
                 "diff --git a/f.txt b/f.txt".into(),
