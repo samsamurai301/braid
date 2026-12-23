@@ -44,6 +44,8 @@ export interface RepoOp {
   /** MERGE_MSG: the prepared commit message; bisect: what it found, by its
    * subject. */
   message: string | null;
+  /** Bisect: the mark it still needs, for another commit than HEAD. */
+  waits_for?: 'good' | 'bad' | null;
 }
 
 export type Code = '.' | 'M' | 'A' | 'D' | 'R' | 'C' | 'T' | 'U' | '?';

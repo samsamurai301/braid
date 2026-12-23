@@ -79,6 +79,8 @@ export function opSentence(state: RepoState): string {
     case 'bisect':
       if (op.onto) return `Bisect found it: ${short(op.onto)} “${op.message ?? ''}” is where it changed.`;
       if (op.total) return `Only skipped commits are left: it changed in one of ${op.total}. Mark one of them good or bad to go on.`;
+      if (op.waits_for === 'good') return `Bisecting: ${short(state.head.sha)} is marked bad. Now mark an older commit that still worked as good, from its menu in the list.`;
+      if (op.waits_for === 'bad') return `Bisecting: ${short(state.head.sha)} is marked good. Now mark a later commit where it’s wrong as bad, from its menu in the list.`;
       return `Bisecting: mark ${short(state.head.sha)} good or bad to narrow it down.`;
   }
 }

@@ -383,7 +383,7 @@
         {@const found = st.op.onto}
         {#if found}
           <button class="bd-btn bd-btn--sm" onclick={() => repo.showCommit(found)}>Show {short(found)}</button>
-        {:else if !st.op.total}
+        {:else if !st.op.total && !st.op.waits_for}
           <button class="bd-btn bd-btn--sm" onclick={() => act.bisect('good')}>Good</button>
           <button class="bd-btn bd-btn--sm" onclick={() => act.bisect('bad')}>Bad</button>
           <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => act.bisect('skip')}>Skip</button>

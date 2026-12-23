@@ -66,6 +66,9 @@ describe('words', () => {
     const bisect = { kind: 'bisect', step: null, total: null, head_name: 'main', onto: null, label: null, message: null } as const;
     const at = { branch: null, sha: 'f'.repeat(40), detached: true, unborn: false };
     expect(opSentence(state({ head: at, op: bisect }))).toBe('Bisecting: mark fffffff good or bad to narrow it down.');
+    // Marked already: the other mark is for another commit.
+    expect(opSentence(state({ head: at, op: { ...bisect, waits_for: 'good' } }))).toBe('Bisecting: fffffff is marked bad. Now mark an older commit that still worked as good, from its menu in the list.');
+    expect(opSentence(state({ head: at, op: { ...bisect, waits_for: 'bad' } }))).toContain('fffffff is marked good. Now mark a later commit');
     expect(opSentence(state({ head: at, op: { ...bisect, onto: 'a'.repeat(40), message: 'Fix cart' } }))).toBe('Bisect found it: aaaaaaa “Fix cart” is where it changed.');
     expect(opSentence(state({ head: at, op: { ...bisect, total: 2 } }))).toContain('it changed in one of 2.');
     const words = (['bisect-good', 'bisect-bad', 'bisect-skip'] as const).map((kind) => refWords({ kind, name: kind.slice(7), current: false }));

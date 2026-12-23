@@ -1288,6 +1288,9 @@ impl Repo {
     // Bisect --------------------------------------------------------------
 
     /// `start`, `good`, `bad`, `skip` or `reset`, at `rev` or HEAD.
+    /// Starts, marks a commit in, or ends a bisect. A mark git can't go on
+    /// from (local changes in the way of the next commit) isn't kept: it can
+    /// be made again once they're out of the way.
     pub fn bisect(&self, action: &str, rev: Option<&str>, live: Live<'_>) -> Result<Outcome> {
         let sha = rev.map(|r| self.commit_sha(r)).transpose()?;
         let mut args = vec!["bisect"];
@@ -1300,13 +1303,103 @@ impl Repo {
         {
             args.push(s);
         }
+        let marks = matches!(action, "good" | "bad" | "skip");
+        let before = if marks {
+            self.not_the_other(action, sha.as_deref())?;
+            Some(self.bisect_now()?)
+        } else {
+            None
+        };
         let mut out = self.write(&args, None, live)?;
         // With only skipped commits left git exits with 2, though the mark
         // is made: the operation's state says that's where it ended.
         if out.code == 2 && self.op_state()?.is_some_and(|o| o.total.is_some()) {
             out.code = 0;
         }
+        if out.code != 0 {
+            // A hook can fail after git went on, and then the mark counts.
+            if let Some(before) = before
+                && before.head == self.head()?.sha
+            {
+                self.bisect_back(before)?;
+            }
+            let (changed, new) = in_the_way(&out.text);
+            if !new.is_empty() {
+                return Err(Error::Untracked(new));
+            }
+            if !changed.is_empty() {
+                return Err(Error::InTheWay(changed));
+            }
+        }
         self.done(out.check(self, &args)?)
+    }
+
+    /// Refuses to call a commit good that's marked bad, or the other way
+    /// round: git would keep both marks, and then nothing works any more.
+    fn not_the_other(&self, action: &str, sha: Option<&str>) -> Result<()> {
+        let other = match action {
+            "good" => "bisect-bad",
+            "bad" => "bisect-good",
+            _ => return Ok(()),
+        };
+        let sha = match sha {
+            Some(s) => s.to_string(),
+            None => self.commit_sha("HEAD")?,
+        };
+        let marks = self.bisect_marks()?;
+        match marks.iter().find(|(s, m)| *s == sha && m.kind == other) {
+            None => Ok(()),
+            Some((_, m)) => Err(Error::Invalid(format!(
+                "{} is marked {} already, so it can't be {action} too. Mark another commit, or stop and start again.",
+                &sha[..7],
+                m.name
+            ))),
+        }
+    }
+
+    fn bisect_now(&self) -> Result<BisectNow> {
+        let dir = self.git_dir()?;
+        let files = BISECT_FILES.map(|f| (dir.join(f), std::fs::read(dir.join(f)).ok()));
+        Ok(BisectNow {
+            head: self.head()?.sha,
+            files: files.into(),
+            refs: self.bisect_refs()?,
+        })
+    }
+
+    fn bisect_back(&self, before: BisectNow) -> Result<()> {
+        let now = self.bisect_refs()?;
+        for (name, sha) in &now {
+            if !before.refs.iter().any(|(n, _)| n == name) {
+                self.update_ref(name, None, Some(sha), "braid: a mark taken back")?;
+            }
+        }
+        for r @ (name, sha) in &before.refs {
+            if !now.contains(r) {
+                let is = now.iter().find(|(n, _)| n == name);
+                let is = is.map(|(_, sha)| sha.as_str());
+                self.update_ref(name, Some(sha), is, "braid: a mark taken back")?;
+            }
+        }
+        for (path, was) in before.files {
+            match was {
+                Some(bytes) => std::fs::write(&path, bytes).map_err(Error::Spawn)?,
+                None if path.exists() => std::fs::remove_file(&path).map_err(Error::Spawn)?,
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The refs git keeps a bisect's marks in, by full name.
+    fn bisect_refs(&self) -> Result<Vec<(String, String)>> {
+        let format = "--format=%(refname) %(objectname)";
+        let out = self.run(&["for-each-ref", format, "refs/bisect/"])?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(name, sha)| (name.to_string(), sha.to_string()))
+            .collect())
     }
 
     // Submodules ------------------------------------------------------------
@@ -1332,6 +1425,20 @@ impl Repo {
 pub fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8000).any(|b| *b == 0)
 }
+
+/// What a mark in a bisect changes besides what's checked out.
+struct BisectNow {
+    head: Option<String>,
+    files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
+    refs: Vec<(String, String)>,
+}
+
+const BISECT_FILES: [&str; 4] = [
+    "BISECT_LOG",
+    "BISECT_TERMS",
+    "BISECT_EXPECTED_REV",
+    "BISECT_ANCESTORS_OK",
+];
 
 /// The files a checkout refuses to write over: ones with local changes, and
 /// ones git doesn't have.

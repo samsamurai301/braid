@@ -72,6 +72,9 @@ pub struct OpState {
     pub label: Option<String>,
     /// The prepared commit message; bisect: what it found, by its subject.
     pub message: Option<String>,
+    /// Bisect: `good` or `bad`, when it still needs that mark and what's
+    /// checked out has the other one, so another commit has to get it.
+    pub waits_for: Option<String>,
 }
 
 /// Where the operation in progress began, from the files git keeps for it,
@@ -175,6 +178,7 @@ impl Repo {
                 onto,
                 label,
                 message,
+                waits_for: None,
             }));
         }
         let incoming = |kind: &str, head: &str| -> Option<OpState> {
@@ -187,6 +191,7 @@ impl Repo {
                 onto: Some(sha.lines().next().unwrap_or_default().to_string()),
                 label: None,
                 message: message.clone(),
+                waits_for: None,
             })
         };
         if let Some(mut op) = incoming("merge", "MERGE_HEAD") {
@@ -221,11 +226,16 @@ impl Repo {
                 onto: None,
                 label: None,
                 message: None,
+                waits_for: None,
             }));
         }
         if let Ok(log) = std::fs::read(dir.join("BISECT_LOG")) {
             let (found, total) = bisect_end(&String::from_utf8_lossy(&log));
             let (onto, message) = found.unzip();
+            let waits_for = match (&onto, total) {
+                (None, None) => self.bisect_waits_for()?,
+                _ => None,
+            };
             return Ok(Some(OpState {
                 kind: "bisect".into(),
                 step: None,
@@ -234,9 +244,25 @@ impl Repo {
                 onto,
                 label: None,
                 message,
+                waits_for,
             }));
         }
         Ok(None)
+    }
+}
+
+impl Repo {
+    fn bisect_waits_for(&self) -> Result<Option<String>> {
+        let marks = self.bisect_marks()?;
+        let has = |kind: &str| marks.iter().any(|(_, m)| m.kind == kind);
+        let waits = match (has("bisect-good"), has("bisect-bad")) {
+            (true, false) => "bad",
+            (false, true) => "good",
+            _ => return Ok(None),
+        };
+        let head = self.commit_sha("HEAD")?;
+        let marked = marks.iter().any(|(sha, _)| *sha == head);
+        Ok(marked.then(|| waits.to_string()))
     }
 }
 

@@ -973,6 +973,11 @@ async fn changes_that_dont_fit_the_other_branch_are_never_lost() {
     assert_eq!(done["conflicts"], json!(["list.txt"]));
     assert_eq!(d.branch(), "feat");
     assert!(d.read("list.txt").contains("<<<<<<<"));
+    let sides = d.get("conflict?path=list.txt").await;
+    assert_eq!(
+        (&sides["ours_label"], &sides["theirs_label"]),
+        (&json!("feat"), &json!("the stash"))
+    );
     assert_eq!(d.git(&["show", "stash@{0}:list.txt"]), mine.trim_end());
     d.undo("Check out feat").await;
     assert_eq!((d.branch(), d.dirt()), ("main".into(), before.clone()));
@@ -1174,6 +1179,62 @@ async fn a_bisect_shows_its_marks_and_what_it_found() {
     assert_eq!(marked(&d).await, ["c7 bad slow", "c0 good fast"]);
     let (status, _) = d.post("bisect", json!({ "action": "explode" })).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bisect_mark_git_cant_follow_leaves_nothing_behind() {
+    let d = Daemon::start().await;
+    let shas: Vec<String> = (0..6)
+        .map(|i| d.commit("n.txt", &format!("{i}\n"), &format!("c{i}")))
+        .collect();
+    let mark = async |action: &str, rev: Option<&str>| {
+        d.post("bisect", json!({ "action": action, "rev": rev }))
+            .await
+    };
+    let waits = async || d.get("state").await["op"]["waits_for"].clone();
+    d.write("n.txt", "mine\n");
+    assert_eq!(mark("start", None).await.0, StatusCode::OK);
+    assert_eq!(waits().await, Value::Null);
+    assert_eq!(mark("bad", None).await.0, StatusCode::OK);
+    assert_eq!(waits().await, "good", "HEAD has its mark");
+
+    // The next commit to try is other than the file on disk.
+    let (status, v) = mark("good", Some(&shas[0])).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(v["in_the_way"], json!(["n.txt"]));
+    assert_eq!(marked(&d).await, ["c5 bad bad"]);
+    assert_eq!(
+        (d.read("n.txt").as_str(), waits().await),
+        ("mine\n", json!("good"))
+    );
+
+    // A commit is one or the other: git would keep both and be stuck.
+    let (status, v) = mark("good", None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let why = v["error"].as_str().unwrap();
+    assert!(why.contains("is marked bad already"), "{why}");
+    assert_eq!(marked(&d).await, ["c5 bad bad"]);
+
+    // Out of the way, the same mark goes through.
+    d.git(&["stash", "push", "-q"]);
+    assert_eq!(mark("good", Some(&shas[0])).await.0, StatusCode::OK);
+    assert_eq!(waits().await, Value::Null);
+    while d.get("state").await["op"]["onto"].is_null() {
+        let at = d.git(&["rev-parse", "HEAD"]);
+        let i = shas.iter().position(|s| *s == at).unwrap();
+        // A mark that moves the bad end fails as harmlessly.
+        d.write("n.txt", "mine again\n");
+        let action = if i >= 2 { "bad" } else { "good" };
+        let before = marked(&d).await;
+        if mark(action, None).await.0 != StatusCode::OK {
+            assert_eq!(marked(&d).await, before);
+        }
+        d.git(&["checkout", "-q", "--", "."]);
+        if marked(&d).await == before {
+            assert_eq!(mark(action, None).await.0, StatusCode::OK);
+        }
+    }
+    assert_eq!(d.get("state").await["op"]["onto"], json!(shas[2]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
