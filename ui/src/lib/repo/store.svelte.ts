@@ -99,8 +99,9 @@ class RepoStore {
   problem = $state<Problem | null>(null);
   notice = $state<string | null>(null);
   dialog = $state<DialogSpec | null>(null);
-  /** Interactive rebase onto this revision, with a label for it. */
-  rebase = $state<{ onto: string; label: string } | null>(null);
+  /** Interactive rebase onto this revision, with a label for it, and
+   * whether other branches move along (to start with). */
+  rebase = $state<{ onto: string; label: string; moveBranches?: boolean } | null>(null);
   activityOpen = $state(false);
   /** Commit shown in the quick-look popover. */
   quickLook = $state<string | null>(null);

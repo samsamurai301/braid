@@ -95,12 +95,18 @@ impl Repo {
             (None, true) => None,
             (None, false) => return Err(Error::Invalid("Choose what to rebase onto.".into())),
         };
-        let mut args: Vec<String> = vec!["rebase".into()];
+        // The person chose, so git's own `rebase.updateRefs` doesn't.
+        let mut args: Vec<String> = if opts.update_refs {
+            vec!["rebase".into(), "--update-refs".into()]
+        } else {
+            vec![
+                "-c".into(),
+                "rebase.updateRefs=false".into(),
+                "rebase".into(),
+            ]
+        };
         if opts.autostash {
             args.push("--autostash".into());
-        }
-        if opts.update_refs {
-            args.push("--update-refs".into());
         }
         let mut env: Vec<(&str, String)> = Vec::new();
         let interactive = opts.steps.is_some() || opts.autosquash;
@@ -109,7 +115,12 @@ impl Repo {
         }
         if let Some(steps) = &opts.steps {
             let (_, plan) = self.rebase_plan(onto.as_deref())?;
-            let todo = self.write_todo(steps, &plan)?;
+            let branches = if opts.update_refs {
+                self.branches_in_head()?
+            } else {
+                Vec::new()
+            };
+            let todo = self.write_todo(steps, &plan, &branches)?;
             env.push(("GIT_SEQUENCE_EDITOR", format!("cp {}", sh_quote(&todo))));
         } else if opts.autosquash {
             args.push("--autosquash".into());
@@ -165,8 +176,16 @@ impl Repo {
     }
 
     /// Writes the todo list and message files under the git directory and
-    /// returns the todo's path.
-    fn write_todo(&self, steps: &[Step], plan: &[LogCommit]) -> Result<String> {
+    /// returns the todo's path. `branches` (full ref, SHA) move along: git
+    /// only does what the list says, so each gets an `update-ref` line
+    /// after the commit its own commit ends up in, folded ones included; a
+    /// branch on a dropped commit moves to the one before.
+    fn write_todo(
+        &self,
+        steps: &[Step],
+        plan: &[LogCommit],
+        branches: &[(String, String)],
+    ) -> Result<String> {
         if steps.is_empty() {
             return Err(Error::Invalid("The plan is empty.".into()));
         }
@@ -184,6 +203,12 @@ impl Repo {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(e.to_string()))?;
         let mut todo = String::new();
+        let mut follow: Vec<&str> = Vec::new();
+        let settle = |todo: &mut String, follow: &mut Vec<&str>| {
+            for r in follow.drain(..) {
+                let _ = writeln!(todo, "update-ref {r}");
+            }
+        };
         for (i, step) in steps.iter().enumerate() {
             let Some(commit) = plan
                 .iter()
@@ -194,6 +219,18 @@ impl Repo {
                     step.sha
                 )));
             };
+            if matches!(
+                step.action,
+                StepAction::Pick | StepAction::Reword | StepAction::Edit
+            ) {
+                settle(&mut todo, &mut follow);
+            }
+            follow.extend(
+                branches
+                    .iter()
+                    .filter(|(_, sha)| *sha == commit.sha)
+                    .map(|(r, _)| r.as_str()),
+            );
             let word = match step.action {
                 StepAction::Pick | StepAction::Reword => "pick",
                 StepAction::Edit => "edit",
@@ -224,6 +261,7 @@ impl Repo {
                 );
             }
         }
+        settle(&mut todo, &mut follow);
         let path = dir.join("todo");
         std::fs::write(&path, todo).map_err(|e| Error::Invalid(e.to_string()))?;
         Ok(path.display().to_string())

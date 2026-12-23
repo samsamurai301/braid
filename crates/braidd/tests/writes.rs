@@ -82,3 +82,71 @@ async fn text_that_is_not_utf8_is_never_rewritten_line_by_line() {
         b"caf\xe9\nfeat\n"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interactive_rebase_moves_other_branches_along() {
+    let d = Daemon::start().await;
+    d.git(&["switch", "-qc", "feat"]);
+    let mut shas = Vec::new();
+    for name in ["one", "two", "three", "four", "five"] {
+        shas.push(d.commit(&format!("{name}.ts"), name, name));
+        d.git(&["branch", &format!("at-{name}")]);
+    }
+    let elsewhere = d.root.join("elsewhere");
+    d.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "in-worktree",
+        elsewhere.to_str().unwrap(),
+        "feat~2",
+    ]);
+    d.git(&["switch", "-q", "main"]);
+    let main = d.commit("main.ts", "m", "main moved");
+    d.git(&["switch", "-q", "feat"]);
+    let tip = d.tip("feat");
+    let step = |i: usize, action: &str| json!({ "sha": shas[i], "action": action });
+    let subjects = |rev: &str| d.git(&["log", "--format=%s", &format!("main..{rev}")]);
+
+    // Reordered, folded, dropped: each branch follows the commit its own
+    // commit ended up in, or the one before when its commit is dropped.
+    let mut squash = step(1, "squash");
+    squash["message"] = json!("two and one");
+    let steps = json!([
+        step(2, "pick"),
+        step(0, "pick"),
+        squash,
+        step(3, "drop"),
+        step(4, "pick"),
+    ]);
+    d.ok(
+        "rebase",
+        json!({ "onto": "main", "steps": steps, "autostash": true, "update_refs": true }),
+    )
+    .await;
+    assert_eq!(subjects("feat"), "five\ntwo and one\nthree");
+    assert_eq!(subjects("at-three"), "three");
+    assert_eq!(subjects("at-one"), "two and one\nthree");
+    assert_eq!(d.tip("at-two"), d.tip("at-one"));
+    assert_eq!(d.tip("at-four"), d.tip("at-one"), "its commit was dropped");
+    assert_eq!(d.tip("at-five"), d.tip("feat"));
+    assert_eq!(
+        d.tip("in-worktree"),
+        shas[2],
+        "a branch checked out elsewhere stays"
+    );
+    d.undo("Rebase interactively onto main").await;
+    for (name, sha) in ["one", "two", "three", "four", "five"].iter().zip(&shas) {
+        assert_eq!(d.tip(&format!("at-{name}")), *sha);
+    }
+    assert_eq!(d.tip("feat"), tip);
+
+    // Not asked for, even where git's own config says otherwise: only the
+    // branch itself moves.
+    d.git(&["config", "rebase.updateRefs", "true"]);
+    d.ok("rebase", json!({ "onto": "main", "update_refs": false }))
+        .await;
+    assert_eq!(d.tip("at-one"), shas[0]);
+    assert_eq!(d.git(&["merge-base", "feat", "main"]), main);
+}

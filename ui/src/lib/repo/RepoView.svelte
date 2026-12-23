@@ -416,7 +416,7 @@
 
 <Menu />
 {#if repo.dialog}<ActionDialog spec={repo.dialog} />{/if}
-{#if repo.rebase}<RebaseDialog onto={repo.rebase.onto} label={repo.rebase.label} />{/if}
+{#if repo.rebase}<RebaseDialog onto={repo.rebase.onto} label={repo.rebase.label} moveBranches={repo.rebase.moveBranches} />{/if}
 
 <style>
   /* Syntax, monochrome by design: weight, ink levels and italics only. */

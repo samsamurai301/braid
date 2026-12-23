@@ -2,8 +2,9 @@
 // stopped says, what aborting puts back, and what each dialog offers.
 import { describe, expect, it } from 'vitest';
 import { versions } from '../src/lib/repo/conflict.ts';
+import { initialRows, move, preview, setAction } from '../src/lib/repo/rebase.ts';
 import { abortText, stopText } from '../src/lib/repo/text.ts';
-import type { Conflict, RepoState } from '../src/lib/repo/types.ts';
+import type { Branch, Conflict, LogCommit, RepoState } from '../src/lib/repo/types.ts';
 
 function state(over: Partial<RepoState> = {}): RepoState {
   return {
@@ -16,6 +17,31 @@ function state(over: Partial<RepoState> = {}): RepoState {
     ...over,
   };
 }
+
+const commit = (sha: string, parents: string[] = []): LogCommit => ({
+  sha,
+  parents,
+  author: 'A',
+  email: 'a@x',
+  time: 0,
+  subject: `Subject of ${sha}`,
+  refs: [],
+  ai: false,
+});
+
+const branch = (name: string, sha: string, over: Partial<Branch> = {}): Branch => ({
+  name,
+  sha,
+  current: false,
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  gone: false,
+  worktree: null,
+  subject: '',
+  time: 0,
+  ...over,
+});
 
 describe('an operation that stops', () => {
   it('says why, and never that it finished', () => {
@@ -55,5 +81,25 @@ describe('a conflict in a file that can’t be merged by line', () => {
 
   it('offers only the side that still has the file', () => {
     expect(versions({ ...c, kind: 'DU', has_ours: false })).toEqual([{ take: 'theirs', name: 'feat/logo' }]);
+  });
+});
+
+describe('other branches in an interactive rebase', () => {
+  const rows = initialRows({ onto: 'o', commits: [commit('a1'), commit('b2'), commit('c3')] }, [
+    branch('part', 'b2'),
+    branch('feat', 'c3', { current: true }),
+    branch('elsewhere', 'a1', { worktree: '/w/elsewhere' }),
+  ]);
+
+  it('leaves out the branch being rebased and those checked out in another worktree', () => {
+    expect(rows.map((r) => r.branches)).toEqual([[], ['part'], []]);
+  });
+
+  it('shows where each ends up, as braidd moves it', () => {
+    const at = (r: typeof rows): string[][] => preview(r).map((c) => c.branches);
+    expect(at(rows)).toEqual([[], ['part'], []]);
+    expect(at(setAction(rows, 1, 'squash'))).toEqual([['part'], []]);
+    expect(at(setAction(rows, 1, 'drop'))).toEqual([['part'], []]);
+    expect(at(move(rows, 1, 0))).toEqual([['part'], [], []]);
   });
 });

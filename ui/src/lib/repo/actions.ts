@@ -476,7 +476,7 @@ export function rebaseOnto(onto?: string): void {
     run: async (v) => {
       const target = s(v, 'onto').trim();
       if (b(v, 'interactive')) {
-        repo.rebase = { onto: target, label: target };
+        repo.rebase = { onto: target, label: target, moveBranches: b(v, 'update_refs') };
         return;
       }
       await repo.write(

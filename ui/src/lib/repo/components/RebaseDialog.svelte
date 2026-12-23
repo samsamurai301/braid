@@ -10,7 +10,7 @@
   import { repo } from '../store.svelte.ts';
   import { plural, short } from '../text.ts';
 
-  let { onto, label }: { onto: string; label: string } = $props();
+  let { onto, label, moveBranches = false }: { onto: string; label: string; moveBranches?: boolean } = $props();
 
   let dialog = $state<HTMLDialogElement>();
   let rows = $state<PlanRow[]>([]);
@@ -28,6 +28,7 @@
   const issues = $derived(problems(rows));
   const result = $derived(preview(rows));
   const branch = $derived(repo.state?.head.branch ?? 'HEAD');
+  const others = $derived(rows.flatMap((r) => r.branches));
 
   $effect(() => {
     const api = repo.api;
@@ -42,7 +43,8 @@
     api
       .rebasePlan(target)
       .then((p) => {
-        rows = initialRows(p);
+        rows = initialRows(p, repo.refs?.branches ?? []);
+        updateRefs = moveBranches;
         original = rows;
         ontoSha = p.onto;
         at = Math.max(0, rows.length - 1);
@@ -101,7 +103,7 @@
       const r = await repo.write(
         'Interactive rebase',
         'rebase',
-        { onto: ontoSha || onto, steps: steps(rows), autostash, update_refs: updateRefs },
+        { onto: ontoSha || onto, steps: steps(rows), autostash, update_refs: updateRefs && others.length > 0 },
         `Rebased ${what} of ${branch}.`,
       );
       if (r || repo.state?.op) close();
@@ -168,7 +170,10 @@
                 {#each ACTIONS as a (a.id)}<option value={a.id} title={a.help}>{a.label}</option>{/each}
               </select>
               <span class="sha">{short(r.sha)}</span>
-              <span class="subject">{r.subject}</span>
+              <span class="subject">
+                {#each r.branches as b (b)}<span class="bd-badge">{b}</span>{/each}
+                {r.subject}
+              </span>
               {#if r.action === 'reword' || r.action === 'squash'}
                 <textarea
                   rows="2"
@@ -189,6 +194,7 @@
                 <span class="subject">{c.subject}</span>
                 {#if c.from.length > 1}<span class="faint">{plural(c.from.length, 'commit')} folded</span>{/if}
                 {#if c.stops}<span class="faint">stops to edit</span>{/if}
+                {#if updateRefs && c.branches.length}<span class="faint">{c.branches.join(', ')} moves here</span>{/if}
               </li>
             {:else}
               <li class="faint">No commits left.</li>
@@ -202,7 +208,12 @@
     </div>
     <footer>
       <label><input type="checkbox" bind:checked={autostash} /> Stash local changes first</label>
-      <label><input type="checkbox" bind:checked={updateRefs} /> Move other branches along</label>
+      {#if others.length}
+        <label title={others.join(', ')}>
+          <input type="checkbox" bind:checked={updateRefs} />
+          Move {others.length === 1 ? others[0] : plural(others.length, 'other branch', 'other branches')} along
+        </label>
+      {/if}
       <span class="grow"></span>
       <button class="bd-btn bd-btn--ghost" onclick={close}>Cancel</button>
       <button
