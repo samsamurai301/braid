@@ -261,10 +261,21 @@ impl Repo {
     pub fn save_blobs(&self, paths: &[String]) -> Result<Vec<(String, String)>> {
         let files: Vec<&String> = paths
             .iter()
-            .filter(|p| self.root().join(p).is_file())
+            // A link's own content is where it points, not what's there.
+            .filter(|p| self.is_plain_file(p))
             .collect();
         if files.is_empty() {
             return Ok(Vec::new());
+        }
+        if files.iter().any(|p| p.contains('\n')) {
+            // git reads the list line by line.
+            return files
+                .into_iter()
+                .map(|p| {
+                    let out = self.run(&["hash-object", "-w", "--no-filters", "--", p])?;
+                    Ok((p.clone(), String::from_utf8_lossy(&out).trim().to_string()))
+                })
+                .collect();
         }
         let mut input = String::new();
         for p in &files {

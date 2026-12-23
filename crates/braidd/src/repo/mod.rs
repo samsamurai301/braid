@@ -459,7 +459,7 @@ where
     let done = tokio::task::spawn_blocking(move || {
         let repo = Repo::open(&at)?;
         let start = repo.op_start().ok().flatten();
-        let before = undo::before(&repo, &plan);
+        let before = undo::before(&repo, &plan)?;
         let line = |l: &str| worker.line(l);
         let live = Live {
             line: Some(&line),

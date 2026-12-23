@@ -169,6 +169,14 @@ impl Repo {
         self.root().join(path).symlink_metadata().is_ok()
     }
 
+    /// Whether a file is at `path`, and not a link to one.
+    pub fn is_plain_file(&self, path: &str) -> bool {
+        self.root()
+            .join(path)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    }
+
     /// Deletes files, and the folders that leaves empty.
     pub fn remove_files(&self, paths: &[String]) -> Result<()> {
         for p in paths {
