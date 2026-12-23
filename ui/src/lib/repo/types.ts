@@ -255,6 +255,28 @@ export interface Hunk {
   lines: DiffLine[];
 }
 
+export interface SubmoduleCommit {
+  sha: string;
+  subject: string;
+  author: string;
+  time: number;
+}
+
+/** A submodule's move from one commit to another. */
+export interface SubmoduleMove {
+  old: string | null;
+  new: string | null;
+  /** Commits the move brings in and leaves behind, newest first. */
+  added: SubmoduleCommit[];
+  removed: SubmoduleCommit[];
+  /** A list was cut to 100. */
+  more: boolean;
+  /** This clone hasn't both commits, so the lists are empty. */
+  missing: boolean;
+  /** It has changes of its own that aren't committed. */
+  dirty: boolean;
+}
+
 export interface DiffFile {
   path: string;
   orig: string | null;
@@ -266,6 +288,7 @@ export interface DiffFile {
   /** Bytes before and after, for binary files; null where there's no file. */
   old_size: number | null;
   new_size: number | null;
+  submodule: SubmoduleMove | null;
   hunks: Hunk[];
   /** Over 5,000 lines: ask again with full=1. */
   truncated: boolean;

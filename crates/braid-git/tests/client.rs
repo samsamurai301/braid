@@ -1654,3 +1654,91 @@ fn binary_files_say_their_size_before_and_after() {
     };
     assert_eq!(sizes(&commit, &[]), sorted);
 }
+
+#[test]
+fn a_submodule_move_lists_the_commits_between() {
+    let (lib_dir, _lib) = new_repo();
+    let lib = lib_dir.path();
+    write(lib, "l.txt", "1\n");
+    let one = commit_all(lib, "lib one");
+    write(lib, "l.txt", "2\n");
+    let two = commit_all(lib, "lib two");
+    write(lib, "l.txt", "3\n");
+    let three = commit_all(lib, "lib three: a \"quoted\" | subject");
+
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    let url = lib.display().to_string();
+    let allow = "protocol.file.allow=always";
+    git(
+        d,
+        &["-c", allow, "submodule", "add", "-q", &url, "libs/my lib"],
+    );
+    let sub = d.join("libs/my lib");
+    pin_config(&sub);
+    git(&sub, &["checkout", "-q", &one]);
+    commit_all(d, "add lib at one");
+    let moved = |spec: &DiffSpec| {
+        let files = repo.diff(spec, &DiffOpts::default()).unwrap();
+        let f = files.into_iter().find(|f| f.path == "libs/my lib").unwrap();
+        f.submodule.unwrap()
+    };
+    let subjects = |list: &[braid_git::submodule::SubmoduleCommit]| -> Vec<String> {
+        list.iter().map(|c| c.subject.clone()).collect()
+    };
+
+    // Moved on disk, with a change of its own inside.
+    git(&sub, &["checkout", "-q", &three]);
+    write(&sub, "l.txt", "mine\n");
+    let m = moved(&DiffSpec::Work);
+    assert_eq!(
+        (m.old.as_deref(), m.new.as_deref()),
+        (Some(&*one), Some(&*three))
+    );
+    assert_eq!(
+        subjects(&m.added),
+        ["lib three: a \"quoted\" | subject", "lib two"]
+    );
+    assert_eq!(
+        (m.removed.len(), m.dirty, m.missing, m.more),
+        (0, true, false, false)
+    );
+    assert_eq!(
+        (m.added[1].sha.as_str(), m.added[1].author.as_str()),
+        (&*two, "Test")
+    );
+
+    // Committed, then moved back and onto a commit of its own: both ways.
+    git(&sub, &["checkout", "-qf", &three]);
+    commit_all(d, "lib to three");
+    let head = DiffSpec::Commit {
+        sha: "HEAD".into(),
+        parent: 1,
+    };
+    assert_eq!(moved(&head).added.len(), 2);
+    git(&sub, &["checkout", "-qf", &two]);
+    write(&sub, "own.txt", "x\n");
+    commit_all(&sub, "ours");
+    let m = moved(&DiffSpec::Work);
+    assert_eq!(subjects(&m.added), ["ours"]);
+    assert_eq!(subjects(&m.removed), ["lib three: a \"quoted\" | subject"]);
+    git(d, &["checkout", "-q", "--", "."]);
+    git(&sub, &["checkout", "-qf", &three]);
+
+    // Not checked out here: it says so, and never answers for the outer
+    // repo.
+    git(d, &["submodule", "deinit", "-q", "-f", "libs/my lib"]);
+    let m = moved(&head);
+    assert!(m.missing && m.added.is_empty() && m.removed.is_empty());
+    assert_eq!(m.new.as_deref(), Some(&*three));
+
+    // An added one only says where it starts.
+    let m = moved(&DiffSpec::Commit {
+        sha: "HEAD~1".into(),
+        parent: 1,
+    });
+    assert_eq!(
+        (m.old, m.new.as_deref(), m.missing),
+        (None, Some(&*one), false)
+    );
+}

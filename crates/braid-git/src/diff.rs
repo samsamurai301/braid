@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::history::{EMPTY_TREE, unquote_c};
 use crate::run::Exec;
+use crate::submodule::SubmoduleMove;
 use crate::{Error, Repo, Result};
 
 /// Diffs longer than this many lines are cut unless asked for in full.
@@ -54,6 +55,8 @@ pub struct DiffFile {
     /// count. None where there is no file, or no telling.
     pub old_size: Option<u64>,
     pub new_size: Option<u64>,
+    /// What a submodule's new commit brings, when this is one.
+    pub submodule: Option<SubmoduleMove>,
     pub hunks: Vec<Hunk>,
     pub truncated: bool,
     /// A hash of this file's patch text, so a selection made on one
@@ -199,6 +202,9 @@ impl Repo {
         }
         let on_disk = matches!(spec, DiffSpec::Work | DiffSpec::Tree { .. });
         self.fill_sizes(&mut files, on_disk)?;
+        for f in &mut files {
+            f.submodule = self.submodule_move(f)?;
+        }
         Ok(files)
     }
 
@@ -553,6 +559,7 @@ fn parse_file(raw: Raw, chunks: &[&str]) -> DiffFile {
         new_mode: mode(&raw.new_mode),
         old_size: None,
         new_size: None,
+        submodule: None,
         hunks,
         truncated: false,
         header,
@@ -945,6 +952,7 @@ diff --git \"a/empty \\\"one\\\".txt\" \"b/empty \\\"one\\\".txt\"\nnew file mod
             new_mode: None,
             old_size: None,
             new_size: None,
+            submodule: None,
             hunks: vec![Hunk {
                 header: String::new(),
                 old_start: 1,

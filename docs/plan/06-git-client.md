@@ -578,11 +578,16 @@ interface CommitDetail {
 //   orig: a renamed file's old path; without it git sees only a new file at `path`
 interface DiffLine { k: ' ' | '+' | '-' | '\\'; o: number | null; n: number | null; t: string }
 interface Hunk { header: string; old_start: number; old_lines: number; new_start: number; new_lines: number; lines: DiffLine[] }
+interface SubmoduleCommit { sha: string; subject: string; author: string; time: number }
+// added: the commits the move brings in; removed: those it leaves behind; at most 100 each, else `more`.
+// missing: this clone hasn't both commits. dirty: uncommitted changes inside it.
+interface SubmoduleMove { old: string | null; new: string | null; added: SubmoduleCommit[]; removed: SubmoduleCommit[]; more: boolean; missing: boolean; dirty: boolean }
 interface DiffFile {
   path: string; orig: string | null; status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T';
   binary: boolean; image: boolean;
   old_mode: string | null; new_mode: string | null;
   old_size: number | null; new_size: number | null;   // bytes, for binary files
+  submodule: SubmoduleMove | null;
   hunks: Hunk[];
   truncated: boolean;                 // over 5,000 lines: ask again with full=1
   key: string;                        // hash of this file's diff text, for `lines`

@@ -9,13 +9,13 @@ import { repo } from '../src/lib/repo/store.svelte.ts';
 import { Tabs } from '../src/lib/repo/tabs.svelte.ts';
 import { tabInfo } from '../src/lib/repo/text.ts';
 import ActivityPanel from '../src/lib/repo/components/ActivityPanel.svelte';
-import type { Activity, DiffFile, DiffLine, RepoBrief } from '../src/lib/repo/types.ts';
+import type { Activity, DiffFile, DiffLine, RepoBrief, SubmoduleMove } from '../src/lib/repo/types.ts';
 
 const line = (k: DiffLine['k'], t: string, o: number | null, n: number | null): DiffLine => ({ k, t, o, n });
 
 function file(over: Partial<DiffFile> = {}): DiffFile {
   return {
-    path: 'src/a.ts', orig: null, status: 'M', binary: false, image: false, old_mode: '100644', new_mode: '100644', old_size: null, new_size: null,
+    path: 'src/a.ts', orig: null, status: 'M', binary: false, image: false, old_mode: '100644', new_mode: '100644', old_size: null, new_size: null, submodule: null,
     hunks: [], truncated: false, key: 'k', ...over,
   };
 }
@@ -83,6 +83,20 @@ describe('a file’s diff', () => {
     expect(says(null, 1)).toContain('New binary file, 1 byte.');
     expect(says(2048, null)).toContain('Deleted binary file. It was 2 KB.');
     expect(says(2048, 2048)).toContain('Binary file, still 2 KB, with other content.');
+  });
+
+  it('lists the commits a submodule moves over', () => {
+    const c = (subject: string) => ({ sha: subject.repeat(8), subject, author: 'Ana Lima', time: 0 });
+    const move = { old: 'a'.repeat(40), new: 'b'.repeat(40), added: [], removed: [], more: false, missing: false, dirty: false };
+    const says = (over: Partial<SubmoduleMove>): string => pane({ file: file({ path: 'libs/x', submodule: { ...move, ...over }, hunks: oneLine.hunks }) });
+    const out = says({ added: [c('later'), c('later still')], removed: [c('undone')], dirty: true });
+    expect(out).toContain('The submodule moves to another line of history. It also has changes of its own');
+    expect(out).toMatch(/Brings in 2 commits .*later still.*Leaves behind 1 commit .*undone/);
+    expect(out).not.toContain('@@');
+    expect(says({ added: [c('x')] })).toContain('The submodule moves forward.');
+    expect(says({ removed: [c('x')] })).toContain('The submodule moves back.');
+    expect(says({ missing: true })).toContain('Update it here to list the commits between.');
+    expect(says({ old: null })).toContain('A new submodule, at bbbbbbb.');
   });
 
   it('marks spaces, tabs and line ends over the text, on request', () => {

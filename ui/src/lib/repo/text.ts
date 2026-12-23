@@ -1,7 +1,7 @@
 // Words for the Repository view: status letters, counts, labels for
 // actions with numbers in them, and small formatting.
 
-import type { ChangeStatus, Code, CommitAuthorship, FileStatus, Grade, RefLabel, RepoBrief, RepoOp, RepoState } from './types.ts';
+import type { ChangeStatus, Code, CommitAuthorship, FileStatus, Grade, RefLabel, RepoBrief, RepoOp, RepoState, SubmoduleMove } from './types.ts';
 
 export const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7) : '');
 
@@ -258,4 +258,14 @@ export function binaryWords(f: { status: string; old_size: number | null; new_si
   if (a === b) return `Binary file, still ${byteSize(a)}, with other content.`;
   const d = Math.abs(b - a);
   return `Binary file: ${byteSize(a)} before, ${byteSize(b)} after (${byteSize(d)} ${b > a ? 'larger' : 'smaller'}).`;
+}
+
+/** What happened to a submodule, in a sentence. */
+export function submoduleWords(m: SubmoduleMove): string {
+  if (!m.old) return `A new submodule, at ${short(m.new ?? '')}.`;
+  if (!m.new) return `The submodule is removed. It was at ${short(m.old)}.`;
+  if (m.old === m.new) return `The submodule stays at ${short(m.old)}.`;
+  if (m.missing) return 'The submodule moves to another commit. Update it here to list the commits between.';
+  if (!m.removed.length) return 'The submodule moves forward.';
+  return m.added.length ? 'The submodule moves to another line of history.' : 'The submodule moves back.';
 }

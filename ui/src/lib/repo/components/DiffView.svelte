@@ -38,6 +38,7 @@
   import { binaryWords, byteSize, linesLabel, plural, statusWord } from '../text.ts';
   import type { DiffFile, DiffLine, Whitespace } from '../types.ts';
   import EmptyDiff from './EmptyDiff.svelte';
+  import SubmoduleDiff from './SubmoduleDiff.svelte';
 
   let {
     file,
@@ -357,7 +358,7 @@
     <span class="what">
       <span class="status">{statusWord(file.status)}</span>
       <span class="path" title={file.path}>{#if file.orig && file.orig !== file.path}{file.orig} → {/if}{file.path}</span>
-      {#if !file.binary}
+      {#if !file.binary && !file.submodule}
         <span class="bd-add">+{counts.added}</span>
         <span class="bd-del">−{counts.removed}</span>
       {/if}
@@ -532,7 +533,9 @@
       </div>
     {/if}
     <!-- An SVG is an image and text: its lines follow the picture. -->
-    {#if file.binary}
+    {#if file.submodule}
+      <SubmoduleDiff of={file.submodule} path={file.path} />
+    {:else if file.binary}
       {#if !showImage || images.error}<p class="info">{binaryWords(file)}</p>{/if}
     {:else if !file.hunks.length}
       <EmptyDiff {file} />
