@@ -3,6 +3,7 @@
 // worktree, ?wt=<path>.
 
 import { api, ApiError, currentToken } from '../api.ts';
+import { isSvgPath } from './diff.ts';
 import type { LineSpot } from './lines.ts';
 import type {
   Activity,
@@ -11,17 +12,24 @@ import type {
   Blame,
   Commands,
   CommitDetail,
+  Comparison,
   Conflict,
   Diff,
   DiffQuery,
+  Editors,
   Flow,
   Forge,
   History,
+  IgnoreMatch,
   IgnoreTemplate,
   Lfs,
   LfsLock,
   Log,
   LogQuery,
+  MessageHelp,
+  PatchCheck,
+  PatchOf,
+  PatchText,
   PredictAsk,
   Prediction,
   Problem,
@@ -29,6 +37,7 @@ import type {
   RebasePlan,
   Reflog,
   Refs,
+  RepoBrief,
   RepoState,
   Stale,
   Stats,
@@ -57,9 +66,12 @@ export function logParams(q: LogQuery): Record<string, Param> {
     limit: q.limit,
     order: q.order,
     scope: q.scope,
-    refs: q.scope === 'refs' ? q.refs.join(',') : null,
+    // Spaces separate them: no ref name holds one, but some hold commas.
+    refs: q.scope === 'refs' ? q.refs.join(' ') : null,
+    hide: q.scope === 'all' ? q.hide.join(' ') : null,
     first_parent: q.first_parent,
     reflog: q.reflog,
+    at: q.at,
     q: q.q.trim(),
     author: q.author.trim(),
     path: q.path.trim(),
@@ -71,6 +83,7 @@ export function diffParams(q: DiffQuery): Record<string, Param> {
   return {
     from: q.from,
     path: q.path,
+    orig: q.orig,
     sha: q.sha,
     base: q.base,
     index: q.index,
@@ -85,6 +98,15 @@ const as = (activity?: string): Record<string, string> => (activity ? { 'x-braid
 
 /** An ID for a write's activity, picked here. */
 export const newActivity = (): string => crypto.randomUUID();
+
+/** An SVG as a data URL for an <img>. braidd serves SVG as plain bytes
+ * because one can carry script: an <img> never runs it, and a data URL
+ * opened in a tab of its own has no access to Braid's origin. */
+export function svgUrl(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:image/svg+xml;base64,${btoa(s)}`;
+}
 
 export class RepoApi {
   constructor(
@@ -125,6 +147,9 @@ export class RepoApi {
   log(q: LogQuery, collapse: string | null = null): Promise<Log> {
     return this.get('log', { ...logParams(q), collapse });
   }
+  ignoreMatch(pattern: string): Promise<IgnoreMatch> {
+    return this.get('ignore/match', { pattern });
+  }
   ignoreTemplates(): Promise<{ templates: IgnoreTemplate[] }> {
     return this.get('ignore/templates');
   }
@@ -138,8 +163,12 @@ export class RepoApi {
     if (!res.ok) throw new ApiError(res.status, `Braid couldn’t read ${path}.`);
     return res.text();
   }
-  commit(sha: string): Promise<CommitDetail> {
-    return this.get(`commit/${encodeURIComponent(sha)}`);
+  /** A commit; its files are the changes against its `parent`th parent. */
+  commit(sha: string, parent = 1): Promise<CommitDetail> {
+    return this.get(`commit/${encodeURIComponent(sha)}`, { parent: parent > 1 ? parent : null });
+  }
+  compare(from: string, to: string): Promise<Comparison> {
+    return this.get('compare', { from, to });
   }
   diff(q: DiffQuery): Promise<Diff> {
     return this.get('diff', diffParams(q));
@@ -192,6 +221,13 @@ export class RepoApi {
   aiReview(agent: AgentId, base: string | null, branch: string | null): Promise<{ review: string; activity: string }> {
     return this.post('ai/review', { agent, base, branch });
   }
+  editors(): Promise<Editors> {
+    return this.get('editor');
+  }
+  /** Null lets Braid pick. */
+  setEditor(editor: string | null): Promise<Editors> {
+    return this.post('editor', { editor });
+  }
   /** Opens the repo, a folder or a file in the editor, a terminal or the
    * file manager on this machine. */
   open(what: 'files' | 'terminal' | 'editor', path: string | null = null, line: number | null = null): Promise<{ ok: boolean; message: string }> {
@@ -211,22 +247,51 @@ export class RepoApi {
     return this.get('undo');
   }
 
-  /** A patch as text: a commit, a range or the working tree. */
-  async patch(params: Record<string, Param>): Promise<string> {
-    const res = await fetch(this.url('patch', params), { headers: { authorization: `Bearer ${currentToken() ?? ''}` } });
-    if (!res.ok) throw new ApiError(res.status, `Braid couldn’t make the patch (${res.status}).`);
-    return res.text();
+  /** Files of the checkout whose path has every word of `q`. */
+  files(q: string, limit: number): Promise<{ files: string[] }> {
+    return this.get('files', { q, limit });
+  }
+  message(): Promise<MessageHelp> {
+    return this.get('message');
   }
 
-  /** A file's bytes at a revision, in the index (`INDEX`) or on disk
-   * (`WORK`), as an object URL for an <img>. The caller revokes it. */
+  /** A change as patch text. */
+  async patch(of: PatchOf, paths: string[] = []): Promise<string> {
+    const params = { ...of, paths: paths.length ? JSON.stringify(paths) : null };
+    const res = await fetch(this.url('patch', params), { headers: { authorization: `Bearer ${currentToken() ?? ''}` } });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new ApiError(res.status, body?.error ?? `Braid couldn’t make the patch (${res.status}).`);
+    }
+    try {
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await res.arrayBuffer());
+    } catch {
+      throw new ApiError(422, 'This patch has text that isn’t UTF-8, and copying would change it. Save it as a file instead.');
+    }
+  }
+  /** Writes it to a new file on this machine. */
+  savePatch(of: PatchOf, paths: string[], to: string): Promise<{ ok: boolean; file: string; bytes: number }> {
+    return this.post('patch/save', { ...of, paths, to });
+  }
+  checkPatch(text: PatchText): Promise<PatchCheck> {
+    return this.post('patch/check', text);
+  }
+
+  /** An image at a revision, in the index (`INDEX`) or on disk (`WORK`),
+   * as a URL for an <img>. The caller revokes it. */
   async blob(rev: string, path: string): Promise<string> {
     const res = await fetch(this.url('blob', { rev, path }), {
       headers: { authorization: `Bearer ${currentToken() ?? ''}` },
     });
     if (!res.ok) throw new ApiError(res.status, `Braid couldn’t read ${path} at ${rev}.`);
+    if (isSvgPath(path)) return svgUrl(new Uint8Array(await res.arrayBuffer()));
     return URL.createObjectURL(await res.blob());
   }
+}
+
+/** The branch and changes of every repo of a workspace, or of one. */
+export function repoBriefs(ws: string, repo: string | null = null): Promise<{ repos: RepoBrief[] }> {
+  return api(`/v1/repos/${encodeURIComponent(ws)}${query({ repo })}`);
 }
 
 /** Every activity of a workspace, newest first. */

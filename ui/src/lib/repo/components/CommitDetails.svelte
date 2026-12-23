@@ -3,16 +3,19 @@
   // the authorship its sealed note records; then its files and the diff of
   // the one picked.
   import Copy from '@lucide/svelte/icons/copy';
+  import MapIcon from '@lucide/svelte/icons/map';
   import { title } from '../../agents.ts';
   import { app } from '../../app.svelte.ts';
   import { ago } from '../../format.ts';
   import { failure } from '../api.ts';
   import { fileMenu } from '../menus.ts';
-  import { repo } from '../store.svelte.ts';
+  import { showOnMap } from '../onmap.ts';
+  import { repo, type MenuItem } from '../store.svelte.ts';
   import Linked from './Linked.svelte';
   import { dateTime, plural, refWords, short, signatureWords } from '../text.ts';
   import type { CommitDetail, DiffFile } from '../types.ts';
-  import DiffView from './DiffView.svelte';
+  import CommitAuthorship from './CommitAuthorship.svelte';
+  import DiffPane from './DiffPane.svelte';
   import FileList from './FileList.svelte';
 
   let { sha }: { sha: string } = $props();
@@ -21,7 +24,11 @@
   let error = $state<string | null>(null);
   let path = $state<string | null>(null);
   let parent = $state(1);
-  let diff = $state.raw<DiffFile | null>(null);
+  /** The parent the files listed now compare with. */
+  let against = $state(1);
+  /** The diff last fetched, and the file it was asked for: no file in it
+   * means there's nothing to show, not that it's still loading. */
+  let shown = $state.raw<{ path: string; file: DiffFile | null } | null>(null);
   let diffError = $state<string | null>(null);
   let full = $state(false);
   let open = $state(true);
@@ -30,19 +37,20 @@
   $effect(() => {
     const api = repo.api;
     const want = sha;
+    const nth = parent;
     void repo.version;
     if (!api) return;
     let gone = false;
     error = null;
     api
-      .commit(want)
+      .commit(want, nth)
       .then((d) => {
         if (gone) return;
-        if (detail?.sha !== d.sha) {
-          parent = 1;
-          full = false;
+        if (!d.files.some((f) => f.path === path)) {
           path = d.files[0]?.path ?? null;
-        } else if (!d.files.some((f) => f.path === path)) path = d.files[0]?.path ?? null;
+          full = false;
+        }
+        against = nth;
         detail = d;
       })
       .catch((e: unknown) => {
@@ -58,18 +66,18 @@
     const api = repo.api;
     const p = path;
     const d = detail;
-    const q = { ws: repo.ws, context: repo.context, parent, full };
+    const q = { ws: repo.ws, context: repo.context, parent: against, full };
     void repo.version;
     if (!api || !p || !d || d.sha !== sha) {
-      diff = null;
+      shown = null;
       return;
     }
     let gone = false;
     diffError = null;
     api
-      .diff({ from: 'commit', sha: d.sha, path: p, ...q })
+      .diff({ from: 'commit', sha: d.sha, path: p, orig: d.files.find((f) => f.path === p)?.orig, ...q })
       .then((r) => {
-        if (!gone) diff = r.files.find((f) => f.path === p) ?? r.files[0] ?? null;
+        if (!gone) shown = { path: p, file: r.files.find((f) => f.path === p) ?? r.files[0] ?? null };
       })
       .catch((e: unknown) => {
         if (!gone) diffError = failure(e).message;
@@ -88,6 +96,11 @@
     }
   }
 
+  function patchMenu(p: string): MenuItem[] {
+    const orig = detail?.files.find((f) => f.path === p)?.orig ?? null;
+    return fileMenu(p, detail?.sha ?? null, detail ? { from: 'commit', sha: detail.sha, parent: against } : null, orig);
+  }
+
   const sig = $derived(signatureWords(detail?.signature));
 </script>
 
@@ -100,6 +113,16 @@
     <header class="meta">
       <div class="title">
         <h2><Linked text={detail.subject} /></h2>
+        {#if detail.files.length}
+          <button
+            class="bd-btn bd-btn--sm bd-btn--ghost icon"
+            aria-label="Show on the map"
+            title="Show this commit on the map"
+            onclick={() => detail && void showOnMap({ from: 'commit', sha: detail.sha, parent: against }, `commit ${short(detail.sha)}`, detail.subject)}
+          >
+            <MapIcon size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        {/if}
         <button class="bd-btn bd-btn--sm bd-btn--ghost" aria-expanded={open} onclick={() => (open = !open)}>
           {open ? 'Less' : 'More'}
         </button>
@@ -145,35 +168,28 @@
             <dt>Signature</dt>
             <dd><span class="bd-badge bd-badge--{sig.tone}">{sig.text}</span></dd>
           {/if}
-          {#if detail.ai}
-            <dt>Authorship</dt>
+          {#if detail.authorship}
+            <dt>Written by</dt>
             <dd>
-             <div class="ai">
-              <span class="bd-auth bd-auth--ai" aria-hidden="true"></span>
-              <span>
-                {plural(detail.ai.ai_lines, 'line')} written by {detail.ai.agents.length ? detail.ai.agents.join(' and ') : 'an agent'}{detail.ai.sessions
-                  ? ` in ${plural(detail.ai.sessions, 'session')}`
-                  : ''}, from the note sealed with this commit.
-              </span>
-             </div>
-             {#if detail.sessions?.length}
-              <ul class="wrote">
-                {#each detail.sessions as s (s.key)}
-                  <li>
-                    <span class="bd-grade bd-grade--{s.grade.toLowerCase()}" title="Evidence grade {s.grade}">{s.grade}</span>
-                    <span>
-                      {title(s)}: {plural(s.lines + s.mixed, 'line')}{s.mixed ? `, ${s.mixed} changed by a person first` : ''}
-                    </span>
-                    {#if s.id}
-                      {@const id = s.id}
-                      <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={() => app.openSession(id)}>Open session</button>
-                    {:else}
-                      <span class="faint">Not on this machine, or too old</span>
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-             {/if}
+              <CommitAuthorship of={detail.authorship} merge={detail.parents.length > 1} />
+              {#if detail.sessions?.length}
+                <ul class="wrote" aria-label="Sessions">
+                  {#each detail.sessions as s (s.key)}
+                    <li>
+                      <span class="bd-grade bd-grade--{s.grade.toLowerCase()}" title="Evidence grade {s.grade}">{s.grade}</span>
+                      <span>
+                        {title(s)}: {plural(s.lines + s.mixed, 'line')}{s.mixed ? `, ${s.mixed} changed by a person first` : ''}
+                      </span>
+                      {#if s.id}
+                        {@const id = s.id}
+                        <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={() => app.openSession(id)}>Open session</button>
+                      {:else}
+                        <span class="faint">Not on this machine, or too old</span>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
             </dd>
           {/if}
         </dl>
@@ -196,21 +212,18 @@
           path = p;
           full = false;
         }}
-        onmenu={(p, at) => repo.openMenu(p, fileMenu(p, detail?.sha ?? null), at)}
+        onmenu={(p, at) => repo.openMenu(p, patchMenu(p), at)}
       />
-      {#if diffError}
-        <p class="msg" role="alert">{diffError}</p>
-      {:else if diff}
-        <DiffView
-          file={diff}
-          oldRev={detail.parents[parent - 1] ?? null}
+      {#if detail.files.length}
+        <DiffPane
+          {shown}
+          error={diffError}
+          oldRev={detail.parents[against - 1] ?? null}
           newRev={detail.sha}
           onLoadAll={() => (full = true)}
         />
-      {:else if detail.files.length}
-        <p class="msg">Loading the diff…</p>
       {:else}
-        <p class="msg">This commit changes no files.</p>
+        <p class="msg">{detail.parents.length > 1 ? 'Nothing differs from this parent.' : 'This commit changes no files.'}</p>
       {/if}
     </div>
   {/if}
@@ -295,11 +308,6 @@
     padding: 0 var(--space-1);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-sm);
-  }
-  .ai {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
   }
   .wrote {
     list-style: none;

@@ -118,11 +118,14 @@
           </p>
         {/if}
       {:else if f.kind === 'code'}
-        <div class="field">
-          <span class="lab" id="code-{f.id}">{f.label}</span>
-          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <pre class="code" tabindex="0" aria-labelledby="code-{f.id}">{typeof f.text === 'function' ? f.text(values) : f.text}</pre>
-        </div>
+        {@const text = typeof f.text === 'function' ? f.text(values) : f.text}
+        {#if text}
+          <div class="field">
+            <span class="lab" id="code-{f.id}">{f.label}</span>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <pre class="code" tabindex="0" aria-labelledby="code-{f.id}">{text}</pre>
+          </div>
+        {/if}
       {:else if f.kind === 'link'}
         <p class="note"><a href={f.url} target="_blank" rel="noopener noreferrer">{f.label}</a></p>
       {:else if f.kind === 'check'}
@@ -177,6 +180,13 @@
             }}
           />
         </label>
+        {#if f.picks?.length}
+          <div class="picks" role="group" aria-label="{f.label}: suggestions">
+            {#each f.picks as p (p.value)}
+              <button type="button" class="bd-btn bd-btn--sm" aria-pressed={str(f.id) === p.value} onclick={() => (values[f.id] = p.value)}>{p.label}</button>
+            {/each}
+          </div>
+        {/if}
         {#if f.list?.length}
           <datalist id="dl-{f.id}">
             {#each f.list as o (o)}<option value={o}></option>{/each}
@@ -236,6 +246,19 @@
   .field {
     display: grid;
     gap: var(--space-1);
+  }
+  .picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .picks button {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .picks button[aria-pressed='true'] {
+    border-color: var(--accent);
+    background: var(--surface-sunken);
   }
   .lab {
     font: var(--label);

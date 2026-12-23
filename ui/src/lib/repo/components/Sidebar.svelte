@@ -9,6 +9,7 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import EyeOff from '@lucide/svelte/icons/eye-off';
   import { app } from '../../app.svelte.ts';
   import { checkoutBranch, checkoutRemote } from '../actions.ts';
   import { DRAG_TYPE, readDragged, type Dragged, type DropTarget } from '../drop.ts';
@@ -24,12 +25,14 @@
     remoteBranchMenu,
     remoteMenu,
     showStash,
+    stashesMenu,
     stashMenu,
     submoduleMenu,
     tagMenu,
     worktreeMenu,
   } from '../menus.ts';
   import { pickable, pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../pick.ts';
+  import { isShown, localRef, remoteRef, tagRef, wholeRemote } from '../shown.ts';
   import { repo, type MenuItem } from '../store.svelte.ts';
   import { plural } from '../text.ts';
   import { parentOf, sidebar, visible, type TreeNode } from '../tree.ts';
@@ -212,7 +215,7 @@
       case 'submodule':
         return submoduleMenu(d.submodule);
       case 'section':
-        return d.name === 'branches' ? branchesMenu() : d.name === 'lfs' ? lfsMenu() : d.name === 'flow' ? flowMenu() : null;
+        return d.name === 'branches' ? branchesMenu() : d.name === 'stashes' ? stashesMenu() : d.name === 'lfs' ? lfsMenu() : d.name === 'flow' ? flowMenu() : null;
       case 'lfs-pattern':
         return lfsPatternMenu(d.pattern);
       case 'lfs-file':
@@ -331,7 +334,21 @@
     return parts.join(' ');
   }
 
+  /** Hidden from the graph, or not among the ones picked for it. */
+  function left(n: TreeNode): boolean {
+    const d = n.data;
+    if (repo.query.scope === 'head') return false;
+    if (d.kind === 'branch') return !(d.branch.current && repo.query.scope === 'all') && !isShown(repo.shown, localRef(d.branch.name));
+    if (d.kind === 'remote-branch') return !isShown(repo.shown, remoteRef(d.branch.full));
+    if (d.kind === 'remote') return repo.query.scope === 'all' && repo.query.hide.includes(wholeRemote(d.name));
+    return d.kind === 'tag' && !isShown(repo.shown, tagRef(d.tag.name));
+  }
+
   function label(n: TreeNode): string {
+    return left(n) ? `${words(n)}, not in the graph` : words(n);
+  }
+
+  function words(n: TreeNode): string {
     const d = n.data;
     if (d.kind === 'branch') {
       const b = d.branch;
@@ -421,6 +438,7 @@
         <span class="label" title={n.label}>{n.label}</span>
         {#if d.kind === 'branch' && d.branch.gone}<span class="gone">gone</span>{/if}
         {#if d.kind === 'branch' && d.branch.worktree}<span class="wt" title="Checked out in {d.branch.worktree}">wt</span>{/if}
+        {#if left(n)}<span class="off" title="Not in the graph"><EyeOff size={14} strokeWidth={1.5} aria-hidden="true" /></span>{/if}
         {#if ab}<span class="ab" aria-hidden="true">{ab}</span>{/if}
         {#if n.count !== undefined && n.kind !== 'history' && (n.kind !== 'changes' || n.count > 0)}
           <span class="count" aria-hidden="true">{n.count}</span>
@@ -572,6 +590,11 @@
   .ab {
     flex: none;
     font: var(--code-sm);
+    color: var(--ink-muted);
+  }
+  .off {
+    flex: none;
+    display: grid;
     color: var(--ink-muted);
   }
   .gone,

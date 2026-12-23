@@ -261,6 +261,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64",
  "braid-agents",
  "braid-git",
  "braid-graph",

@@ -2,7 +2,6 @@
 //! activity panel) and what it will move (for undo), then runs through
 //! [`run_write`].
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Json;
@@ -1381,35 +1380,6 @@ pub async fn ignore(
 }
 
 #[derive(Deserialize)]
-pub struct PatchIn {
-    patch: String,
-    #[serde(default)]
-    check: bool,
-    #[serde(default)]
-    index: bool,
-}
-
-pub async fn patch_apply(
-    State(app): State<Arc<AppState>>,
-    ids: Ids,
-    Query(at): Query<At>,
-    Json(b): Json<PatchIn>,
-) -> Response {
-    let t = resolve!(app, ids, at);
-    let title = if b.check {
-        "Check a patch"
-    } else {
-        "Apply a patch"
-    };
-    let plan = if b.check { Plan::None } else { work() };
-    run_write(app, t, w(title, "git apply", plan), move |r, live| {
-        let text = r.apply_patch(&b.patch, b.check, b.index, live)?;
-        ok_outcome(r, text)
-    })
-    .await
-}
-
-#[derive(Deserialize)]
 pub struct SubmoduleIn {
     action: String,
     #[serde(default)]
@@ -1497,20 +1467,16 @@ pub struct CloneIn {
 }
 
 pub async fn clone(State(app): State<Arc<AppState>>, Json(b): Json<CloneIn>) -> Response {
-    let into = PathBuf::from(b.into.trim());
-    if !into.is_absolute() {
-        return err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose a folder by its full path.",
-        );
-    }
+    let into = match crate::folders::typed_path(&b.into) {
+        Ok(p) => p.canonicalize().unwrap_or(p),
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    };
     let ws = b.ws.unwrap_or_default();
     let act = app.repos.activities.start(
         &app.repos.events,
         &ws,
         "",
         &format!("Clone {}", b.url.trim()),
-        "git clone",
     );
     let worker = act.clone();
     let url = b.url.trim().to_string();
@@ -1521,7 +1487,7 @@ pub async fn clone(State(app): State<Arc<AppState>>, Json(b): Json<CloneIn>) -> 
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        braid_git::remote::clone(&url, &into, name.as_deref(), live)
+        worker.watch(|| braid_git::remote::clone(&url, &into, name.as_deref(), live))
     })
     .await;
     let id = act.id();

@@ -3,13 +3,11 @@
 //! read through an index of its own, so neither the person's index nor their
 //! files change while Braid looks.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use serde::{Deserialize, Serialize};
 
+use crate::index::TempIndex;
 use crate::ops::Outcome;
-use crate::run::{Exec, Live, Output};
+use crate::run::{Exec, Live};
 use crate::{Error, Repo, Result, split_z};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,45 +30,10 @@ pub struct Files {
 /// Every value of some config keys.
 pub type Config = Vec<(String, Vec<String>)>;
 
-/// An index file that's gone when this is.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        Self(std::env::temp_dir().join(format!("braid-index-{}-{n}", std::process::id())))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 impl Repo {
-    fn on_index(&self, index: &Scratch, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
-        let path = index.0.display().to_string();
-        let opts = Exec {
-            input,
-            env: &[("GIT_INDEX_FILE", &path)],
-            ..Exec::default()
-        };
-        self.exec(args, opts)?.check(self, args)
-    }
-
     /// A copy of the index with every tracked file as it is on disk.
-    fn index_of_disk(&self) -> Result<Scratch> {
-        let out = self.run(&["rev-parse", "--git-path", "index"])?;
-        let real = self
-            .root()
-            .join(String::from_utf8_lossy(&out).trim_end_matches('\n'));
-        let index = Scratch::new();
-        if real.exists() {
-            std::fs::copy(&real, &index.0)
-                .map_err(|e| Error::Invalid(format!("Braid can't copy git's index: {e}")))?;
-        }
+    fn index_of_disk(&self) -> Result<TempIndex> {
+        let index = self.index_copy()?;
         self.on_index(&index, &["add", "-u"], None)?;
         Ok(index)
     }
@@ -120,7 +83,7 @@ impl Repo {
 
     /// Saves files as they are on disk (links and the executable bit too).
     pub fn save_files(&self, paths: Vec<String>) -> Result<Files> {
-        let index = Scratch::new();
+        let index = TempIndex::empty()?;
         let list = paths.join("\0");
         self.on_index(
             &index,
@@ -136,7 +99,7 @@ impl Repo {
         if let Some(p) = files.paths.iter().find(|p| self.on_disk(p)) {
             return Err(Error::Invalid(format!("There is another {p} now.")));
         }
-        let index = Scratch::new();
+        let index = TempIndex::empty()?;
         self.on_index(&index, &["read-tree", &files.tree], None)?;
         self.on_index(
             &index,

@@ -115,6 +115,9 @@ describe('the lines picked in a diff', () => {
     image: false,
     old_mode: null,
     new_mode: null,
+    old_size: null,
+    new_size: null,
+    submodule: null,
     truncated: false,
     key: 'k',
     hunks: [

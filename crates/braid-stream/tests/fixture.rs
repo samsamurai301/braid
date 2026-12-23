@@ -242,6 +242,7 @@ fn activity_fixture_matches() {
             repo: "01JREPO".into(),
             title: "Push main to origin".into(),
             command: "git push --progress origin refs/heads/main:refs/heads/main".into(),
+            can_cancel: true,
             state: "running".into(),
             started: 1_793_900_000_000,
             ended: None,

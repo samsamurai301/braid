@@ -6,6 +6,7 @@
   import DetailsPanel from './lib/components/DetailsPanel.svelte';
   import Legend from './lib/components/Legend.svelte';
   import AgentsPanel from './lib/components/AgentsPanel.svelte';
+  import MappedBar from './lib/components/MappedBar.svelte';
   import MapView from './lib/components/MapView.svelte';
   import StatusLayer from './lib/components/StatusLayer.svelte';
   import TopBar from './lib/components/TopBar.svelte';
@@ -231,10 +232,13 @@
 <h1 class="sr-only">Braid{app.workspace ? `: ${app.workspace.name}` : ''}</h1>
 <div class="shell">
   <TopBar />
-  <main class="stage">
+  <main class="stage" class:mapped={app.shownChange && app.view === 'map'}>
     {#if app.phase === 'ready'}
       <div class="layer" inert={app.view === 'repo'}>
         <MapView />
+        {#if app.shownChange}
+          <MappedBar shown={app.shownChange} />
+        {/if}
         <Legend />
         <ZoomControls />
         {#if app.panel && app.view === 'map'}
@@ -272,6 +276,10 @@
     position: relative;
     min-height: 0;
     overflow: hidden;
+  }
+  /* The panels make room for the bar that says what the map shows. */
+  .stage.mapped {
+    --map-top: 48px;
   }
   .layer {
     position: absolute;

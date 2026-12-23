@@ -9,7 +9,10 @@
 pub mod activity;
 mod ai;
 mod commands;
+mod editor;
 mod forge;
+mod onmap;
+mod patch;
 mod reads;
 mod tools;
 pub mod undo;
@@ -116,13 +119,17 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/log"), get(reads::log))
         .route(&format!("{r}/commit/{{sha}}"), get(reads::commit))
         .route(&format!("{r}/diff"), get(reads::diff))
+        .route(&format!("{r}/compare"), get(reads::compare))
+        .route(&format!("{r}/map"), get(onmap::get))
         .route(&format!("{r}/blob"), get(reads::blob))
         .route(&format!("{r}/blame"), get(reads::blame))
         .route(&format!("{r}/history"), get(reads::history))
         .route(&format!("{r}/reflog"), get(reads::reflog))
         .route(&format!("{r}/conflict"), get(reads::conflict))
         .route(&format!("{r}/rebase/plan"), get(reads::rebase_plan))
-        .route(&format!("{r}/patch"), get(reads::patch))
+        .route(&format!("{r}/message"), get(reads::message))
+        .route(&format!("{r}/files"), get(reads::files))
+        .route(&format!("{r}/patch"), get(patch::get))
         .route(
             &format!("{r}/undo"),
             get(reads::undo_list).post(writes::undo),
@@ -170,7 +177,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/push/branches"), post(writes::push_branches))
         .route(&format!("{r}/bisect"), post(writes::bisect))
         .route(&format!("{r}/ignore"), post(writes::ignore))
-        .route(&format!("{r}/patch/apply"), post(writes::patch_apply))
+        .route(&format!("{r}/patch/apply"), post(patch::apply))
+        .route(&format!("{r}/patch/check"), post(patch::check))
+        .route(&format!("{r}/patch/save"), post(patch::save))
         .route(&format!("{r}/submodule"), post(writes::submodule))
         .route(&format!("{r}/lfs"), get(tools::lfs).post(tools::lfs_write))
         .route(&format!("{r}/lfs/locks"), get(tools::lfs_locks))
@@ -187,6 +196,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/stash/rename"), post(tools::stash_rename))
         .route(&format!("{r}/external"), post(tools::external))
         .route(&format!("{r}/open"), post(tools::open))
+        .route(&format!("{r}/editor"), get(editor::get).post(editor::set))
         .route(&format!("{r}/forge"), get(forge::forge))
         .route(&format!("{r}/prs"), get(forge::prs))
         .route(&format!("{r}/pr/create"), post(forge::create))
@@ -195,6 +205,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/ai/review"), post(ai::review))
         .route("/v1/ai/agents", get(ai::agents))
         .route("/v1/init", post(tools::init))
+        .route(&format!("{r}/ignore/match"), get(reads::ignore_match))
         .route(
             &format!("{r}/ignore/templates"),
             get(tools::ignore_templates),
@@ -204,6 +215,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(tools::ignore_template),
         )
         .route("/v1/clone", post(writes::clone))
+        .route("/v1/repos/{ws}", get(reads::briefs))
         .route("/v1/activity", get(reads::activity_list))
         .route("/v1/activity/{id}/cancel", post(writes::activity_cancel))
         .layer(DefaultBodyLimit::max(BODY_MAX))
@@ -423,6 +435,8 @@ pub fn friendly(stderr: &str) -> String {
 /// What a write is, for the activity panel and undo.
 pub struct Write {
     pub title: String,
+    /// The kind of command. The panel shows the commands that really ran
+    /// instead, and this only for a write Braid does itself (`edit …`).
     pub command: String,
     pub plan: undo::Plan,
 }
@@ -447,7 +461,7 @@ where
     let act = app
         .repos
         .activities
-        .start(&app.repos.events, &t.ws, &t.repo, &w.title, &w.command);
+        .start(&app.repos.events, &t.ws, &t.repo, &w.title);
     let gate = app.repos.lock_for(&t.at);
     let Some(_guard) = turn(&gate, &act).await else {
         act.finish("cancelled", None);
@@ -465,7 +479,7 @@ where
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        let out = f(&repo, live);
+        let out = worker.watch(|| f(&repo, live));
         // Even when it failed: some of it may have happened.
         let left = undo::record(&repo, &plan, before, start.as_ref());
         Ok::<_, braid_git::Error>((out, left))
@@ -485,6 +499,9 @@ where
     let id = act.id();
     match done {
         Ok(Ok((out, undo))) => {
+            if w.command.starts_with("edit ") && act.snapshot().command.is_empty() {
+                act.ran(&w.command);
+            }
             act.finish(if out.ok { "ok" } else { "failed" }, Some(&out.output));
             Json(WriteOut {
                 ok: out.ok,
@@ -548,7 +565,7 @@ where
     let act = app
         .repos
         .activities
-        .start(&app.repos.events, &t.ws, &t.repo, &w.title, &w.command);
+        .start(&app.repos.events, &t.ws, &t.repo, &w.title);
     let id = act.id();
     let (tell, told) = tokio::sync::oneshot::channel();
     // A thread of its own: the daemon can stop while the tool is open.

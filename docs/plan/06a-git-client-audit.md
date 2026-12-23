@@ -45,37 +45,37 @@ Missing:
 
 Faults:
 
-- [ ] **R1** Every commit is marked "Not pushed yet" when the upstream's tip isn't among the loaded rows.
-- [ ] **R2** A renamed file's diff shows it as wholly added: only the new path is asked for.
-- [ ] **R3** A merge's details against its second parent list the first parent's files, and an unchanged file loads forever.
-- [ ] **R4** A file with only whitespace changes, with whitespace ignored, loads forever or says "Pick a file".
-- [ ] **R5** Raw entries and patches are paired by position; pair them by path.
-- [ ] **R6** SVG diffs show a broken image and hide the text and line staging.
-- [ ] **R7** A single hunk over 5,000 lines (any big new file) is cut to nothing and reads "No changes".
-- [ ] **R8** "Create a repository" accepts `~/…` and the daemon refuses it.
-- [ ] **R9** Repo tabs show a stale branch, and only the active tab shows changes. Status for every repo of the workspace, kept fresh.
-- [ ] **R10** The activity list shows a fixed label instead of the command that ran, and leaves out init and worktree operations.
-- [ ] **R11** Palette entries for worktrees, the inbox and the fleet act on the hidden map from the Repository view.
+- [x] **R1** Every commit is marked "Not pushed yet" when the upstream's tip isn't among the loaded rows. (test: `the_log_says_exactly_which_commits_are_to_push_and_to_pull`)
+- [x] **R2** A renamed file's diff shows it as wholly added: only the new path is asked for. (test: `a_renamed_file_diffs_against_its_old_path`)
+- [x] **R3** A merge's details against its second parent list the first parent's files, and an unchanged file loads forever. (test: `a_merge_lists_its_files_against_the_parent_asked_for`; the empty diff: `says it is loading only until braidd answers`)
+- [x] **R4** A file with only whitespace changes, with whitespace ignored, loads forever or says "Pick a file". (test: `says only whitespace changed, and offers to show it` in repo-view.test.ts)
+- [x] **R5** Raw entries and patches are paired by position; pair them by path. (test: `patches_pair_with_files_by_path_not_by_position`, `a_changed_file_type_and_a_conflict_keep_their_own_patches`)
+- [x] **R6** SVG diffs show a broken image and hide the text and line staging. (test: `shows an SVG as an image and as text with line staging`, `gives an SVG to <img> as inert data, bytes intact`; braidd still never serves one as a document: `svg_is_never_served_as_a_document`)
+- [x] **R7** A single hunk over 5,000 lines (any big new file) is cut to nothing and reads "No changes". (test: `a_hunk_longer_than_the_limit_shows_its_start`)
+- [x] **R8** "Create a repository" accepts `~/…` and the daemon refuses it. (test: `create_and_clone_take_a_path_from_home`)
+- [x] **R9** Repo tabs show a stale branch, and only the active tab shows changes. Status for every repo of the workspace, kept fresh. (test: `every_repo_of_the_workspace_reports_its_branch_and_changes`, `read a repo again when braidd says it changed, once per burst`)
+- [x] **R10** The activity list shows a fixed label instead of the command that ran, and leaves out init and worktree operations. (test: `activities_show_the_commands_that_ran`, `create_set_up_follow_park_and_remove`)
+- [x] **R11** Palette entries for worktrees, the inbox and the fleet act on the hidden map from the Repository view. (test: `shows the map before acting on it`)
 
 Missing:
 
-- [ ] **R12** Hide a branch, remote or tag from the graph; pick several refs to show; both remembered per repo.
-- [ ] **R13** Stashes as rows in the graph.
-- [ ] **R14** Compare a branch, remote branch or tag with HEAD, and any commit or ref with the working tree.
-- [ ] **R15** A SHA in the search selects that commit in the full history and scrolls to it.
-- [ ] **R16** Columns that resize by drag and by key, and can be hidden; widths and the split are remembered.
-- [ ] **R17** The AI share of a commit in words and as a ribbon, not only a line count.
-- [ ] **R18** Show whitespace: marks for spaces, tabs and line endings.
-- [ ] **R19** Sizes for binary files, before and after.
-- [ ] **R20** Submodule diffs that list the commits between.
-- [ ] **R21** The editor is the person's choice: a setting, then `core.editor` or `$VISUAL` when it's a known graphical editor, then what's installed.
-- [ ] **R22** Copy or save a patch of a file, a range or local changes; apply a patch from a file or the clipboard, checked first.
-- [ ] **R23** `commit.template` fills an empty commit box. Recent messages come from the repo's history as well as this browser.
-- [ ] **R24** Ignore by a pattern the person types, showing what it would match.
-- [ ] **R25** Stash the picked files; a right click keeps a multi-selection.
-- [ ] **R26** The palette in the Repository view finds commits and files as well, and has every git action.
-- [ ] **R27** Hunk buttons with names that tell hunks apart.
-- [ ] **R28** Open a commit, branch or compare on the map (Changes lens for that range), the first half of "review as a picture". Change stories stay in M4.
+- [x] **R12** Hide a branch, remote or tag from the graph; pick several refs to show; both remembered per repo. (test: `the_graph_leaves_out_hidden_refs_and_shows_only_picked_ones`, ui `refs in the graph`)
+- [x] **R13** Stashes as rows in the graph. (test: `stashes_are_rows_in_the_graph_without_their_inner_commits`, ui `gives a stash in the graph its own actions and changes`)
+- [x] **R14** Compare a branch, remote branch or tag with HEAD, and any commit or ref with the working tree. (test: `a_ref_compares_with_head_and_with_the_files_on_disk`, ui `comparing by name`)
+- [x] **R15** A SHA in the search selects that commit in the full history and scrolls to it. (test: `a_sha_finds_its_commit_however_old`, ui `a SHA in the search`)
+- [x] **R16** Columns that resize by drag and by key, and can be hidden; widths and the split are remembered. (test: ui `the commit list’s columns`)
+- [x] **R17** The AI share of a commit in words and as a ribbon, not only a line count. (test: `a_commit_says_who_wrote_the_lines_it_adds`, ui `who wrote a commit`)
+- [x] **R18** Show whitespace: marks for spaces, tabs and line endings. (test: ui `marks spaces, tabs and line ends over the text, on request`, `line_ends_survive_the_diff_and_line_staging`)
+- [x] **R19** Sizes for binary files, before and after. (test: `binary_files_say_their_size_before_and_after`, ui `says how big a binary file was and is`)
+- [x] **R20** Submodule diffs that list the commits between. (test: `a_submodule_move_lists_the_commits_between`, ui `lists the commits a submodule moves over`)
+- [x] **R21** The editor is the person's choice: a setting, then `core.editor` or `$VISUAL` when it's a known graphical editor, then what's installed. (test: `the_editor_is_a_setting_then_what_git_uses`, `the_setting_wins_then_git_then_visual_then_what_is_here`, ui `choosing the editor`)
+- [x] **R22** Copy or save a patch of a file, a range or local changes; apply a patch from a file or the clipboard, checked first. (test: `patches_carry_any_change_to_another_checkout`, `a_patch_is_copied_saved_checked_applied_and_undone`, ui `patches`)
+- [x] **R23** `commit.template` fills an empty commit box. Recent messages come from the repo's history as well as this browser. (test: `the_commit_template_and_past_messages_help_to_write`, ui `the commit message`)
+- [x] **R24** Ignore by a pattern the person types, showing what it would match. (test: `a_pattern_shows_what_it_would_ignore_first`, `merges_collapse_and_templates_add_through_the_routes`, ui `ignoring by a pattern`)
+- [x] **R25** Stash the picked files; a right click keeps a multi-selection. (test: `stashing_picked_files_takes_those_and_nothing_else`, `picked_files_in_every_state_stash_and_come_back`, ui `picking several changed files`)
+- [x] **R26** The palette in the Repository view finds commits and files as well, and has every git action. (test: `files_are_found_by_name_new_ones_too`, ui `finding things in the Repository view`)
+- [x] **R27** Hunk buttons with names that tell hunks apart. (test: ui `gives every hunk’s buttons a name of their own`)
+- [x] **R28** Open a commit, branch or compare on the map (Changes lens for that range), the first half of "review as a picture". Change stories stay in M4. (test: `a_commit_or_a_branch_shows_on_the_map`, ui `a commit on the map`)
 - [ ] **R29** The budgets in `06-git-client.md` are measured on a 100,000-commit repo by a script, and CI fails when a smaller one gets slower.
 
 ## T · Tests

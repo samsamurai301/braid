@@ -2,26 +2,20 @@
   import File from '@lucide/svelte/icons/file';
   import Folder from '@lucide/svelte/icons/folder';
   import GitBranch from '@lucide/svelte/icons/git-branch';
+  import GitCommit from '@lucide/svelte/icons/git-commit-horizontal';
   import Layers from '@lucide/svelte/icons/layers';
   import Package from '@lucide/svelte/icons/package';
   import Search from '@lucide/svelte/icons/search';
   import Zap from '@lucide/svelte/icons/zap';
-  import { context, needs } from '../agents.ts';
+  import { untrack } from 'svelte';
   import { api } from '../api.ts';
   import { app } from '../app.svelte.ts';
-  import type { Hit, Kind } from '../types.ts';
+  import { type Item, matches, paletteActions } from '../palette.ts';
+  import type { Hit } from '../types.ts';
 
-  interface Item {
-    id: string;
-    label: string;
-    detail?: string;
-    hint?: string;
-    kind: Kind | 'action' | 'git';
-    run(): void;
-  }
-
-  const icons: Record<Kind | 'action' | 'git', typeof File> = {
+  const icons: Record<Item['kind'], typeof File> = {
     git: GitBranch,
+    commit: GitCommit,
     workspace: Layers,
     group: Layers,
     repo: GitBranch,
@@ -37,108 +31,31 @@
   let input = $state<HTMLInputElement | null>(null);
   let query = $state('');
   let hits = $state<Hit[]>([]);
+  /** Commits and files of the repo, in the Repository view. */
+  let things = $state.raw<Item[]>([]);
   let active = $state(0);
   let searching = $state(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let seq = 0;
 
-  const actions = $derived.by((): Item[] => {
-    const list: Item[] = [
-      app.view === 'repo'
-        ? { id: 'a:map', label: 'Show the map', hint: 'g m', kind: 'action', run: () => app.openMap() }
-        : { id: 'a:repo', label: 'Open the repository view', detail: 'Branches, commits, changes: the git client.', hint: 'g r', kind: 'action', run: () => app.openRepo() },
-      { id: 'a:changes', label: 'Changes lens', hint: '1', kind: 'action', run: () => (app.lens = 'changes') },
-      { id: 'a:ai', label: 'AI share lens', hint: '2', kind: 'action', run: () => (app.lens = 'ai') },
-      { id: 'a:agents-lens', label: 'Agents lens', detail: 'Where agents wrote last.', hint: '3', kind: 'action', run: () => (app.lens = 'agents') },
-      {
-        id: 'a:inbox',
-        label: 'Show the inbox',
-        kind: 'action',
-        run: () => app.openAgents('inbox'),
-      },
-      { id: 'a:fleet', label: 'Show the fleet', kind: 'action', run: () => app.openAgents('fleet') },
-      { id: 'a:usage', label: 'Show agent usage and cost', hint: 'U', kind: 'action', run: () => app.openAgents('usage') },
-      { id: 'a:worktrees', label: 'Show worktrees', hint: 'W', kind: 'action', run: () => app.openAgents('worktrees') },
-      {
-        id: 'a:new-worktree',
-        label: 'New worktree',
-        detail: 'A worktree and branch for one task, set up and ready for an agent.',
-        kind: 'action',
-        run: () => app.newWorktree(),
-      },
-      {
-        id: 'a:panel',
-        label: app.panel ? 'Hide details' : 'Show details',
-        hint: 'I',
-        kind: 'action',
-        run: () => (app.panel = !app.panel),
-      },
-      { id: 'a:fit', label: 'Fit workspace', hint: 'F', kind: 'action', run: () => app.controls?.fit() },
-      { id: 'a:in', label: 'Zoom in', hint: '+', kind: 'action', run: () => app.controls?.zoom(1.6) },
-      { id: 'a:out', label: 'Zoom out', hint: '−', kind: 'action', run: () => app.controls?.zoom(1 / 1.6) },
-      {
-        id: 'a:tidy',
-        label: 'Tidy the layout',
-        detail: 'Lays repos out again by size. Positions change for everyone sharing map.json.',
-        kind: 'action',
-        run: () => void app.tidy(),
-      },
-      { id: 'a:system', label: 'Theme: match the system', kind: 'action', run: () => app.setTheme('system') },
-      { id: 'a:light', label: 'Theme: light', kind: 'action', run: () => app.setTheme('light') },
-      { id: 'a:dark', label: 'Theme: dark', kind: 'action', run: () => app.setTheme('dark') },
-    ];
-    for (const s of app.sessions.filter((x) => x.inbox)) {
-      list.push({
-        id: `s:${s.id}`,
-        label: `${s.name}: ${needs(s)}`,
-        detail: context(s),
-        kind: 'action',
-        run: () => {
-          app.showSession(s);
-          app.openAgents('inbox');
-        },
-      });
-    }
-    for (const w of app.workspaces) {
-      if (w.id === app.ws) continue;
-      list.push({
-        id: `w:${w.id}`,
-        label: `Open ${w.name}`,
-        detail: w.root,
-        kind: 'workspace',
-        run: () => app.open(w.id),
-      });
-    }
-    list.push({
-      id: 'w:add',
-      label: 'Add a workspace',
-      detail: 'Map another folder of repos',
-      kind: 'workspace',
-      run: () => (app.adding = true),
-    });
-    const current = app.workspace;
-    if (current) {
-      list.push({
-        id: 'a:forget',
-        label: `Stop mapping ${current.name}`,
-        detail: 'Braid forgets it. The folder and its braid.toml stay as they are.',
-        kind: 'action',
-        run: () =>
-          void app.forgetWorkspace().catch((e: unknown) => app.say(e instanceof Error ? e.message : 'Can’t reach braidd.')),
-      });
-    }
-    return list;
-  });
+  const actions = $derived(paletteActions());
 
-  /** The Repository view's git actions, while it's open. */
-  const git = $derived<Item[]>(app.repoActions.map((a) => ({ ...a, kind: 'git' as const })));
+  /** The best actions come before commits and files, the rest after. */
+  const BEST = 8;
+  const MOST = 60;
+  const git = $derived.by((): Item[] => {
+    if (!app.palette || app.paletteMode !== 'repo') return [];
+    const found = query.trim() ? (app.repoFind?.actions(query) ?? matches(app.repoActions, query)) : app.repoActions;
+    return found.map((a) => ({ ...a, kind: 'git' as const }));
+  });
 
   const items = $derived.by((): Item[] => {
     const q = query.trim().toLowerCase();
     if (app.paletteMode === 'workspaces' && !q) return actions.filter((a) => a.kind === 'workspace');
     if (app.paletteMode === 'repo') {
-      const all = [...git, ...actions];
-      return q ? all.filter((a) => a.label.toLowerCase().includes(q) || a.detail?.toLowerCase().includes(q)) : git;
+      if (!q) return git;
+      const mine = [...git, ...matches(actions, query)];
+      return [...mine.slice(0, BEST), ...things, ...mine.slice(BEST, MOST)];
     }
     const matched = q ? actions.filter((a) => a.label.toLowerCase().includes(q)) : actions;
     const found: Item[] = hits.map((h) => ({
@@ -146,7 +63,10 @@
       label: h.name,
       detail: h.path,
       kind: h.kind,
-      run: () => app.flyTo(h.id, h.lineage),
+      run: () => {
+        app.openMap();
+        app.flyTo(h.id, h.lineage);
+      },
     }));
     return q ? [...found, ...matched] : matched;
   });
@@ -155,6 +75,7 @@
     if (app.palette && !dialog.open) {
       query = '';
       hits = [];
+      things = [];
       active = 0;
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       dialog.showModal();
@@ -203,7 +124,25 @@
     const q = query.trim();
     const ws = app.ws;
     active = 0;
+    // Whatever is on its way answers an older query.
+    seq += 1;
     if (timer) clearTimeout(timer);
+    const find = app.paletteMode === 'repo' ? app.repoFind : null;
+    if (app.palette && q.length > 1 && find) {
+      searching = true;
+      const mine = ++seq;
+      timer = setTimeout(async () => {
+        const found = await find.things(q).catch(() => []);
+        if (mine !== seq) return;
+        // They arrive above some rows: stay on the one picked.
+        const on = untrack(() => items[active]?.id);
+        things = found;
+        active = Math.max(0, untrack(() => items.findIndex((x) => x.id === on)));
+        searching = false;
+      }, 120);
+      return;
+    }
+    things = [];
     // Closed: no searches, so none lands after its workspace is gone.
     if (!app.palette || !q || !ws || app.paletteMode === 'repo') {
       hits = [];
@@ -285,7 +224,7 @@
         placeholder={app.paletteMode === 'workspaces'
           ? 'Open a workspace'
           : app.paletteMode === 'repo'
-            ? 'Run a git action or check out a branch'
+            ? 'Find an action, a branch, a commit or a file'
             : 'Fly to a file, folder or repo'}
         role="combobox"
         aria-expanded="true"
@@ -313,7 +252,7 @@
           <span class="icon"><Icon size={16} strokeWidth={1.5} aria-hidden="true" /></span>
           <span class="text">
             <span class="label">{item.label}</span>
-            {#if item.detail}<span class="detail" class:mono={item.kind !== 'action' && item.kind !== 'git'}>{item.detail}</span>{/if}
+            {#if item.detail}<span class="detail" class:mono={item.kind !== 'action' && item.kind !== 'git' && item.kind !== 'commit'}>{item.detail}</span>{/if}
           </span>
           {#if item.hint}<kbd class="bd-kbd">{item.hint}</kbd>{/if}
         </li>

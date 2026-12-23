@@ -3,17 +3,17 @@ import { diffParams, logParams, query } from '../src/lib/repo/api.ts';
 import { listMove, repoKey, Sequence } from '../src/lib/repo/keys.ts';
 import {
   badRefName,
-  joinMessage,
   monogram,
   opSentence,
   pushLabel,
   refName,
+  renamedFrom,
   signatureWords,
-  splitMessage,
   staged,
   statusLetter,
   unstaged,
 } from '../src/lib/repo/text.ts';
+import { joinMessage, splitMessage } from '../src/lib/repo/message.ts';
 import type { FileStatus, RepoState, Signature } from '../src/lib/repo/types.ts';
 
 function state(over: Partial<RepoState> = {}): RepoState {
@@ -86,6 +86,14 @@ describe('words', () => {
     expect(statusLetter('?')).toBe('N');
   });
 
+  it('names where a renamed file was, on the side that renamed it', () => {
+    const moved = { ...fs('b', 'R', 'M'), orig: 'a' };
+    expect(renamedFrom([moved], 'b', 'index')).toBe('a');
+    expect(renamedFrom([moved], 'b', 'work')).toBeNull();
+    expect(renamedFrom([fs('b', 'M', '.')], 'b', 'index')).toBeNull();
+    expect(query(diffParams({ from: 'index', path: 'b', orig: 'a' }))).toBe('?from=index&path=b&orig=a');
+  });
+
   it('joins and splits commit messages', () => {
     expect(joinMessage(' Subject ', '')).toBe('Subject');
     expect(joinMessage('Subject', 'Body\n')).toBe('Subject\n\nBody');
@@ -110,15 +118,17 @@ describe('query strings', () => {
       limit: 500,
       order: 'topo',
       scope: 'refs',
-      refs: ['main', 'feat/x'],
+      refs: ['refs/heads/main', 'refs/heads/feat/x,2'],
+      hide: ['refs/tags/v1'],
       first_parent: false,
       reflog: true,
+      at: '',
       q: ' fix ',
       author: '',
       path: '',
       content: '',
     });
-    expect(query(p)).toBe('?limit=500&order=topo&scope=refs&refs=main%2Cfeat%2Fx&reflog=1&q=fix');
+    expect(query(p)).toBe('?limit=500&order=topo&scope=refs&refs=refs%2Fheads%2Fmain+refs%2Fheads%2Ffeat%2Fx%2C2&reflog=1&q=fix');
   });
 
   it('leaves whitespace out when it is shown as is', () => {

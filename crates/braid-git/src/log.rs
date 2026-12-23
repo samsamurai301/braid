@@ -1,8 +1,11 @@
 //! The commit list: commits with parents and ref labels, filtered and
 //! ordered as the history view asks, plus file history and the reflog.
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 
+use crate::refs::Stash;
 use crate::{Error, Repo, Result, split_z};
 
 const US: char = '\u{1f}';
@@ -41,6 +44,16 @@ pub struct LogQuery {
     /// `None`: every branch, remote and tag (and HEAD). `Some(empty)`:
     /// HEAD only. `Some(refs)`: those refs.
     pub refs: Option<Vec<String>>,
+    /// Refs left out of "every ref", with their labels: full names
+    /// (`refs/heads/old`), or a whole remote (`refs/remotes/origin/*`).
+    /// What HEAD reaches is always listed.
+    pub hide: Vec<String>,
+    /// List the stashes too: each as one commit on the commit it was made
+    /// on, labelled `stash@{n}`.
+    pub stashes: bool,
+    /// One more commit to start from, so that it's listed whatever the
+    /// refs are.
+    pub also: Option<String>,
     pub first_parent: bool,
     /// Include commits only the reflogs reach ("lost commits").
     pub reflog: bool,
@@ -75,6 +88,13 @@ pub struct FileCommit {
     pub path: String,
 }
 
+fn inner_commits(stashes: &[(Stash, Vec<String>)]) -> HashSet<&str> {
+    stashes
+        .iter()
+        .flat_map(|(_, parents)| parents.iter().skip(1).map(String::as_str))
+        .collect()
+}
+
 const FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D";
 
 impl Repo {
@@ -88,8 +108,18 @@ impl Repo {
                 return Ok((Vec::new(), false));
             }
         }
+        if let Some(bad) = q.hide.iter().find(|h| !can_hide(h)) {
+            return Err(Error::Invalid(format!("{bad} is not a full ref name.")));
+        }
+        let stashes = if q.stashes {
+            self.stash_parents()?
+        } else {
+            Vec::new()
+        };
+        // Git keeps a stash's index and untracked files as commits of their
+        // own: they are listed with it, then left out.
+        let inner = inner_commits(&stashes);
         let limit = q.limit.max(1);
-        let max = format!("--max-count={}", limit + 1);
         let mut args: Vec<String> = vec![
             "-c".into(),
             "log.showSignature=false".into(),
@@ -98,8 +128,56 @@ impl Repo {
             "--decorate=full".into(),
             "--no-notes".into(),
             FORMAT.into(),
-            max,
+            format!("--max-count={}", limit + 1 + inner.len()),
         ];
+        args.extend(self.walk_args(q, &stashes)?);
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.run(&argv)?;
+        let mut commits = parse_log_records(&out);
+        commits.retain(|c| !inner.contains(c.sha.as_str()));
+        for (s, _) in &stashes {
+            if let Some(c) = commits.iter_mut().find(|c| c.sha == s.sha) {
+                c.parents.truncate(1);
+                c.refs.retain(|l| l.kind != "stash");
+                c.refs.push(RefLabel {
+                    kind: "stash".into(),
+                    name: format!("stash@{{{}}}", s.index),
+                    current: false,
+                });
+            }
+        }
+        let more = commits.len() > limit;
+        commits.truncate(limit);
+        if q.refs.is_none() && !q.hide.is_empty() {
+            for c in &mut commits {
+                c.refs.retain(|l| l.current || !hidden(l, &q.hide));
+            }
+        }
+        Ok((commits, more))
+    }
+
+    /// Where `sha` is in the list the query makes without a limit, from 0.
+    pub fn log_position(&self, q: &LogQuery, sha: &str) -> Result<Option<usize>> {
+        let stashes = if q.stashes {
+            self.stash_parents()?
+        } else {
+            Vec::new()
+        };
+        let mut args = vec!["rev-list".to_string()];
+        args.extend(self.walk_args(q, &stashes)?);
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.run(&argv)?;
+        let inner = inner_commits(&stashes);
+        Ok(out
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty() && !std::str::from_utf8(l).is_ok_and(|l| inner.contains(l)))
+            .position(|l| l == sha.as_bytes()))
+    }
+
+    /// The order, filters and tips of a query, as `log` and `rev-list` take
+    /// them.
+    fn walk_args(&self, q: &LogQuery, stashes: &[(Stash, Vec<String>)]) -> Result<Vec<String>> {
+        let mut args: Vec<String> = Vec::new();
         args.push(
             if q.date_order {
                 "--date-order"
@@ -131,7 +209,15 @@ impl Repo {
         }
         match &q.refs {
             None => {
-                args.extend(["--branches".into(), "--remotes".into(), "--tags".into()]);
+                for kind in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
+                    let hidden = q.hide.iter().filter(|h| h.starts_with(kind));
+                    args.extend(hidden.map(|h| format!("--exclude={h}")));
+                    if kind == "refs/remotes/" && !q.hide.is_empty() {
+                        // Another name for a branch that may be hidden.
+                        args.push("--exclude=refs/remotes/*/HEAD".into());
+                    }
+                    args.push(format!("--glob={kind}*"));
+                }
                 if self.head()?.sha.is_some() {
                     args.push("HEAD".into());
                 }
@@ -142,6 +228,8 @@ impl Repo {
                 }
             }
             Some(refs) => {
+                // A ref picked earlier may be gone by now.
+                args.push("--ignore-missing".into());
                 args.push("--end-of-options".into());
                 for r in refs {
                     if r.starts_with('-') {
@@ -151,16 +239,33 @@ impl Repo {
                 }
             }
         }
+        args.extend(stashes.iter().map(|(s, _)| s.sha.clone()));
+        args.extend(q.also.clone());
         args.push("--".into());
         if let Some(p) = q.path.as_deref().filter(|p| !p.is_empty()) {
             args.push(p.to_string());
         }
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = self.run(&argv)?;
-        let mut commits = parse_log_records(&out);
-        let more = commits.len() > limit;
-        commits.truncate(limit);
-        Ok((commits, more))
+        Ok(args)
+    }
+
+    /// The commits HEAD has and its upstream doesn't (to push), and the
+    /// ones only the upstream has (to pull), newest first, at most `limit`
+    /// in all. Both are empty without an upstream.
+    pub fn unsynced(&self, limit: usize) -> Result<(Vec<String>, Vec<String>)> {
+        let max = format!("--max-count={limit}");
+        let mut push = Vec::new();
+        let mut pull = Vec::new();
+        let out = self
+            .run_ok(&["rev-list", "--left-right", &max, "HEAD...@{upstream}", "--"])?
+            .unwrap_or_default();
+        for line in String::from_utf8_lossy(&out).lines() {
+            match line.split_at_checked(1) {
+                Some(("<", sha)) => push.push(sha.to_string()),
+                Some((">", sha)) => pull.push(sha.to_string()),
+                _ => {}
+            }
+        }
+        Ok((push, pull))
     }
 
     /// The commits that touched `path`, following renames, with its path
@@ -247,6 +352,27 @@ impl Repo {
         }
         Ok(entries)
     }
+}
+
+/// Whether `name` is a full ref name, or one of its folders ending in
+/// `/*`, and so safe as a pattern: refs can't hold glob characters.
+fn can_hide(name: &str) -> bool {
+    let plain = name.strip_suffix("/*").unwrap_or(name);
+    name.starts_with("refs/")
+        && !plain.contains(|c: char| c.is_whitespace() || c.is_control() || "*?[\\".contains(c))
+}
+
+fn hidden(label: &RefLabel, hide: &[String]) -> bool {
+    let full = match label.kind.as_str() {
+        "branch" => format!("refs/heads/{}", label.name),
+        "remote" => format!("refs/remotes/{}", label.name),
+        "tag" => format!("refs/tags/{}", label.name),
+        _ => return false,
+    };
+    hide.iter().any(|h| match h.strip_suffix('*') {
+        Some(folder) => full.starts_with(folder),
+        None => *h == full,
+    })
 }
 
 /// Parses `log -z` output in [`FORMAT`].

@@ -1,22 +1,46 @@
 <script lang="ts">
-  // A whole diff at once: two commits compared, or a stash's changes. The
-  // files come from the diff itself.
+  // A whole diff at once: two commits compared, one with the files on disk,
+  // or a stash's changes. The files come from the diff itself.
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import MapIcon from '@lucide/svelte/icons/map';
   import { stashApply, stashDrop } from '../actions.ts';
   import { failure } from '../api.ts';
   import { countLines } from '../diff.ts';
   import { fileMenu } from '../menus.ts';
+  import { showOnMap } from '../onmap.ts';
+  import { patchItems, patchName } from '../patches.ts';
   import { repo } from '../store.svelte.ts';
-  import { short } from '../text.ts';
-  import type { DiffFile, FileItem } from '../types.ts';
+  import type { DiffFile, FileItem, PatchOf } from '../types.ts';
   import DiffView from './DiffView.svelte';
+  import EmptyDiff from './EmptyDiff.svelte';
   import FileList from './FileList.svelte';
 
   let {
     base = null,
     sha = null,
     stash = null,
-  }: { base?: string | null; sha?: string | null; stash?: number | null } = $props();
+    disk = false,
+    names = null,
+    note = '',
+    onswap,
+    onstop,
+  }: {
+    base?: string | null;
+    sha?: string | null;
+    stash?: number | null;
+    /** `base` against the files on disk. */
+    disk?: boolean;
+    /** What the two sides were named by. */
+    names?: { base: string; sha: string } | null;
+    /** Said after the names. */
+    note?: string;
+    onswap?: () => void;
+    onstop?: () => void;
+  } = $props();
+
+  const from = $derived(names?.base ?? repo.nameOf(base ?? ''));
+  const to = $derived(names?.sha ?? (disk ? 'working tree' : repo.nameOf(sha ?? '')));
 
   let files = $state.raw<DiffFile[]>([]);
   let loaded = $state(false);
@@ -26,9 +50,19 @@
 
   const info = $derived(stash !== null ? repo.refs?.stashes.find((s) => s.index === stash) : null);
 
+  /** What is compared, in the words braidd takes. */
+  const of = $derived<PatchOf>(
+    stash !== null
+      ? { from: 'stash', index: stash }
+      : disk
+        ? { from: 'tree', base: base ?? undefined }
+        : { from: 'range', base: base ?? undefined, sha: sha ?? undefined },
+  );
+  const patch = $derived(patchName(stash !== null ? info?.message || `stash-${stash}` : `${from}-to-${to}`));
+
   $effect(() => {
     const api = repo.api;
-    const q = stash !== null ? { from: 'stash' as const, index: stash } : { from: 'range' as const, base: base ?? undefined, sha: sha ?? undefined };
+    const q = of;
     const opts = { ws: repo.ws, context: repo.context, full };
     void repo.version;
     if (!api) return;
@@ -59,29 +93,51 @@
   const file = $derived(files.find((f) => f.path === path) ?? null);
 </script>
 
-<section class="range" aria-label={stash !== null ? `Stash ${stash}` : `Comparing ${short(base)} with ${short(sha)}`}>
+{#snippet more()}
+  {#if files.length}
+    <button
+      class="bd-btn bd-btn--sm bd-btn--ghost icon"
+      aria-label="Show on the map"
+      title="Show these changes on the map"
+      onclick={() =>
+        void (stash !== null
+          ? showOnMap(of, `stash@{${stash}}`, info?.message ?? '')
+          : showOnMap(of, `${from} → ${to}`, ''))}
+    >
+      <MapIcon size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
+    <button
+      class="bd-btn bd-btn--sm bd-btn--ghost icon"
+      aria-label="Patch of these changes"
+      title="Copy or save these changes as a patch"
+      onclick={(e) => repo.openMenu('These changes', patchItems(of, [], patch), e.currentTarget)}
+    >
+      <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
+  {/if}
+{/snippet}
+
+<section class="range" aria-label={stash !== null ? `Stash ${stash}` : `Comparing ${from} with ${to}`}>
   <header>
     {#if stash !== null}
       <h2>{info?.message || `stash@{${stash}}`}</h2>
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, false)}>Apply</button>
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, true)}>Pop</button>
       <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => info && stashDrop([info])}>Drop</button>
+      {@render more()}
     {:else}
       <h2>
-        Comparing <span class="mono">{repo.nameOf(base ?? '')}</span> → <span class="mono">{repo.nameOf(sha ?? '')}</span>
+        Comparing <span class="mono">{from}</span> → <span class="mono">{to}</span>
       </h2>
-      <button
-        class="bd-btn bd-btn--sm"
-        onclick={() => {
-          if (!base || !sha) return;
-          repo.picked = [sha, base];
-          repo.selected = base;
-        }}
-      >
-        <ArrowLeftRight size={16} strokeWidth={1.5} aria-hidden="true" />
-        Swap
-      </button>
-      <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (repo.picked = repo.selected ? [repo.selected] : [])}>Stop comparing</button>
+      {#if note}<span class="note">{note}</span>{/if}
+      {#if onswap}
+        <button class="bd-btn bd-btn--sm" onclick={onswap}>
+          <ArrowLeftRight size={16} strokeWidth={1.5} aria-hidden="true" />
+          Swap
+        </button>
+      {/if}
+      {@render more()}
+      {#if onstop}<button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={onstop}>Stop comparing</button>{/if}
     {/if}
   </header>
   {#if error}
@@ -95,17 +151,21 @@
         selected={path}
         label="Changed files"
         onselect={(p) => (path = p)}
-        onmenu={(p, at) => repo.openMenu(p, fileMenu(p, stash === null ? sha : null), at)}
+        onmenu={(p, at) => repo.openMenu(p, fileMenu(p, stash === null ? sha : null, of, files.find((f) => f.path === p)?.orig ?? null), at)}
       />
       {#if file}
         <DiffView
           {file}
           oldRev={stash !== null ? (info ? `${info.sha}^1` : null) : base}
-          newRev={stash !== null ? (info?.sha ?? null) : sha}
+          newRev={stash !== null ? (info?.sha ?? null) : disk ? 'WORK' : sha}
           onLoadAll={() => (full = true)}
         />
+      {:else if repo.ws !== 'none'}
+        <EmptyDiff />
       {:else}
-        <p class="msg">{stash !== null ? 'This stash has no changes.' : 'These commits have the same content.'}</p>
+        <p class="msg">
+          {stash !== null ? 'This stash has no changes.' : disk ? 'Your files are the same as there.' : 'These commits have the same content.'}
+        </p>
       {/if}
     </div>
   {/if}
@@ -138,8 +198,18 @@
   .mono {
     font: var(--code);
   }
+  .note {
+    flex: none;
+    font: var(--body-sm);
+    color: var(--ink-muted);
+  }
   .danger {
     color: var(--crit);
+  }
+  .icon {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
   }
   .split {
     display: grid;

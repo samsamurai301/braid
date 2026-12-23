@@ -56,6 +56,7 @@ export const remote = (name: string, branches: string[] = []): Remote => ({
 
 export const refs = (over: Partial<Refs> = {}): Refs => ({
   head: 'main',
+  default_branch: 'main',
   branches: [branch('main', 'abcdef1234', { current: true })],
   remotes: [],
   tags: [] as Tag[],
@@ -93,7 +94,7 @@ class Client {
     repo.key = 'ws/web/';
     repo.state = this.fixtures.state;
     repo.refs = this.fixtures.refs;
-    repo.log = { commits: this.fixtures.log, graph: null, width: 0, more: false };
+    repo.log = { commits: this.fixtures.log, graph: null, width: 0, more: false, skip: 0, found: null, push: [], pull: [] };
     repo.query = defaultQuery();
     repo.selected = null;
     repo.picked = [];
@@ -134,7 +135,7 @@ class Client {
       state: this.fixtures.state,
       status: { files: [] },
       refs: this.fixtures.refs,
-      log: { commits: this.fixtures.log, graph: null, width: 0, more: false },
+      log: { commits: this.fixtures.log, graph: null, width: 0, more: false, skip: 0, found: null, push: [], pull: [] },
       undo: [],
     };
     const a: Answer = custom

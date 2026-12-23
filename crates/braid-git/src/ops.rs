@@ -1,14 +1,11 @@
 //! Writes: staging, commits, checkout, branches, tags, merge, cherry-pick,
 //! revert, reset, stashes, the controls of an operation in progress,
 //! conflicts and bisect. Every one runs git itself; nothing here edits the
-//! repo's files behind git's back except a resolved file's content and
-//! `.gitignore`.
+//! repo's files behind git's back except a resolved file's content.
 //!
 //! Names are checked with `git check-ref-format`, revisions are resolved to
 //! SHAs first, and paths always follow `--`, so nothing a person types can
 //! become an option.
-
-use std::path::Path;
 
 use serde::Serialize;
 
@@ -122,7 +119,9 @@ pub struct ConflictSides {
 #[derive(Debug, Clone, Default)]
 pub struct StashOpts {
     pub message: Option<String>,
+    /// The files to stash, new ones too; none means every change.
     pub paths: Vec<String>,
+    /// New files as well, when every change is stashed.
     pub untracked: bool,
     pub keep_index: bool,
 }
@@ -149,9 +148,8 @@ impl Repo {
         self.write(args, input, live)?.check(self, args)
     }
 
-    /// Runs `args` on exactly these paths. A path from Braid is a file's
-    /// name, never a pattern: without this `app/[id].tsx` also means
-    /// `app/i.tsx` to git, and a discard would take both.
+    /// Runs `args` on these paths, which are names and never patterns (see
+    /// [`Repo::command`]).
     fn on_paths(
         &self,
         args: &[&str],
@@ -159,14 +157,7 @@ impl Repo {
         live: Live<'_>,
     ) -> Result<Output> {
         let paths: Vec<_> = paths.into_iter().collect();
-        // Without paths, git's own steps may use patterns: a stash clears
-        // untracked files with `git clean :/`.
-        let mut argv = if paths.is_empty() {
-            Vec::new()
-        } else {
-            vec!["--literal-pathspecs"]
-        };
-        argv.extend(args);
+        let mut argv = args.to_vec();
         argv.push("--");
         argv.extend(paths.iter().map(AsRef::as_ref));
         self.write_checked(&argv, None, live)
@@ -349,13 +340,25 @@ impl Repo {
             LinesFrom::Work => DiffSpec::Work,
             LinesFrom::Index => DiffSpec::Index,
         };
-        let opts = DiffOpts {
+        let mut opts = DiffOpts {
             paths: vec![path.to_string()],
             context,
             full: true,
             ..DiffOpts::default()
         };
-        let files = self.diff(&spec, &opts)?;
+        let mut files = self.diff(&spec, &opts)?;
+        // A renamed file's diff names both paths.
+        if !files.iter().any(|f| f.path == path && f.key == key)
+            && let Some(orig) = self
+                .status()?
+                .files
+                .into_iter()
+                .find(|f| f.path == path)
+                .and_then(|f| f.orig)
+        {
+            opts.paths.push(orig);
+            files = self.diff(&spec, &opts)?;
+        }
         let Some(file) = files.into_iter().find(|f| f.path == path) else {
             return Err(Error::Stale);
         };
@@ -1083,7 +1086,11 @@ impl Repo {
 
     // Stashes ------------------------------------------------------------
 
+    /// Stashes every change, or those of `paths` only.
     pub fn stash_push(&self, opts: &StashOpts, live: Live<'_>) -> Result<Outcome> {
+        if !opts.paths.is_empty() {
+            return self.stash_picked(opts, live);
+        }
         let mut args = vec!["stash", "push"];
         let message = opts
             .message
@@ -1099,18 +1106,7 @@ impl Repo {
         if opts.keep_index {
             args.push("--keep-index");
         }
-        // git stashes paths it finds in the index, where a staged deletion
-        // isn't: the old name of a rename goes back there first.
-        let olds = self.old_names(&opts.paths)?;
-        if !olds.is_empty() {
-            self.on_paths(&["restore", "--staged"], &olds, live)?;
-        }
-        let out = self.on_paths(&args, opts.paths.iter().chain(&olds), live);
-        if out.is_err() && !olds.is_empty() {
-            let again = ["rm", "--cached", "-q", "--ignore-unmatch"];
-            self.on_paths(&again, &olds, Live::quiet())?;
-        }
-        let out = out?;
+        let out = self.write_checked(&args, None, live)?;
         self.done(out)
     }
 
@@ -1125,6 +1121,19 @@ impl Repo {
     ) -> Result<Outcome> {
         let entry = format!("stash@{{{index}}}");
         self.commit_sha(&entry)?;
+        if reinstate_index && let Some(staged) = self.staged_beside(&entry)? {
+            let args = ["stash", "apply", &entry];
+            let mut done = self.settle(self.write(&args, None, live)?, &args)?;
+            if done.ok {
+                self.write_checked(&["read-tree", &staged], None, Live::quiet())?;
+                self.write(&["update-index", "-q", "--refresh"], None, Live::quiet())?;
+                if pop {
+                    let drop = self.write_checked(&["stash", "drop", &entry], None, live)?;
+                    done.output.push_str(&drop.text);
+                }
+            }
+            return Ok(done);
+        }
         let mut args = vec!["stash", if pop { "pop" } else { "apply" }];
         if reinstate_index {
             args.push("--index");
@@ -1199,39 +1208,6 @@ impl Repo {
         let out = self.write_checked(&args, None, live)?;
         self.done(out)
     }
-
-    // Ignoring ------------------------------------------------------------
-
-    /// Adds a pattern to `.gitignore` at the top of the repo, or to
-    /// `.git/info/exclude` when `local`.
-    pub fn ignore(&self, pattern: &str, local: bool) -> Result<()> {
-        let pattern = pattern.trim();
-        if pattern.is_empty() || pattern.contains('\n') {
-            return Err(Error::Invalid("Give one pattern.".into()));
-        }
-        let file = if local {
-            let dir = self.common_dir()?.join("info");
-            std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(e.to_string()))?;
-            dir.join("exclude")
-        } else {
-            self.root().join(".gitignore")
-        };
-        append_line(&file, pattern)
-    }
-}
-
-fn append_line(file: &Path, line: &str) -> Result<()> {
-    let mut text = std::fs::read_to_string(file).unwrap_or_default();
-    if text.lines().any(|l| l.trim() == line) {
-        return Ok(());
-    }
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(line);
-    text.push('\n');
-    std::fs::write(file, text)
-        .map_err(|e| Error::Invalid(format!("Braid can't write {}: {e}", file.display())))
 }
 
 /// Whether bytes look like a binary file: a NUL in the first 8,000.

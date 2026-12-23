@@ -4,6 +4,7 @@
   import { Camera, clamp, easeOut, lerpView, type View } from '../map/camera.ts';
   import { overlaps, placeLabels, MIN_FILE_LABEL_W, MIN_LABEL_H, PLATE_PAD_X, type LabelCandidate, type PlacedLabel } from '../map/labels.ts';
   import { pick } from '../map/pick.ts';
+  import { changedIn } from '../map/mapped.ts';
   import { css, readPalette, type Palette } from '../map/palette.ts';
   import { Renderer } from '../map/renderer.ts';
   import { buildScene } from '../map/scene.ts';
@@ -127,6 +128,7 @@
           selected: app.selected,
           hovered: app.hovered,
           origin,
+          mapped: app.shownChange,
           heat: app.heat,
           now: app.heatNow,
           overlaps: overlapRegions(graph, app.overlaps),
@@ -405,7 +407,7 @@
         repo,
         beside: chip ? MARKER_PAD + chipWidth(chipWords(chip)) : 0,
         priority:
-          (repo ? 1e15 : 0) + Math.log2(1 + n.changes) * 1e9 + (file ? 0 : 1e8) + Math.min(sw * sh, 1e7),
+          (repo ? 1e15 : 0) + Math.log2(1 + changedIn(n, app.shownChange).lines) * 1e9 + (file ? 0 : 1e8) + Math.min(sw * sh, 1e7),
       });
     }
     const labels = placeLabels(candidates, measure, fit);
@@ -649,6 +651,7 @@
     void app.selected;
     void app.hovered;
     void app.lens;
+    void app.mapped;
     sceneDirty = true;
     request();
     scheduleOpen();
@@ -681,7 +684,7 @@
     return app.lens === 'agents' ? heatWords(app.heat.get(id), app.heatNow) : null;
   };
   const announcement = $derived(
-    selectedNode ? [describe(app.graph, selectedNode), heatOf(selectedNode.id)].filter(Boolean).join(' · ') : '',
+    selectedNode ? [describe(app.graph, selectedNode, app.shownChange), heatOf(selectedNode.id)].filter(Boolean).join(' · ') : '',
   );
   const label = $derived(
     `Map of ${app.workspace?.name ?? 'the workspace'}. Arrow keys move between regions, Enter zooms in, Escape goes up a level.`,
@@ -721,7 +724,7 @@
       <strong>{card.name}</strong>
       <span class="path">{app.graph.displayPath(card.id)}</span>
       {#if heatOf(card.id)}<span>{heatOf(card.id)}</span>{/if}
-      <span class="facts">{facts(card)}</span>
+      <span class="facts">{facts(card, app.shownChange)}</span>
     </div>
   {/if}
 

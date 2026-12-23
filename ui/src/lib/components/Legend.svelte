@@ -7,6 +7,7 @@
 
   let open = $state(false);
   const lens = $derived(LENSES.find((l) => l.id === app.lens) ?? LENSES[0]);
+  const shown = $derived(app.shownChange);
   const last = CHANGE_STEPS[CHANGE_STEPS.length - 1];
   /** Oldest first, so it runs light to dark like the lens itself. */
   const ages = [...HEAT_AGES].reverse();
@@ -23,7 +24,9 @@
 <div class="legend" role="group" aria-label="Legend">
   {#if open && lens}
     <p id="measured" class="measured">
-      {lens.measured}{app.lens === 'changes' ? ' Plain regions had no change.' : ''}
+      {shown
+        ? `Lines added plus removed in ${shown.request.name}. Folders and repos add up what they hold. A changed file without lines, like an image, takes the lightest colour.`
+        : lens.measured}{app.lens === 'changes' ? ' Plain regions had no change.' : ''}
     </p>
   {/if}
   <div class="row">
@@ -62,7 +65,7 @@
           <i class="bd-l{i + 1}" title="{step}+ lines"></i>
         {/each}
         <span class="tick">{last}+</span>
-        <span class="what">{lens?.legend}</span>
+        <span class="what">{shown ? `lines changed in ${shown.request.name}` : lens?.legend}</span>
       </div>
     {/if}
     <button

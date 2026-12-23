@@ -11,6 +11,21 @@ export interface RepoState {
   stashes: number;
 }
 
+/** One repo of the workspace at a glance, read from git (GET
+ * /v1/repos/{ws}). */
+export interface RepoBrief {
+  id: string;
+  name: string;
+  branch: string | null;
+  sha: string | null;
+  /** Paths with uncommitted changes. */
+  changed: number;
+  conflicted: number;
+  ahead: number;
+  behind: number;
+  error: string | null;
+}
+
 export type OpKind = 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'bisect';
 
 export interface RepoOp {
@@ -127,6 +142,8 @@ export interface Submodule {
 
 export interface Refs {
   head: string | null;
+  /** The branch the others integrate into: origin's, else main, master… */
+  default_branch: string | null;
   branches: Branch[];
   remotes: Remote[];
   tags: Tag[];
@@ -179,6 +196,14 @@ export interface Log {
   graph: GraphRow[] | null;
   width: number;
   more: boolean;
+  /** Newer commits left out above the first one listed. */
+  skip: number;
+  /** The commit a SHA in the search, or `at`, named: it is in the list. */
+  found: string | null;
+  /** Listed commits HEAD has and its upstream doesn't, and the other way
+   * round. */
+  push: string[];
+  pull: string[];
 }
 
 export type ChangeStatus = 'A' | 'M' | 'D' | 'R' | 'C' | 'T';
@@ -198,10 +223,19 @@ export interface Signature {
   key: string | null;
 }
 
-export interface AiSummary {
-  ai_lines: number;
+/** Who wrote the lines a commit adds, as the note sealed with it says. */
+export interface CommitAuthorship {
+  ai: number;
+  mixed: number;
+  human: number;
+  /** No evidence either way; never counted as human. */
+  unknown: number;
+  /** Named by the note, most lines first. */
   agents: string[];
+  people: string[];
   sessions: number;
+  /** The weakest evidence behind a claim here; null without a claim. */
+  grade: Grade | null;
 }
 
 export interface CommitDetail {
@@ -219,7 +253,8 @@ export interface CommitDetail {
   refs: RefLabel[];
   files: ChangedFile[];
   signature: Signature;
-  ai: AiSummary | null;
+  /** Null when it adds no lines, and for a merge whose own note says nothing. */
+  authorship: CommitAuthorship | null;
   /** The sessions whose lines it holds, from the same note. */
   sessions?: CommitSession[];
 }
@@ -252,6 +287,28 @@ export interface Hunk {
   lines: DiffLine[];
 }
 
+export interface SubmoduleCommit {
+  sha: string;
+  subject: string;
+  author: string;
+  time: number;
+}
+
+/** A submodule's move from one commit to another. */
+export interface SubmoduleMove {
+  old: string | null;
+  new: string | null;
+  /** Commits the move brings in and leaves behind, newest first. */
+  added: SubmoduleCommit[];
+  removed: SubmoduleCommit[];
+  /** A list was cut to 100. */
+  more: boolean;
+  /** This clone hasn't both commits, so the lists are empty. */
+  missing: boolean;
+  /** It has changes of its own that aren't committed. */
+  dirty: boolean;
+}
+
 export interface DiffFile {
   path: string;
   orig: string | null;
@@ -260,6 +317,10 @@ export interface DiffFile {
   image: boolean;
   old_mode: string | null;
   new_mode: string | null;
+  /** Bytes before and after, for binary files; null where there's no file. */
+  old_size: number | null;
+  new_size: number | null;
+  submodule: SubmoduleMove | null;
   hunks: Hunk[];
   /** Over 5,000 lines: ask again with full=1. */
   truncated: boolean;
@@ -271,12 +332,15 @@ export interface Diff {
   files: DiffFile[];
 }
 
-export type DiffFrom = 'work' | 'index' | 'commit' | 'range' | 'stash';
+/** `tree` is `base` against the files on disk. */
+export type DiffFrom = 'work' | 'index' | 'commit' | 'range' | 'tree' | 'stash';
 export type Whitespace = 'none' | 'all' | 'change' | 'eol';
 
 export interface DiffQuery {
   from: DiffFrom;
   path?: string;
+  /** Where a renamed file was before. */
+  orig?: string | null;
   sha?: string;
   base?: string;
   index?: number;
@@ -284,6 +348,14 @@ export interface DiffQuery {
   ws?: Whitespace;
   context?: number;
   full?: boolean;
+}
+
+/** Two revisions, and the commits each has that the other doesn't. */
+export interface Comparison {
+  from: string;
+  to: string;
+  only_from: number;
+  only_to: number;
 }
 
 export type AuthorKind = 'human' | 'ai' | 'mixed' | 'unknown';
@@ -392,7 +464,10 @@ export interface Activity {
   repo: string;
   title: string;
   /** The git command line. */
+  /** The commands it ran, one a line; empty until the first starts. */
   command: string;
+  /** Whether cancel stops it. */
+  can_cancel: boolean;
   state: 'running' | 'ok' | 'failed' | 'cancelled';
   /** Unix milliseconds. */
   started: number;
@@ -417,9 +492,14 @@ export interface LogQuery {
   limit: number;
   order: 'topo' | 'date';
   scope: 'all' | 'head' | 'refs';
+  /** With scope `refs`: full ref names. */
   refs: string[];
+  /** With scope `all`: full names of the refs left out. */
+  hide: string[];
   first_parent: boolean;
   reflog: boolean;
+  /** A commit to list however old it is. */
+  at: string;
   q: string;
   author: string;
   path: string;
@@ -588,4 +668,71 @@ export interface AiAgent {
   id: AgentId;
   name: string;
   installed: boolean;
+}
+
+/** An editor that would open, and what says so. */
+export interface EditorUse {
+  /** Null for a command written into the settings by hand. */
+  id: string | null;
+  name: string;
+  why: 'setting' | 'core.editor' | 'VISUAL' | 'installed';
+}
+
+export interface Editors {
+  setting: string | null;
+  /** What "Open in editor" uses now, and what it would without the setting;
+   * null: the system's own choice for text files. */
+  uses: EditorUse | null;
+  automatic: EditorUse | null;
+  /** Why the settings can't be read. */
+  problem: string | null;
+  /** The settings file. */
+  file: string;
+  editors: { id: string; name: string; installed: boolean }[];
+}
+
+/** What a patch is made of, in the words `diff` takes. */
+export interface PatchOf {
+  from: DiffFrom;
+  sha?: string;
+  base?: string;
+  index?: number;
+  parent?: number;
+}
+
+/** A patch on its way to braidd: base64 when it isn't UTF-8. */
+export type PatchText = { patch: string } | { base64: string };
+
+export interface PatchCheck {
+  /** `added` and `removed` are null for binary files. */
+  files: { path: string; added: number | null; removed: number | null }[];
+  /** Git's words when it doesn't fit the files here. */
+  problem: string | null;
+  /** It doesn't fit because its changes are here already. */
+  here: boolean;
+}
+
+/** What helps to write a commit message. */
+export interface MessageHelp {
+  template: {
+    path: string;
+    /** What the message starts as. */
+    text: string;
+    /** The template's comment lines: advice git leaves out of the message. */
+    notes: string;
+    /** Why it can't be used. */
+    problem: string | null;
+  } | null;
+  /** Messages of past commits here, whole, newest first. */
+  recent: string[];
+}
+
+/** What an ignore pattern matches, before it's added. */
+export interface IgnoreMatch {
+  /** New files it hides (or shows again, for a pattern with `!`): the
+   * first ones, and how many there are. */
+  files: string[];
+  count: number;
+  /** Matching files git tracks already, which ignoring leaves alone. */
+  tracked: number;
 }

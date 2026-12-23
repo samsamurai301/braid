@@ -6,14 +6,19 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
-  import { tick } from 'svelte';
+  import Pilcrow from '@lucide/svelte/icons/pilcrow';
+  import { tick, untrack } from 'svelte';
   import { discard as discardFiles } from '../actions.ts';
   import {
     countLines,
     countSelected,
+    endingsChange,
+    endsLine,
     findLines,
+    hunkName,
     hunkPairs,
     hunkWords,
+    isCut,
     isImagePath,
     lineKey,
     markMatches,
@@ -21,6 +26,7 @@
     selectable,
     selectionPairs,
     sideBySide,
+    spaceParts,
     stepHunk,
     type Span,
   } from '../diff.ts';
@@ -30,8 +36,10 @@
   import { showBlame } from '../menus.ts';
   import { hunkTokens, langFor, layer, type Piece } from '../syntax.ts';
   import { repo, savePref } from '../store.svelte.ts';
-  import { linesLabel, plural, spotText, statusWord } from '../text.ts';
+  import { binaryWords, byteSize, linesLabel, plural, spotText, statusWord } from '../text.ts';
   import type { DiffFile, DiffLine, Whitespace } from '../types.ts';
+  import EmptyDiff from './EmptyDiff.svelte';
+  import SubmoduleDiff from './SubmoduleDiff.svelte';
 
   let {
     file,
@@ -52,6 +60,10 @@
     label?: string;
   } = $props();
 
+  /** Single lines can be staged only from a diff that shows every change. */
+  const picks = $derived(repo.ws === 'none' ? side : null);
+  const NEEDS_ALL = 'Show whitespace changes to stage, unstage or discard single lines.';
+
   let sel = $state<Set<string>>(new Set());
   let anchor = $state<[number, number] | null>(null);
   let cursor = $state<[number, number] | null>(null);
@@ -59,7 +71,12 @@
   let find = $state('');
   let findAt = $state(0);
   let body = $state<HTMLElement>();
-  let images = $state<{ old: string | null; new: string | null; error: string | null }>({ old: null, new: null, error: null });
+  let images = $state<{ old: string | null; new: string | null; loading: boolean; error: string | null }>({
+    old: null,
+    new: null,
+    loading: true,
+    error: null,
+  });
   let imageMode = $state<'side' | 'swipe' | 'onion'>('side');
   let swipe = $state(50);
   let onion = $state(50);
@@ -72,11 +89,13 @@
   const pairs = $derived(selectionPairs(sel));
   const picked = $derived(countSelected(file, pairs));
   const hits = $derived(findLines(file, find.trim()));
+  const endings = $derived(endingsChange(file));
   const showImage = $derived(file.image || (file.binary && isImagePath(file.path)));
 
   // A different file, or the same file changed: drop the selection.
   $effect(() => {
     void file.key;
+    void picks;
     sel = new Set();
     anchor = null;
     cursor = null;
@@ -84,24 +103,27 @@
     findAt = 0;
   });
 
+  /** Changes only when the pictures do, not on every refresh. */
+  const imageKey = $derived(showImage ? [file.key, file.path, oldRev, newRev].join('\n') : null);
+
   // Image diffs fetch both sides' bytes.
   $effect(() => {
-    if (!showImage || !repo.api) return;
     const api = repo.api;
-    const oldPath = file.orig ?? file.path;
-    const wantOld = file.status !== 'A' && oldRev;
-    const wantNew = file.status !== 'D' && newRev;
+    if (!imageKey || !api) return;
+    const { path, orig, status } = untrack(() => file);
+    const wantOld = status !== 'A' && oldRev;
+    const wantNew = status !== 'D' && newRev;
     let gone = false;
     const urls: string[] = [];
-    images = { old: null, new: null, error: null };
-    void Promise.all([wantOld ? api.blob(oldRev as string, oldPath) : null, wantNew ? api.blob(newRev as string, file.path) : null])
+    images = { old: null, new: null, loading: true, error: null };
+    void Promise.all([wantOld ? api.blob(oldRev as string, orig ?? path) : null, wantNew ? api.blob(newRev as string, path) : null])
       .then(([o, n]) => {
         if (o) urls.push(o);
         if (n) urls.push(n);
-        if (!gone) images = { old: o, new: n, error: null };
+        if (!gone) images = { old: o, new: n, loading: false, error: null };
       })
       .catch(() => {
-        if (!gone) images = { old: null, new: null, error: 'Braid couldn’t load this image.' };
+        if (!gone) images = { old: null, new: null, loading: false, error: 'Braid couldn’t load this image.' };
       });
     return () => {
       gone = true;
@@ -115,7 +137,7 @@
   }
 
   function toggle(h: number, l: number, e?: MouseEvent | KeyboardEvent): void {
-    if (!side) return;
+    if (!picks) return;
     const line = file.hunks[h]?.lines[l];
     if (!selectable(line)) return;
     const k = lineKey(h, l);
@@ -190,7 +212,7 @@
     file.hunks.forEach((h, hi) => h.lines.forEach((l, li) => selectable(l) && flat.push([hi, li])));
     const at = cursor ? flat.findIndex(([h, l]) => h === cursor?.[0] && l === cursor?.[1]) : -1;
     if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'ArrowUp' || e.key === 'k') {
-      if (!side || !flat.length) return;
+      if (!picks || !flat.length) return;
       e.preventDefault();
       const down = e.key === 'ArrowDown' || e.key === 'j';
       const next = flat[Math.max(0, Math.min(flat.length - 1, at < 0 ? 0 : at + (down ? 1 : -1)))] as [number, number];
@@ -200,13 +222,20 @@
       body?.querySelector<HTMLElement>(`[data-line="${next[0]}:${next[1]}"]`)?.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (e.key === ' ' && side && cursor) {
+    if (e.key === ' ' && picks && cursor) {
       e.preventDefault();
       toggle(cursor[0], cursor[1]);
       return;
     }
     const t = target();
     if (!t || !side) return;
+    if (!picks) {
+      if (e.key !== (side === 'work' ? 's' : 'u') && !(side === 'work' && e.key === 'x')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      repo.say(NEEDS_ALL);
+      return;
+    }
     if (e.key === 's' && side === 'work') {
       e.preventDefault();
       e.stopPropagation();
@@ -230,6 +259,8 @@
   function lineClass(l: DiffLine): string {
     return l.k === '+' ? 'add' : l.k === '-' ? 'del' : l.k === '\\' ? 'note' : 'ctx';
   }
+
+  const size = (n: number | null): string => (n === null ? '' : ` · ${byteSize(n)}`);
 
   const mark = (l: DiffLine): string => (l.k === ' ' ? '' : l.k === '\\' ? '' : l.k);
 
@@ -280,10 +311,13 @@
 <svelte:window onkeydown={onWindowKey} />
 
 <!-- prettier-ignore -->
-{#snippet text(h: number, i: number, l: DiffLine)}{#if find.trim()}{#each markMatches(l.t, find.trim()) as m, k (k)}{#if m.hit}<mark>{m.text}</mark>{:else}{m.text}{/if}{/each}{:else}{#each piecesOf(h, i, l) as p, k (k)}{#if p.changed}<em class={p.kind ? `tk-${p.kind}` : undefined}>{p.text}</em>{:else if p.kind}<span class="tk-{p.kind}">{p.text}</span>{:else}{p.text}{/if}{/each}{/if}{/snippet}
+{#snippet chars(t: string)}{#if repo.marks}{#each spaceParts(t) as s, k (k)}{#if s.mark}<span class="ws" class:cr={s.mark === 'CR'} data-mark={s.mark}>{s.text}</span>{:else}{s.text}{/if}{/each}{:else}{t}{/if}{/snippet}
+
+<!-- prettier-ignore -->
+{#snippet text(h: number, i: number, l: DiffLine)}{#if l.k === '\\'}{l.t}{:else if find.trim()}{#each markMatches(l.t, find.trim()) as m, k (k)}{#if m.hit}<mark>{@render chars(m.text)}</mark>{:else}{@render chars(m.text)}{/if}{/each}{:else}{#each piecesOf(h, i, l) as p, k (k)}{#if p.changed}<em class={p.kind ? `tk-${p.kind}` : undefined}>{@render chars(p.text)}</em>{:else if p.kind}<span class="tk-{p.kind}">{@render chars(p.text)}</span>{:else}{@render chars(p.text)}{/if}{/each}{/if}{#if repo.marks && file.hunks[h] && endsLine(file.hunks[h], i)}<span class="ws end" data-mark="↵"></span>{/if}{/snippet}
 
 {#snippet pick(h: number, i: number, l: DiffLine)}
-  {#if side}
+  {#if picks}
     {#if selectable(l)}
       <input
         class="pick"
@@ -307,7 +341,7 @@
     <span class="what">
       <span class="status">{statusWord(file.status)}</span>
       <span class="path" title={file.path}>{#if file.orig && file.orig !== file.path}{file.orig} → {/if}{file.path}</span>
-      {#if !file.binary}
+      {#if !file.binary && !file.submodule}
         <span class="bd-add">+{counts.added}</span>
         <span class="bd-del">−{counts.removed}</span>
       {/if}
@@ -327,6 +361,15 @@
         <option value="eol">Ignore at line ends</option>
         <option value="all">Ignore all whitespace</option>
       </select>
+      <button
+        class="bd-btn bd-btn--sm bd-btn--ghost icon"
+        aria-label="Mark spaces, tabs and line ends"
+        aria-pressed={repo.marks}
+        title="Mark spaces (·), tabs (→) and line ends (↵, CR before it for CRLF)"
+        onclick={() => repo.setMarks(!repo.marks)}
+      >
+        <Pilcrow size={16} strokeWidth={1.5} aria-hidden="true" />
+      </button>
       <select aria-label="Context lines" value={String(repo.context)} onchange={(e) => (repo.context = Number(e.currentTarget.value))}>
         {#each [0, 1, 3, 5, 10, 25] as n (n)}<option value={String(n)}>{plural(n, 'line')} of context</option>{/each}
       </select>
@@ -403,22 +446,38 @@
     <p class="info">File mode {file.old_mode} → {file.new_mode}</p>
   {/if}
 
+  {#if side && !picks && file.hunks.length}
+    <p class="info">
+      Whitespace changes are hidden, so lines can’t be staged one by one.
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (repo.ws = 'none')}>Show whitespace changes</button>
+    </p>
+  {/if}
+
+  {#if endings}
+    <p class="info">
+      {endings}
+      {#if !repo.marks}<button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => repo.setMarks(true)}>Mark line ends</button>{/if}
+    </p>
+  {/if}
+
   <!-- A scrollable region takes focus so it scrolls and takes its keys. -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
     class="body"
     class:split={repo.diffLayout === 'split'}
-    class:picks={!!side}
+    class:picks={!!picks}
     bind:this={body}
     tabindex="0"
     role="region"
-    aria-label="Diff of {file.path}{side ? ': arrows move, Space selects a line, S stages, X discards, U unstages' : ''}"
+    aria-label="Diff of {file.path}{picks ? ': arrows move, Space selects a line, S stages, X discards, U unstages' : ''}"
     onkeydown={onBodyKey}
   >
     {#if showImage}
       <div class="images">
         {#if images.error}
           <p class="info">{images.error}</p>
+        {:else if images.loading}
+          <p class="info">Loading the image…</p>
         {:else}
           <span class="seg" role="group" aria-label="Image comparison">
             {#each [['side', 'Side by side'], ['swipe', 'Swipe'], ['onion', 'Onion skin']] as [id, name] (id)}
@@ -432,11 +491,11 @@
           {#if imageMode === 'side' || !images.old || !images.new}
             <div class="pair">
               <figure>
-                <figcaption>Before</figcaption>
+                <figcaption>Before{size(file.old_size)}</figcaption>
                 {#if images.old}<img src={images.old} alt="{file.orig ?? file.path} before" />{:else}<p class="info">No file</p>{/if}
               </figure>
               <figure>
-                <figcaption>After</figcaption>
+                <figcaption>After{size(file.new_size)}</figcaption>
                 {#if images.new}<img src={images.new} alt="{file.path} after" />{:else}<p class="info">Deleted</p>{/if}
               </figure>
             </div>
@@ -455,22 +514,30 @@
           {/if}
         {/if}
       </div>
+    {/if}
+    <!-- An SVG is an image and text: its lines follow the picture. -->
+    {#if file.submodule}
+      <SubmoduleDiff of={file.submodule} path={file.path} />
     {:else if file.binary}
-      <p class="info">Binary file: no text to compare.</p>
+      {#if !showImage || images.error}<p class="info">{binaryWords(file)}</p>{/if}
     {:else if !file.hunks.length}
-      <p class="info">
-        {file.status === 'R' ? 'Renamed, with no change to its content.' : 'No changes to show with these settings.'}
-      </p>
+      <EmptyDiff {file} />
     {:else}
       {#each file.hunks as hunk, h (h)}
         <div class="hunk" data-hunk={h} class:current={h === hunkAt}>
           <div class="hhead">
             <code>{hunk.header}</code>
-            {#if side === 'work'}
-              <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'stage')}>Stage hunk</button>
-              <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => hunkAction(h, 'discard')}>Discard hunk</button>
-            {:else if side === 'index'}
-              <button class="bd-btn bd-btn--sm" onclick={() => hunkAction(h, 'unstage')}>Unstage hunk</button>
+            {#if picks}
+              {@const what = isCut(hunk) ? 'the lines shown' : 'hunk'}
+              {@const name = `${what}${isCut(hunk) ? ' of hunk' : ''} ${hunkName(file, h)}`}
+              {#if side === 'work'}
+                <button class="bd-btn bd-btn--sm" aria-label="Stage {name}" onclick={() => hunkAction(h, 'stage')}>Stage {what}</button>
+                <button class="bd-btn bd-btn--sm bd-btn--ghost danger" aria-label="Discard {name}" onclick={() => hunkAction(h, 'discard')}>
+                  Discard {what}
+                </button>
+              {:else}
+                <button class="bd-btn bd-btn--sm" aria-label="Unstage {name}" onclick={() => hunkAction(h, 'unstage')}>Unstage {what}</button>
+              {/if}
             {/if}
           </div>
           {#if repo.diffLayout === 'split'}
@@ -704,6 +771,21 @@
     padding-right: var(--space-3);
     tab-size: 4;
   }
+  /* Drawn over the whitespace, which stays text: it copies as it is. */
+  .ws {
+    position: relative;
+  }
+  .ws::before {
+    content: attr(data-mark);
+    content: attr(data-mark) / '';
+    position: absolute;
+    left: 0;
+    color: var(--ink-faint);
+    pointer-events: none;
+  }
+  .ws.cr {
+    padding-right: 1.2em;
+  }
   .add {
     background: color-mix(in srgb, var(--ok) 12%, transparent);
   }
@@ -825,5 +907,9 @@
   }
   .bd-btn[aria-pressed] {
     font-weight: 500;
+  }
+  .icon[aria-pressed='true'] {
+    background: var(--surface-sunken);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
   }
 </style>

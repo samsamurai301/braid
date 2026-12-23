@@ -3,6 +3,7 @@
 import { api, currentToken, signIn } from './api.ts';
 import { Graph } from './graph.ts';
 import type { LensId } from './map/lens.ts';
+import type { Mapped } from './map/mapped.ts';
 import { Stream, type StreamStatus } from './stream.ts';
 import { Sequence } from './repo/keys.ts';
 import type { Activity } from './repo/types.ts';
@@ -22,6 +23,11 @@ export interface PaletteAction {
   detail?: string;
   hint?: string;
   run(): void;
+}
+
+export interface PaletteFind {
+  actions(q: string): PaletteAction[];
+  things(q: string): Promise<(PaletteAction & { kind: 'commit' | 'file' })[]>;
 }
 
 export interface MapControls {
@@ -55,6 +61,8 @@ class App {
   selected = $state<string | null>(null);
   hovered = $state<string | null>(null);
   lens = $state<LensId>('changes');
+  /** A commit, a branch or a comparison the Changes lens shows. */
+  mapped = $state.raw<Mapped | null>(null);
   panel = $state(false);
   palette = $state(false);
   theme = $state<Theme>(loadTheme());
@@ -67,10 +75,16 @@ class App {
   repoWt = $state<string | null>(null);
   /** Bumps for every `repo` frame: { repo, n }. */
   repoPulse = $state<{ repo: string; n: number }>({ repo: '', n: 0 });
+  /** Told of every `repo` frame, whichever repo it names: frames that
+   * arrive together would show `repoPulse` readers only the last. */
+  readonly repoListeners = new Set<(repo: string) => void>();
   /** Git commands braidd ran in this workspace, newest first. */
   activities = $state<Activity[]>([]);
   /** Set by the Repository view while it's open. */
   repoActions = $state<PaletteAction[]>([]);
+  /** What else it finds for a query: every action of every branch, tag and
+   * file at once, commits and files a moment later. */
+  repoFind = $state.raw<PaletteFind | null>(null);
   /** What the Repository view should show when it opens (`g c`, `g h`). */
   repoIntent = $state<'changes' | 'history' | null>(null);
   /** Agent sessions in this workspace, as the daemon last sent them. */
@@ -177,6 +191,7 @@ class App {
     this.setHeat(true, []);
     this.session = null;
     this.opened = null;
+    this.mapped = null;
     if (this.ws !== id) {
       this.repo = null;
       this.repoWt = null;
@@ -216,7 +231,9 @@ class App {
       return;
     }
     if (msg.t === 'repo') {
-      if (msg.ws === this.ws) this.repoPulse = { repo: msg.repo, n: this.repoPulse.n + 1 };
+      if (msg.ws !== this.ws) return;
+      this.repoPulse = { repo: msg.repo, n: this.repoPulse.n + 1 };
+      for (const f of this.repoListeners) f(msg.repo);
       return;
     }
     if (msg.t === 'activity') {
@@ -294,6 +311,19 @@ class App {
   /** Back to the map. */
   openMap(): void {
     this.view = 'map';
+  }
+
+  /** What the Changes lens shows now, while it is the lens. */
+  get shownChange(): Mapped | null {
+    return this.lens === 'changes' ? this.mapped : null;
+  }
+
+  /** Shows it on the map, in the Changes lens. */
+  showChange(m: Mapped): void {
+    this.mapped = m;
+    this.lens = 'changes';
+    this.openMap();
+    this.controls?.reveal(m.request.repo);
   }
 
   /** Asks for the children of containers not loaded yet. */

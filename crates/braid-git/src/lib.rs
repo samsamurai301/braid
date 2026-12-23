@@ -9,22 +9,28 @@
 
 pub mod diff;
 pub mod extra;
+mod find;
 pub mod flow;
 mod history;
 pub mod ignore;
+mod index;
 pub mod lanes;
 pub mod lfs;
 pub mod log;
+pub mod message;
 pub mod ops;
 pub mod overlap;
 mod parse;
+pub mod patch;
 pub mod predict;
 pub mod rebase;
 pub mod refs;
 pub mod remote;
 pub mod run;
 pub mod show;
+pub mod stash;
 pub mod status;
+pub mod submodule;
 pub mod work;
 mod worktree;
 
@@ -199,7 +205,8 @@ impl Repo {
     }
 
     /// The branch the repo integrates into: `origin/HEAD` if set, else
-    /// `main` or `master` if they exist, else the current branch.
+    /// the first of `main`, `master`, `trunk` and `develop` that exists,
+    /// else the current branch.
     pub fn default_branch(&self) -> Result<Option<String>> {
         if let Some(out) =
             self.run_ok(&["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])?
@@ -209,7 +216,7 @@ impl Repo {
                 return Ok(Some(branch.to_string()));
             }
         }
-        for candidate in ["main", "master"] {
+        for candidate in ["main", "master", "trunk", "develop"] {
             let r = format!("refs/heads/{candidate}");
             if self.run_ok(&["show-ref", "--verify", "-q", &r])?.is_some() {
                 return Ok(Some(candidate.to_string()));
@@ -325,6 +332,9 @@ impl Repo {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if names_paths(args) {
+            cmd.env("GIT_LITERAL_PATHSPECS", "1");
+        }
         cmd
     }
 
@@ -406,6 +416,22 @@ fn program() -> &'static Path {
     // It moves when Xcode is updated or removed under a running daemon.
     .filter(|p| p.is_file())
     .unwrap_or(Path::new("git"))
+}
+
+/// Whether git is given paths, which are always files the person picked and
+/// never patterns: `[id].ts` must not take `i.ts` along. Not said to every
+/// command, because git hands it on to hooks and tools it starts, whose own
+/// patterns would stop working. The log's path filter is typed, so that may
+/// be a pattern; a file's history names one file.
+fn names_paths(args: &[&str]) -> bool {
+    let end = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+    let (opts, paths) = args.split_at(end);
+    let typed = opts.contains(&"log") && !opts.contains(&"--follow");
+    (paths.len() > 1 || opts.iter().any(|a| a.starts_with("--pathspec-from-file")))
+        && !opts
+            .iter()
+            .any(|a| matches!(*a, "clone" | "lfs" | "submodule"))
+        && !typed
 }
 
 fn split_z(bytes: &[u8]) -> Vec<String> {

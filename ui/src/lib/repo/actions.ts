@@ -9,6 +9,8 @@ import { clone as cloneRepo } from './api.ts';
 import { NO_COLLAPSE } from './collapse.ts';
 import type { Field, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
+import { badPattern, matcher, suggestions } from './ignore.svelte.ts';
+import { applyPatchClipboard, applyPatchFile, copyPatch, LOCAL, localName, savePatch } from './patches.ts';
 import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
 import { abortText, badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
@@ -878,19 +880,21 @@ export function stashPush(paths?: string[]): void {
     repo.say('Nothing to stash: there are no changes.');
     return;
   }
+  const both = !!paths && repo.files.some((f) => paths.includes(f.path) && !'.?'.includes(f.index) && f.work !== '.');
   repo.ask({
     title: paths ? `Stash ${plural(n, 'file')}` : 'Stash changes',
     fields: [
       { kind: 'text', id: 'message', label: 'Message', value: '', placeholder: 'What these changes are' },
-      { kind: 'check', id: 'untracked', label: 'Include new files', value: true },
+      ...(paths ? [] : [{ kind: 'check', id: 'untracked', label: 'Include new files', value: true } as const]),
       { kind: 'check', id: 'keep_index', label: 'Keep staged changes in place', value: false },
+      ...(both ? [{ kind: 'note', id: 'both', text: 'Their staged and unstaged changes both go in the stash.' } as const] : []),
     ],
     submit: () => (paths ? `Stash ${plural(n, 'file')}` : `Stash changes in ${plural(n, 'file')}`),
     run: async (v) => {
       await repo.write(
         'Stash',
         'stash/push',
-        { message: s(v, 'message').trim() || null, paths: paths ?? null, untracked: b(v, 'untracked'), keep_index: b(v, 'keep_index') },
+        { message: s(v, 'message').trim() || null, paths: paths ?? null, untracked: !!paths || b(v, 'untracked'), keep_index: b(v, 'keep_index') },
         'Stashed.',
       );
     },
@@ -931,24 +935,44 @@ export function discard(paths: string[], lines?: number): void {
   );
 }
 
-export function ignore(path: string): void {
-  const dot = path.lastIndexOf('.');
-  const slash = path.lastIndexOf('/');
-  const ext = dot > slash + 1 ? `*${path.slice(dot)}` : null;
-  const folder = slash > 0 ? `${path.slice(0, slash)}/` : null;
+function discardAll(): void {
+  const paths = repo.files.filter((f) => !f.conflict && f.work !== '.').map((f) => f.path);
+  if (paths.length) discard(paths);
+  else repo.say('Nothing to discard: there are no unstaged changes.');
+}
+
+/** Compares any two revisions, asked by name. */
+export function compareTwo(): void {
   repo.ask({
-    title: `Ignore ${path}`,
+    title: 'Compare',
+    fields: [
+      revField('from', 'From', repo.selected ? repo.nameOf(repo.selected) : ''),
+      revField('to', 'To', current(), 'The diff reads from the first to the second.'),
+    ],
+    submit: (v) => `Compare ${s(v, 'from').trim() || '…'} with ${s(v, 'to').trim() || '…'}`,
+    run: async (v) => {
+      await repo.compareBoth(s(v, 'from').trim(), s(v, 'to').trim());
+    },
+  });
+}
+
+/** Ignores by a pattern, starting from a file when there is one. */
+export function ignore(path: string | null = null): void {
+  const picks = path === null ? [] : suggestions(path);
+  matcher.reset();
+  repo.ask({
+    title: path === null ? 'Ignore files' : `Ignore ${path}`,
     fields: [
       {
-        kind: 'select',
+        kind: 'text',
         id: 'pattern',
-        label: 'Ignore',
-        value: `/${path}`,
-        options: [
-          { value: `/${path}`, label: `This file: /${path}` },
-          ...(ext ? [{ value: ext, label: `Every ${ext} file` }] : []),
-          ...(folder ? [{ value: `/${folder}`, label: `The folder /${folder}` }] : []),
-        ],
+        label: 'Pattern',
+        value: picks[0]?.value ?? '',
+        placeholder: '*.log',
+        mono: true,
+        picks,
+        validate: badPattern,
+        help: 'As in .gitignore: * is anything in a name, ** any folders, / at the start the top of the repo, / at the end a folder, ! brings files back.',
       },
       {
         kind: 'select',
@@ -960,10 +984,13 @@ export function ignore(path: string): void {
           { value: 'exclude', label: '.git/info/exclude (only here)' },
         ],
       },
+      { kind: 'note', id: 'match', text: (v) => matcher.note(s(v, 'pattern')), tone: () => matcher.tone },
+      { kind: 'code', id: 'files', label: 'New files it matches', text: () => matcher.files },
     ],
-    submit: (v) => `Ignore ${s(v, 'pattern')}`,
+    submit: (v) => `Ignore ${s(v, 'pattern').trim() || '…'}`,
     run: async (v) => {
-      await repo.write('Ignore', 'ignore', { pattern: s(v, 'pattern'), where: s(v, 'where') }, `Ignoring ${s(v, 'pattern')}.`);
+      const pattern = s(v, 'pattern').trimStart();
+      await repo.write('Ignore', 'ignore', { pattern, where: s(v, 'where') }, `Ignoring ${pattern.trim()}.`);
     },
   });
 }
@@ -1005,8 +1032,8 @@ export interface RepoAction {
   run(): void;
 }
 
-/** Every action that makes sense now, for the palette. */
-export function actionList(): RepoAction[] {
+/** Every action that makes sense now and names nothing, for the palette. */
+export function fixedActions(): RepoAction[] {
   const st = repo.state;
   const up = st?.upstream;
   const list: RepoAction[] = [
@@ -1022,7 +1049,11 @@ export function actionList(): RepoAction[] {
     { id: 'g:merge', label: `Merge into ${current()}`, hint: 'M', run: () => merge() },
     { id: 'g:rebase', label: `Rebase ${current()} onto…`, hint: 'R', run: () => rebaseOnto() },
     { id: 'g:edit-all', label: `Edit the commits of ${current()} from the first one`, run: () => interactive(null) },
+    { id: 'g:stage-all', label: 'Stage every change', run: () => void repo.write('Stage all', 'stage', { paths: [], all: true }) },
+    { id: 'g:unstage-all', label: 'Unstage every change', run: () => void repo.write('Unstage all', 'unstage', { paths: [], all: true }) },
+    { id: 'g:discard-all', label: 'Discard every unstaged change', run: () => discardAll() },
     { id: 'g:stash', label: 'Stash changes', run: () => stashPush() },
+    { id: 'g:compare', label: 'Compare two branches, tags or commits', run: () => compareTwo() },
     { id: 'g:undo', label: 'Undo the last git action', hint: '⌘Z', run: () => void repo.undo() },
     { id: 'g:undos', label: 'Show what can be undone', run: () => (repo.panel = { kind: 'undo' }) },
     { id: 'g:activity', label: 'Show git activity', run: () => (repo.activityOpen = true) },
@@ -1033,6 +1064,14 @@ export function actionList(): RepoAction[] {
       id: 'g:scope',
       label: repo.query.scope === 'head' ? 'Show every branch' : 'Show only the current branch',
       run: () => repo.setQuery({ scope: repo.query.scope === 'head' ? 'all' : 'head', refs: [] }),
+    },
+    {
+      id: 'g:refs',
+      label: 'Choose the branches in the graph',
+      run: () => {
+        repo.mode = 'history';
+        repo.choosing = true;
+      },
     },
     {
       id: 'g:first',
@@ -1060,6 +1099,13 @@ export function actionList(): RepoAction[] {
     );
     if (st.op.kind !== 'merge') list.splice(1, 0, { id: 'g:skip', label: 'Skip this commit', run: () => op('skip') });
   }
+  return list;
+}
+
+/** What the palette lists before anything is typed: those, and every
+ * branch and tag to go to. */
+export function actionList(): RepoAction[] {
+  const list = fixedActions();
   for (const br of repo.refs?.branches ?? []) {
     if (br.current) continue;
     list.push({ id: `g:co:${br.name}`, label: `Check out ${br.name}`, detail: br.subject, run: () => checkoutBranch(br.name) });
@@ -1085,10 +1131,16 @@ function moreActions(): RepoAction[] {
     { id: 'g:pr-new', label: `Create a ${word}`, run: () => ex.createPullRequest() },
     { id: 'g:stats', label: 'Repository statistics', run: () => (repo.mode = 'stats') },
     { id: 'g:open-editor', label: 'Open the repo in the editor', run: () => void ex.openIn('editor') },
+    { id: 'g:editor', label: 'Choose the editor', detail: 'What “Open in editor” uses', run: () => void ex.chooseEditor() },
     { id: 'g:open-terminal', label: 'Open the repo in a terminal', run: () => void ex.openIn('terminal') },
     { id: 'g:open-files', label: `Show the repo in ${ex.filesName()}`, run: () => void ex.openIn('files') },
+    { id: 'g:patch-copy', label: 'Copy local changes as a patch', run: () => void copyPatch(LOCAL) },
+    { id: 'g:patch-save', label: 'Save local changes as a patch', run: () => savePatch(LOCAL, [], localName()) },
+    { id: 'g:patch-apply', label: 'Apply a patch file', detail: 'Checked before anything changes', run: () => applyPatchFile() },
+    { id: 'g:patch-paste', label: 'Apply the patch on the clipboard', detail: 'Checked before anything changes', run: () => void applyPatchClipboard() },
     { id: 'g:cleanup', label: 'Clean up branches', detail: 'Merged branches, and ones whose upstream is gone', run: () => void ex.cleanUpBranches() },
     { id: 'g:init', label: 'Create a repository', run: () => ex.createRepo() },
+    { id: 'g:ignore', label: 'Ignore files by a pattern', detail: 'Shows what it matches first', run: () => ignore() },
     { id: 'g:ignore-template', label: 'Add an ignore template', detail: 'Node, Rust, macOS and more', run: () => void ex.addIgnoreTemplate() },
     { id: 'g:commands-help', label: 'Add your own commands', run: () => ex.commandsHelp() },
   ];
@@ -1116,10 +1168,10 @@ function moreActions(): RepoAction[] {
   const l = repo.lfs;
   if (l?.installed) {
     out.push(
-      { id: 'g:lfs-track', label: 'Git LFS: track files', run: () => ex.lfsTrack() },
-      { id: 'g:lfs-pull', label: 'Git LFS: download files', run: () => ex.lfsPull() },
+      { id: 'g:lfs-track', label: 'Git LFS: track files with LFS', run: () => ex.lfsTrack() },
+      { id: 'g:lfs-pull', label: 'Git LFS: download LFS files', run: () => ex.lfsPull() },
       { id: 'g:lfs-locks', label: 'Git LFS: show locks', run: () => ex.lfsShowLocks() },
-      { id: 'g:lfs-prune', label: 'Git LFS: prune old files', run: () => ex.lfsPrune() },
+      { id: 'g:lfs-prune', label: 'Git LFS: prune old LFS files', run: () => ex.lfsPrune() },
     );
   } else if (l?.patterns.length) {
     out.push({ id: 'g:lfs-install', label: 'Set up Git LFS', run: () => ex.lfsInstall() });

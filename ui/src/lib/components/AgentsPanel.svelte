@@ -280,11 +280,11 @@
 <style>
   .agents {
     position: absolute;
-    top: var(--space-2);
+    top: calc(var(--space-2) + var(--map-top, 0px));
     left: var(--space-2);
     z-index: 4;
     width: min(var(--panel-width), calc(100% - 2 * var(--space-2)));
-    max-height: calc(100% - var(--space-2) - var(--space-3) - 64px);
+    max-height: calc(100% - var(--space-2) - var(--space-3) - 64px - var(--map-top, 0px));
     display: flex;
     flex-direction: column;
     border: 1px solid var(--line);

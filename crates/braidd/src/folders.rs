@@ -98,9 +98,8 @@ fn tilde(home: &Path, path: &Path) -> String {
     }
 }
 
-/// The folder the person named: a full path, or one starting `~`. Returns
-/// it canonical, or what to tell them.
-pub fn resolve(input: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+/// The path the person typed, `~` opened up. It may not exist yet.
+fn expand(input: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     let input = input.trim();
     if input.is_empty() {
         return Err("Name a folder.".into());
@@ -120,6 +119,19 @@ pub fn resolve(input: &str, home: Option<&Path>) -> Result<PathBuf, String> {
             "Name the folder by its full path, or start it with ~ for your home folder.".into(),
         );
     }
+    Ok(path)
+}
+
+/// A folder to make something in, as the person typed it.
+pub fn typed_path(input: &str) -> Result<PathBuf, String> {
+    expand(input, user_home().as_deref())
+}
+
+/// The folder the person named: a full path, or one starting `~`. Returns
+/// it canonical, or what to tell them.
+pub fn resolve(input: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    let input = input.trim();
+    let path = expand(input, home)?;
     let canon = path.canonicalize().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("There's no folder at {input}."),
         std::io::ErrorKind::PermissionDenied => format!("Braid isn't allowed to read {input}."),

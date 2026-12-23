@@ -9,7 +9,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +16,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use braid_git::run::Live;
 use braid_graph::RepoInfo;
 use braid_stream::WireWorktree;
 use braid_ws::worktree::{self, Worktree, WorktreeStatus};
@@ -250,17 +250,40 @@ fn start_setup(
     }
     handle.worktrees_dirty.notify_one();
     let log = app.worktrees.log_path(&repo.name, &name);
+    let act = app.repos.activities.start(
+        &app.repos.events,
+        &handle.id,
+        &repo.id.to_string(),
+        &format!("Set up worktree {name}"),
+    );
     let spawned = std::thread::Builder::new()
         .name("braid-setup".into())
         .spawn({
             let app = app.clone();
             let handle = handle.clone();
             let key = key.clone();
+            let act = act.clone();
             move || {
-                let (out, err) = log_files(&log);
+                let file = Mutex::new(log_file(&log));
+                let line = |l: &str| {
+                    use std::io::Write;
+                    if let Some(f) = lock(&file).as_mut() {
+                        let _ = writeln!(f, "{l}");
+                    }
+                    act.line(l);
+                };
+                let live = Live {
+                    line: Some(&line),
+                    cancel: Some(&act.cancel),
+                };
                 let query = path.display().to_string();
-                if let Err(e) = worktree::run_setup(&repo.root, &query, &command, out, err) {
-                    tracing::warn!(worktree = %name, "setup didn't run: {e}");
+                match act.watch(|| worktree::run_setup_live(&repo.root, &query, &command, live)) {
+                    Ok((_, true)) => act.finish("cancelled", None),
+                    Ok((run, _)) => act.finish(if run.ok() { "ok" } else { "failed" }, None),
+                    Err(e) => {
+                        tracing::warn!(worktree = %name, "setup didn't run: {e}");
+                        act.finish("failed", Some(&e.to_string()));
+                    }
                 }
                 lock(&app.worktrees.running).remove(&key);
                 handle.worktrees_dirty.notify_one();
@@ -268,23 +291,40 @@ fn start_setup(
         });
     if let Err(e) = spawned {
         tracing::warn!("can't start setup: {e}");
+        act.finish("failed", Some(&e.to_string()));
         lock(&app.worktrees.running).remove(&key);
     }
 }
 
-fn log_files(log: &Path) -> (Stdio, Stdio) {
-    let opened = log
-        .parent()
+fn log_file(log: &Path) -> Option<std::fs::File> {
+    log.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::File::create(log))
-        .and_then(|f| Ok((f.try_clone()?, f)));
-    match opened {
-        Ok((a, b)) => (Stdio::from(a), Stdio::from(b)),
-        Err(e) => {
-            tracing::warn!(log = %log.display(), "can't write the setup log: {e}");
-            (Stdio::null(), Stdio::null())
-        }
+        .inspect_err(|e| tracing::warn!(log = %log.display(), "can't write the setup log: {e}"))
+        .ok()
+}
+
+/// Runs a worktree operation off the async threads as an activity, so the
+/// panel lists the git commands behind it.
+async fn as_activity<T: Send + 'static>(
+    app: &AppState,
+    ws: &str,
+    repo: &RepoInfo,
+    title: &str,
+    f: impl FnOnce() -> braid_ws::Result<T> + Send + 'static,
+) -> Result<braid_ws::Result<T>, tokio::task::JoinError> {
+    let act = app
+        .repos
+        .activities
+        .start_fixed(&app.repos.events, ws, &repo.id.to_string(), title);
+    let worker = act.clone();
+    let done = tokio::task::spawn_blocking(move || worker.watch(f)).await;
+    match &done {
+        Ok(Ok(_)) => act.finish("ok", None),
+        Ok(Err(e)) => act.finish("failed", Some(&e.to_string())),
+        Err(_) => act.finish("failed", Some("Braid's worker stopped.")),
     }
+    done
 }
 
 fn error(status: StatusCode, message: &str) -> Response {
@@ -347,6 +387,14 @@ fn locate(handle: &WsHandle, path: &str) -> Option<(RepoInfo, Worktree)> {
         })
 }
 
+async fn find_worktree(handle: &Arc<WsHandle>, path: &str) -> Option<(RepoInfo, Worktree)> {
+    let (h, path) = (handle.clone(), path.to_string());
+    tokio::task::spawn_blocking(move || locate(&h, &path))
+        .await
+        .ok()
+        .flatten()
+}
+
 #[derive(Deserialize)]
 pub struct ListQuery {
     ws: String,
@@ -395,7 +443,11 @@ pub async fn create(State(app): State<Arc<AppState>>, Json(body): Json<CreateIn>
     let from = body.from.filter(|f| !f.trim().is_empty());
     let branch = body.branch.filter(|b| !b.trim().is_empty());
     let (root, name) = (repo.root.clone(), body.name.clone());
-    let created = tokio::task::spawn_blocking(move || match branch {
+    let title = match &branch {
+        Some(b) => format!("Check out {} as a worktree", b.trim()),
+        None => format!("Create worktree {}", name.trim()),
+    };
+    let created = as_activity(&app, &h.id, &repo, &title, move || match branch {
         Some(b) => worktree::check_out(&root, Some(&name), &b),
         None => worktree::create(&root, &name, from.as_deref().map(str::trim)),
     })
@@ -443,11 +495,18 @@ pub async fn park(State(app): State<Arc<AppState>>, Json(body): Json<ParkIn>) ->
     let Some(h) = app.find(&body.ws).await else {
         return error(StatusCode::NOT_FOUND, "No such workspace.");
     };
-    let hh = h.clone();
-    let done = tokio::task::spawn_blocking(move || {
-        let (repo, wt) = locate(&hh, &body.path).ok_or_else(|| no_such(&body.path))?;
+    let Some((repo, wt)) = find_worktree(&h, &body.path).await else {
+        return ws_error(no_such(&body.path));
+    };
+    let title = format!(
+        "{} worktree {}",
+        if body.parked { "Park" } else { "Unpark" },
+        wt.name
+    );
+    let root = repo.root.clone();
+    let done = as_activity(&app, &h.id, &repo, &title, move || {
         let query = wt.path.display().to_string();
-        worktree::set_parked(&repo.root, &query, body.parked).map(|_| ())
+        worktree::set_parked(&root, &query, body.parked).map(|_| ())
     })
     .await;
     h.worktrees_dirty.notify_one();
@@ -470,12 +529,7 @@ pub async fn setup(State(app): State<Arc<AppState>>, Json(body): Json<PathIn>) -
     let Some(h) = app.find(&body.ws).await else {
         return error(StatusCode::NOT_FOUND, "No such workspace.");
     };
-    let (hh, path) = (h.clone(), body.path.clone());
-    let found = tokio::task::spawn_blocking(move || locate(&hh, &path))
-        .await
-        .ok()
-        .flatten();
-    let Some((repo, wt)) = found else {
+    let Some((repo, wt)) = find_worktree(&h, &body.path).await else {
         return ws_error(no_such(&body.path));
     };
     let Some(command) = setup_command(&h, &repo) else {
@@ -495,7 +549,6 @@ pub async fn remove(State(app): State<Arc<AppState>>, Json(body): Json<PathIn>) 
     let Some(h) = app.find(&body.ws).await else {
         return error(StatusCode::NOT_FOUND, "No such workspace.");
     };
-    let hh = h.clone();
     let running = lock(&app.worktrees.running).contains(&canonical(Path::new(&body.path)));
     if running {
         return error(
@@ -503,10 +556,14 @@ pub async fn remove(State(app): State<Arc<AppState>>, Json(body): Json<PathIn>) 
             "Setup is still running in this worktree. Remove it once setup finishes.",
         );
     }
-    let done = tokio::task::spawn_blocking(move || {
-        let (repo, wt) = locate(&hh, &body.path).ok_or_else(|| no_such(&body.path))?;
+    let Some((repo, wt)) = find_worktree(&h, &body.path).await else {
+        return ws_error(no_such(&body.path));
+    };
+    let title = format!("Remove worktree {}", wt.name);
+    let root = repo.root.clone();
+    let done = as_activity(&app, &h.id, &repo, &title, move || {
         let query = wt.path.display().to_string();
-        worktree::remove(&repo.root, &query, body.force)
+        worktree::remove(&root, &query, body.force)
     })
     .await;
     h.worktrees_dirty.notify_one();

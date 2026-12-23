@@ -12,13 +12,16 @@
   import History from '@lucide/svelte/icons/history';
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import Upload from '@lucide/svelte/icons/upload';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { app } from '../app.svelte.ts';
   import * as act from './actions.ts';
+  import { SPLIT } from './columns.ts';
+  import { findActions, findThings } from './find.ts';
   import { repoKey, typing } from './keys.ts';
   import { toolbarMore } from './menus.ts';
   import { repo } from './store.svelte.ts';
-  import { opSentence, plural, pullLabel, pushLabel, short } from './text.ts';
+  import { Tabs } from './tabs.svelte.ts';
+  import { compareNote, opSentence, plural, pullLabel, pushLabel, tabInfo } from './text.ts';
   import ActionDialog from './components/ActionDialog.svelte';
   import ActivityPanel from './components/ActivityPanel.svelte';
   import BlameView from './components/BlameView.svelte';
@@ -40,6 +43,13 @@
   import ReflogView from './components/ReflogView.svelte';
   import Sidebar from './components/Sidebar.svelte';
 
+  let {
+    tabs = new Tabs(),
+  }: {
+    /** Every repo's branch and changes, for the tabs. */
+    tabs?: Tabs;
+  } = $props();
+
   let showOutput = $state(false);
   const MODE_WORDS: Record<string, string> = {
     changes: 'local changes',
@@ -49,19 +59,25 @@
     stats: 'statistics',
   };
   /** The commit list's share of the history column, 0.2 to 0.8. */
-  let split = $state(0.45);
+  const split = $derived(repo.split);
 
   const repos = $derived((app.workspace?.repos ?? []).filter((r) => !r.error));
   const st = $derived(repo.state);
   const up = $derived(st?.upstream ?? null);
   const running = $derived(app.activities.filter((a) => a.state === 'running' && a.repo === app.repo).length);
+  let flipped = $state(false);
   const ordered = $derived.by(() => {
     if (repo.picked.length !== 2 || !repo.log) return null;
     const order = new Map(repo.log.commits.map((c, i) => [c.sha, i]));
     const [a, b] = repo.picked as [string, string];
-    // Older (further down the list) is the base.
-    return (order.get(a) ?? 0) > (order.get(b) ?? 0) ? { base: a, sha: b } : { base: b, sha: a };
+    // Older (further down the list) is the base, unless swapped.
+    return (order.get(a) ?? 0) > (order.get(b) ?? 0) !== flipped ? { base: a, sha: b } : { base: b, sha: a };
   });
+  $effect(() => {
+    void repo.picked;
+    flipped = false;
+  });
+  const compare = $derived(repo.compare);
 
   // The repo shown follows the app: first repo when none was picked.
   $effect(() => {
@@ -97,6 +113,22 @@
     if (p.n && p.repo === app.repo) repo.pulse();
   });
 
+  /** The stash picked in the graph: its changes need its own view, as its
+   * untracked files are in no commit of the list. */
+  const stashed = $derived(repo.stashAt(repo.selected));
+  const movable = $derived(repo.picked.filter((s) => repo.stashAt(s) === null));
+
+  const repoIds = $derived(repos.map((r) => r.id).join(' '));
+
+  // Read them all when the view opens, when a repo joins or leaves, and
+  // when the stream is back: changes made meanwhile sent no frame.
+  $effect(() => {
+    void repoIds;
+    if (!app.ws || app.status !== 'open') return;
+    void tabs.load(app.ws);
+    untrack(() => repo.state && repo.pulse());
+  });
+
   // The palette's git actions, kept current.
   $effect(() => {
     app.repoActions = act.actionList();
@@ -104,8 +136,14 @@
 
   onMount(() => {
     void tick().then(() => document.querySelector<HTMLElement>('.commits [role="listbox"], .tree')?.focus());
+    const touched = (id: string): void => tabs.touch(id);
+    app.repoListeners.add(touched);
+    app.repoFind = { actions: findActions, things: findThings };
     return () => {
+      app.repoListeners.delete(touched);
+      tabs.stop();
       app.repoActions = [];
+      app.repoFind = null;
       repo.menu = null;
       repo.dialog = null;
     };
@@ -204,7 +242,7 @@
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
     const moveTo = (ev: PointerEvent): void => {
-      split = Math.min(0.8, Math.max(0.2, (ev.clientY - box.top) / box.height));
+      repo.setSplit((ev.clientY - box.top) / box.height);
     };
     const stop = (): void => {
       target.removeEventListener('pointermove', moveTo);
@@ -215,8 +253,10 @@
   }
 
   function resizeKey(e: KeyboardEvent): void {
-    if (e.key === 'ArrowUp') split = Math.max(0.2, split - 0.05);
-    else if (e.key === 'ArrowDown') split = Math.min(0.8, split + 0.05);
+    if (e.key === 'ArrowUp') repo.setSplit(split - 0.05);
+    else if (e.key === 'ArrowDown') repo.setSplit(split + 0.05);
+    else if (e.key === 'Home') repo.setSplit(SPLIT.min);
+    else if (e.key === 'End') repo.setSplit(SPLIT.max);
     else return;
     e.preventDefault();
   }
@@ -228,6 +268,7 @@
   <div class="tabs" role="tablist" aria-label="Repos in this workspace">
     {#each repos as r, i (r.id)}
       {@const on = r.id === app.repo}
+      {@const tab = tabInfo(on && st ? { state: st, files: repo.files.length } : null, tabs.briefs[r.id], r.branch)}
       <button
         id="tab-{r.id}"
         role="tab"
@@ -238,14 +279,11 @@
         onkeydown={(e) => tabKey(e, i)}
       >
         <span class="tname">{r.name}</span>
-        {#if on && st}
-          <span class="tbranch">{st.head.branch ?? short(st.head.sha)}</span>
-          {#if app.repoWt}<span class="twt">worktree</span>{/if}
-          {#if st.counts.staged + st.counts.unstaged + st.counts.untracked + st.counts.conflicted > 0}
-            <span class="tdot" title="Uncommitted changes" aria-label="has uncommitted changes"></span>
-          {/if}
-        {:else if r.branch}
-          <span class="tbranch">{r.branch}</span>
+        {#if tab.branch}<span class="tbranch">{tab.branch}</span>{/if}
+        {#if on && app.repoWt}<span class="twt">worktree</span>{/if}
+        {#if tab.changed}
+          <span class="tdot" title={plural(tab.changed, 'uncommitted change')}></span>
+          <span class="sr-only">, {plural(tab.changed, 'uncommitted change')}</span>
         {/if}
       </button>
     {/each}
@@ -378,26 +416,48 @@
               role="separator"
               aria-orientation="horizontal"
               aria-label="Resize the commit list"
-              aria-valuemin={20}
-              aria-valuemax={80}
+              aria-valuemin={SPLIT.min * 100}
+              aria-valuemax={SPLIT.max * 100}
               aria-valuenow={Math.round(split * 100)}
               tabindex="0"
               onpointerdown={startResize}
               onkeydown={resizeKey}
+              ondblclick={() => repo.setSplit(SPLIT.usual)}
             ></div>
-            {#if ordered}
-              {#key `${ordered.base}..${ordered.sha}`}<RangeView base={ordered.base} sha={ordered.sha} />{/key}
+            {#if compare}
+              {#key `${compare.from.name}..${compare.to?.name}`}
+                <RangeView
+                  base={compare.from.sha}
+                  sha={compare.to?.sha ?? null}
+                  disk={!compare.to}
+                  names={{ base: compare.from.name, sha: compare.to?.name ?? 'working tree' }}
+                  note={compareNote(compare)}
+                  onswap={compare.to ? () => repo.swapCompare() : undefined}
+                  onstop={() => (repo.compare = null)}
+                />
+              {/key}
+            {:else if ordered}
+              {#key `${ordered.base}..${ordered.sha}`}
+                <RangeView
+                  base={ordered.base}
+                  sha={ordered.sha}
+                  onswap={() => (flipped = !flipped)}
+                  onstop={() => (repo.picked = repo.selected ? [repo.selected] : [])}
+                />
+              {/key}
             {:else if repo.picked.length > 2}
               <div class="multi">
-                <h2>{plural(repo.picked.length, 'commit')} picked</h2>
+                <h2>{plural(movable.length, 'commit')} picked</h2>
                 <p>Cherry-pick or revert them together, oldest first.</p>
                 <div class="acts">
-                  <button class="bd-btn" onclick={() => act.cherryPick(repo.picked)}>
-                    Cherry-pick {plural(repo.picked.length, 'commit')} onto {st?.head.branch ?? 'HEAD'}
+                  <button class="bd-btn" onclick={() => act.cherryPick(movable)}>
+                    Cherry-pick {plural(movable.length, 'commit')} onto {st?.head.branch ?? 'HEAD'}
                   </button>
-                  <button class="bd-btn" onclick={() => act.revert(repo.picked)}>Revert {plural(repo.picked.length, 'commit')}</button>
+                  <button class="bd-btn" onclick={() => act.revert(movable)}>Revert {plural(movable.length, 'commit')}</button>
                 </div>
               </div>
+            {:else if stashed !== null}
+              {#key stashed}<RangeView stash={stashed} />{/key}
             {:else if repo.selected}
               {#key repo.selected}<CommitDetails sha={repo.selected} />{/key}
             {:else}

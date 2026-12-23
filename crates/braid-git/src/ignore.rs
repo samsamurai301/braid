@@ -1,6 +1,10 @@
 //! Ignore-file templates (Fork parity, G6): short lists of what common
 //! stacks and systems leave behind, written for Braid. Adding one appends
 //! only the lines the file doesn't have yet, under a header naming it.
+//! Also single patterns, with what they would match before they are added.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -194,18 +198,141 @@ pub fn templates() -> &'static [Template] {
     TEMPLATES
 }
 
-/// The template's lines `existing` doesn't have yet, in order.
-pub fn missing<'a>(template: &'a Template, existing: &str) -> Vec<&'a str> {
-    let have: std::collections::HashSet<&str> = existing.lines().map(str::trim).collect();
-    template
-        .lines
+/// How many matching files a preview names.
+const SHOWN: usize = 50;
+
+/// What a pattern would do, before it is added.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct IgnoreMatch {
+    /// New files it hides, or shows again when it starts with `!`: the first
+    /// ones, and how many there are.
+    pub files: Vec<String>,
+    pub count: usize,
+    /// Files it matches that git tracks already, which ignoring leaves alone.
+    pub tracked: usize,
+}
+
+/// A pattern as git reads it: spaces at its end don't count unless escaped.
+fn cleaned(pattern: &str) -> Result<&str> {
+    let line = pattern.trim_end_matches(['\r', '\n']);
+    let bare = line.trim_end();
+    let p = if bare.ends_with('\\') && line.len() > bare.len() {
+        &line[..=bare.len()]
+    } else {
+        bare
+    };
+    if p.is_empty() || p == "!" || p.contains(['\n', '\r', '\0']) {
+        return Err(Error::Invalid("Give one pattern.".into()));
+    }
+    if p.starts_with('#') {
+        return Err(Error::Invalid(
+            "A line that starts with # is a comment. Write \\# for a file whose name starts with #."
+                .into(),
+        ));
+    }
+    Ok(p)
+}
+
+/// Adds `lines` to a file, under `heading`, leaving what is there byte for
+/// byte. Lines it has already aren't added again. Returns how many were.
+fn append(file: &Path, heading: Option<&str>, lines: &[&str]) -> Result<usize> {
+    let cannot =
+        |e: std::io::Error| Error::Invalid(format!("Braid can't write {}: {e}", file.display()));
+    let mut text = match std::fs::read(file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(cannot(e)),
+    };
+    let have: HashSet<&[u8]> = text
+        .split(|b| *b == b'\n')
+        .map(|l| l.trim_ascii())
+        .collect();
+    let new: Vec<&str> = lines
         .iter()
         .copied()
-        .filter(|l| !have.contains(l))
-        .collect()
+        .filter(|l| !have.contains(l.trim().as_bytes()))
+        .collect();
+    if new.is_empty() {
+        return Ok(0);
+    }
+    let end: &[u8] = if text.windows(2).any(|w| w == b"\r\n") {
+        b"\r\n"
+    } else {
+        b"\n"
+    };
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.extend(end);
+    }
+    if let Some(h) = heading {
+        if !text.is_empty() {
+            text.extend(end);
+        }
+        text.extend(format!("# {h}").as_bytes());
+        text.extend(end);
+    }
+    for l in &new {
+        text.extend(l.as_bytes());
+        text.extend(end);
+    }
+    std::fs::write(file, text).map_err(cannot)?;
+    Ok(new.len())
 }
 
 impl Repo {
+    /// `.gitignore` at the top of the checkout, or `.git/info/exclude`.
+    fn ignore_file(&self, local: bool) -> Result<PathBuf> {
+        if !local {
+            return Ok(self.root().join(".gitignore"));
+        }
+        let dir = self.common_dir()?.join("info");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(e.to_string()))?;
+        Ok(dir.join("exclude"))
+    }
+
+    /// Adds a pattern, once.
+    pub fn ignore(&self, pattern: &str, local: bool) -> Result<()> {
+        append(&self.ignore_file(local)?, None, &[cleaned(pattern)?])?;
+        Ok(())
+    }
+
+    /// The files a pattern matches, read at the top of the checkout as both
+    /// ignore files are.
+    pub fn ignore_match(&self, pattern: &str) -> Result<IgnoreMatch> {
+        let pattern = cleaned(pattern)?;
+        let extra = format!("--exclude={pattern}");
+        let list = |args: &[&str]| -> Result<Vec<String>> {
+            let mut all = vec!["ls-files", "-z"];
+            all.extend(args);
+            let out = self.run(&all)?;
+            Ok(String::from_utf8_lossy(&out)
+                .split_terminator('\0')
+                .map(str::to_string)
+                .collect())
+        };
+        let new = ["--others", "--exclude-standard"];
+        let now = list(&new)?;
+        let then = list(&[new[0], new[1], &extra])?;
+        let (from, to) = if pattern.starts_with('!') {
+            (then, now)
+        } else {
+            (now, then)
+        };
+        let left: HashSet<&String> = to.iter().collect();
+        let mut files: Vec<String> = from.iter().filter(|f| !left.contains(f)).cloned().collect();
+        let count = files.len();
+        files.truncate(SHOWN);
+        let tracked = if pattern.starts_with('!') {
+            0
+        } else {
+            list(&["--cached", "--ignored", &extra])?.len()
+        };
+        Ok(IgnoreMatch {
+            files,
+            count,
+            tracked,
+        })
+    }
+
     /// Adds a template to `.gitignore` (or `.git/info/exclude` when
     /// `local`): only its new lines, under `# <name>`. Returns how many
     /// lines it added.
@@ -213,32 +340,7 @@ impl Repo {
         let Some(t) = TEMPLATES.iter().find(|t| t.id == id) else {
             return Err(Error::Invalid(format!("There's no {id} template.")));
         };
-        let file = if local {
-            let dir = self.common_dir()?.join("info");
-            std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(e.to_string()))?;
-            dir.join("exclude")
-        } else {
-            self.root().join(".gitignore")
-        };
-        let mut text = std::fs::read_to_string(&file).unwrap_or_default();
-        let new = missing(t, &text);
-        if new.is_empty() {
-            return Ok(0);
-        }
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&format!("# {}\n", t.name));
-        for l in &new {
-            text.push_str(l);
-            text.push('\n');
-        }
-        std::fs::write(&file, text)
-            .map_err(|e| Error::Invalid(format!("Braid can't write {}: {e}", file.display())))?;
-        Ok(new.len())
+        append(&self.ignore_file(local)?, Some(t.name), t.lines)
     }
 }
 
@@ -263,10 +365,26 @@ mod tests {
     }
 
     #[test]
-    fn only_new_lines_are_added() {
-        let node = TEMPLATES.iter().find(|t| t.id == "node").unwrap();
-        let m = missing(node, "node_modules/\n  dist/  \n");
-        assert!(!m.contains(&"node_modules/") && !m.contains(&"dist/"));
-        assert!(m.contains(&".eslintcache"));
+    fn a_pattern_is_read_as_git_reads_it() {
+        assert_eq!(cleaned("*.log  ").unwrap(), "*.log");
+        assert_eq!(cleaned("odd\\   ").unwrap(), "odd\\ ");
+        assert_eq!(cleaned("\\#notes").unwrap(), "\\#notes");
+        for bad in ["", "  ", "!", "# a comment", "a\nb"] {
+            assert!(cleaned(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn adding_lines_keeps_what_is_there_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".gitignore");
+        std::fs::write(&file, b"caf\xe9/\r\n  dist/  ").unwrap();
+        assert_eq!(append(&file, None, &["dist/", "*.log"]).unwrap(), 1);
+        assert_eq!(append(&file, Some("Logs"), &["*.log"]).unwrap(), 0);
+        assert_eq!(append(&file, Some("Node"), &["dist/", "out/"]).unwrap(), 1);
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            b"caf\xe9/\r\n  dist/  \r\n*.log\r\n\r\n# Node\r\nout/\r\n"
+        );
     }
 }

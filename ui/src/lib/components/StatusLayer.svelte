@@ -105,7 +105,7 @@
   }
   .banner {
     position: absolute;
-    top: var(--space-2);
+    top: calc(var(--space-2) + var(--map-top, 0px));
     left: 50%;
     transform: translateX(-50%);
     z-index: 6;
