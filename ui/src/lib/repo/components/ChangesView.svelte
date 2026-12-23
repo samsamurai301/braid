@@ -9,7 +9,8 @@
   import { aiMessage, cancelSince, installedAgents } from '../extras.ts';
   import { listMove } from '../keys.ts';
   import { joinMessage, messageGap, pastMessages, recentMessages, rememberMessage, splitMessage, startOf, unwritten } from '../message.ts';
-  import { changeMenu } from '../menus.ts';
+  import { changeMenu, changesMenu } from '../menus.ts';
+  import { menuFor, pick, type Keys } from '../picks.ts';
   import { repo } from '../store.svelte.ts';
   import {
     conflicted,
@@ -150,27 +151,32 @@
     }
   }
 
-  function select(side: Side, path: string, e?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }): void {
-    const list = listOf(side);
-    const set = new Set(e?.metaKey || e?.ctrlKey ? picks[side] : []);
-    const a = anchor[side];
-    if (e?.shiftKey && a) {
-      const i = list.findIndex((f) => f.path === a);
-      const j = list.findIndex((f) => f.path === path);
-      if (i >= 0 && j >= 0) for (const f of list.slice(Math.min(i, j), Math.max(i, j) + 1)) set.add(f.path);
-    } else if ((e?.metaKey || e?.ctrlKey) && set.has(path)) set.delete(path);
-    else set.add(path);
-    if (!e?.shiftKey) anchor = { ...anchor, [side]: path };
-    picks = { ...picks, [side]: set, [side === 'work' ? 'index' : 'work']: new Set<string>() };
+  function select(side: Side, path: string, e?: Keys): void {
+    const next = pick(listOf(side).map((f) => f.path), picks[side], anchor[side], path, e);
+    anchor = { ...anchor, [side]: next.anchor };
+    picks = { work: new Set(), index: new Set(), [side]: next.set };
     full = false;
     repo.change = { path, from: side };
   }
 
   /** The files an action applies to: the picked ones, else the current. */
   function chosen(side: Side): string[] {
-    const set = picks[side];
-    if (set.size) return [...set];
+    const set = listOf(side).filter((f) => picks[side].has(f.path));
+    if (set.length) return set.map((f) => f.path);
     return repo.change?.from === side ? [repo.change.path] : [];
+  }
+  /** What is picked when that is more than one file. */
+  const several = $derived.by((): string[] => {
+    const c = [...chosen('work'), ...chosen('index')];
+    return c.length > 1 ? c : [];
+  });
+
+  /** The menu of a file, or of every picked file when it is one of them. */
+  function openMenu(side: Side, f: FileStatus, at: HTMLElement | { x: number; y: number }): void {
+    const paths = menuFor(listOf(side).map((x) => x.path), picks[side], f.path);
+    if (!picks[side].has(f.path)) select(side, f.path);
+    if (paths.length > 1) repo.openMenu(plural(paths.length, 'file'), changesMenu(listOf(side).filter((x) => paths.includes(x.path)), side), at);
+    else repo.openMenu(f.path, changeMenu(f.path, side, f.index === '?', f.orig), at);
   }
 
   async function stage(paths: string[]): Promise<void> {
@@ -198,6 +204,12 @@
       }
       return;
     }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a' && list.length) {
+      e.preventDefault();
+      picks = { work: new Set(), index: new Set(), [side]: new Set(list.map((f) => f.path)) };
+      if (repo.change?.from !== side && list[0]) repo.change = { path: list[0].path, from: side };
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if ((e.key === 's' || e.key === 'Enter' || e.key === ' ') && side === 'work') {
       e.preventDefault();
@@ -217,7 +229,7 @@
       if (!c || c.from !== side) return;
       const f = list.find((x) => x.path === c.path);
       const el = document.getElementById(`ch-${side}-${CSS.escape(c.path)}`);
-      if (f && el) repo.openMenu(c.path, changeMenu(c.path, side, f.index === '?', f.orig), el);
+      if (f && el) openMenu(side, f, el);
     }
   }
 
@@ -359,8 +371,7 @@
         ondblclick={() => (side === 'work' ? void stage([f.path]) : void unstage([f.path]))}
         oncontextmenu={(e) => {
           e.preventDefault();
-          select(side, f.path);
-          repo.openMenu(f.path, changeMenu(f.path, side, f.index === '?', f.orig), { x: e.clientX, y: e.clientY });
+          openMenu(side, f, { x: e.clientX, y: e.clientY });
         }}
         onkeydown={() => {}}
       >
@@ -410,7 +421,9 @@
         Unstaged <span class="n">{work.length}</span>
         <span class="grow"></span>
         {#if work.length}
-          <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => stashPush()}>Stash</button>
+          <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => stashPush(several.length ? several : undefined)}>
+            {several.length ? `Stash ${plural(several.length, 'file')}…` : 'Stash all…'}
+          </button>
           <button class="bd-btn bd-btn--sm" onclick={() => void repo.write('Stage all', 'stage', { paths: [], all: true })}>
             Stage all
           </button>

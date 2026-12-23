@@ -2047,3 +2047,171 @@ fn a_name_with_brackets_or_a_star_means_that_file_only() {
         "a typed filter may be a pattern"
     );
 }
+
+#[test]
+fn stashing_picked_files_takes_those_and_nothing_else() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    for f in ["a.txt", "b.txt", "c.txt", "old.txt"] {
+        write(d, f, "1\n2\n3\n4\n");
+    }
+    commit_all(d, "one");
+    write(d, "a.txt", "1\n2\n3\n4\nstaged\n");
+    write(d, "b.txt", "1\n2\n3\n4\nstaged\n");
+    git(d, &["mv", "old.txt", "new.txt"]);
+    git(d, &["add", "a.txt", "b.txt"]);
+    write(d, "a.txt", "1\n2\n3\n4\nstaged\nnot staged\n");
+    write(d, "c.txt", "1\n");
+    write(d, "n.txt", "new\n");
+    write(d, "m.txt", "new\n");
+    let state = |repo: &Repo| -> Vec<(String, char, char)> {
+        let files = repo.status().unwrap().files;
+        files
+            .into_iter()
+            .map(|f| (f.path, f.index, f.work))
+            .collect()
+    };
+    let before = state(&repo);
+    let opts = StashOpts {
+        message: Some("picked".into()),
+        paths: vec!["a.txt".into(), "new.txt".into(), "n.txt".into()],
+        untracked: true,
+        keep_index: false,
+    };
+    repo.stash_push(&opts, quiet()).unwrap();
+    assert_eq!(
+        state(&repo),
+        [
+            ("b.txt".to_string(), 'M', '.'),
+            ("c.txt".into(), '.', 'M'),
+            ("m.txt".into(), '?', '?')
+        ],
+        "the rest is as it was"
+    );
+    assert_eq!(
+        (read(d, "a.txt").as_str(), d.join("old.txt").exists()),
+        ("1\n2\n3\n4\n", true)
+    );
+    let stash = repo
+        .diff(&DiffSpec::Stash { index: 0 }, &DiffOpts::default())
+        .unwrap();
+    let mut files: Vec<&str> = stash.iter().map(|f| f.path.as_str()).collect();
+    files.sort_unstable();
+    assert_eq!(
+        files,
+        ["a.txt", "n.txt", "new.txt"],
+        "b.txt was staged, not picked"
+    );
+    // The person's index moved on; the picked files come back as they were.
+    repo.stash_apply(0, true, true, quiet()).unwrap();
+    assert_eq!(state(&repo), before);
+    assert!(repo.stash_list().unwrap().is_empty());
+
+    // Staged changes stay in place when asked to.
+    let keep = StashOpts {
+        keep_index: true,
+        ..opts
+    };
+    repo.stash_push(&keep, quiet()).unwrap();
+    assert_eq!(read(d, "a.txt"), "1\n2\n3\n4\nstaged\n");
+    assert!(state(&repo).contains(&("a.txt".into(), 'M', '.')));
+    assert!(
+        repo.stash_push(
+            &StashOpts {
+                paths: vec!["nope.txt".into()],
+                ..StashOpts::default()
+            },
+            quiet()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn picked_files_in_every_state_stash_and_come_back() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    for f in ["gone.txt", "back.txt", "deleted.txt", "dir/mode.sh"] {
+        write(d, f, "1\n");
+    }
+    write(d, ".gitignore", "*.log\n");
+    commit_all(d, "one");
+    git(d, &["rm", "-q", "gone.txt", "back.txt"]);
+    write(d, "back.txt", "there again\n");
+    std::fs::remove_file(d.join("deleted.txt")).unwrap();
+    write(d, "added.txt", "a\n");
+    write(d, "forced.log", "l\n");
+    git(d, &["add", "-f", "added.txt", "forced.log"]);
+    write(d, "added.txt", "a\nb\n");
+    write(d, "sub/deep/new.txt", "n\n");
+    git(d, &["update-index", "--chmod=+x", "dir/mode.sh"]);
+    write(d, "other.txt", "o\n");
+    git(d, &["add", "other.txt"]);
+    let state = |repo: &Repo| -> Vec<(String, char, char)> {
+        let mut files: Vec<_> = repo
+            .status()
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| (f.path, f.index, f.work))
+            .collect();
+        files.sort_unstable();
+        files
+    };
+    let before = state(&repo);
+    let paths: Vec<String> = before
+        .iter()
+        .map(|f| f.0.clone())
+        .filter(|p| p != "other.txt")
+        .collect();
+    repo.stash_push(
+        &StashOpts {
+            paths,
+            ..StashOpts::default()
+        },
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(state(&repo), [("other.txt".to_string(), 'A', '.')]);
+    assert_eq!(
+        (
+            read(d, "back.txt").as_str(),
+            read(d, "deleted.txt").as_str()
+        ),
+        ("1\n", "1\n")
+    );
+    assert!(!d.join("sub/deep/new.txt").exists() && !d.join("forced.log").exists());
+    assert_eq!(
+        repo.stash_list().unwrap()[0].message,
+        format!(
+            "WIP on main: {} one",
+            &git(d, &["rev-parse", "--short", "HEAD"])
+        )
+    );
+    repo.stash_apply(0, true, true, quiet()).unwrap();
+    assert_eq!(state(&repo), before);
+    assert_eq!(
+        (read(d, "back.txt").as_str(), read(d, "added.txt").as_str()),
+        ("there again\n", "a\nb\n")
+    );
+
+    // What was staged can't be put beside something else staged there.
+    repo.stash_push(
+        &StashOpts {
+            paths: vec!["added.txt".into()],
+            ..StashOpts::default()
+        },
+        quiet(),
+    )
+    .unwrap();
+    write(d, "added.txt", "mine\n");
+    git(d, &["add", "added.txt"]);
+    let now = state(&repo);
+    let e = repo.stash_apply(0, true, true, quiet()).unwrap_err();
+    assert!(e.to_string().contains("without restoring"), "{e}");
+    assert_eq!(
+        (state(&repo), read(d, "added.txt").as_str()),
+        (now, "mine\n"),
+        "nothing changed"
+    );
+}

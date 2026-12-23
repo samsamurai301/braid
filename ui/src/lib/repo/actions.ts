@@ -635,19 +635,21 @@ export function stashPush(paths?: string[]): void {
     repo.say('Nothing to stash: there are no changes.');
     return;
   }
+  const both = !!paths && repo.files.some((f) => paths.includes(f.path) && !'.?'.includes(f.index) && f.work !== '.');
   repo.ask({
     title: paths ? `Stash ${plural(n, 'file')}` : 'Stash changes',
     fields: [
       { kind: 'text', id: 'message', label: 'Message', value: '', placeholder: 'What these changes are' },
-      { kind: 'check', id: 'untracked', label: 'Include new files', value: true },
+      ...(paths ? [] : [{ kind: 'check', id: 'untracked', label: 'Include new files', value: true } as const]),
       { kind: 'check', id: 'keep_index', label: 'Keep staged changes in place', value: false },
+      ...(both ? [{ kind: 'note', id: 'both', text: 'Their staged and unstaged changes both go in the stash.' } as const] : []),
     ],
     submit: () => (paths ? `Stash ${plural(n, 'file')}` : `Stash changes in ${plural(n, 'file')}`),
     run: async (v) => {
       await repo.write(
         'Stash',
         'stash/push',
-        { message: s(v, 'message').trim() || null, paths: paths ?? null, untracked: b(v, 'untracked'), keep_index: b(v, 'keep_index') },
+        { message: s(v, 'message').trim() || null, paths: paths ?? null, untracked: !!paths || b(v, 'untracked'), keep_index: b(v, 'keep_index') },
         'Stashed.',
       );
     },

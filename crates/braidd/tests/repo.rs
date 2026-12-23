@@ -497,6 +497,35 @@ async fn bodies_as_the_ui_sends_them() {
     )
     .await;
 
+    // Picked files: those go, what else is staged stays.
+    std::fs::write(d.web.join("new.txt"), "new\n").unwrap();
+    std::fs::write(d.web.join("other.txt"), "staged\n").unwrap();
+    d.ok("stage", json!({ "paths": ["other.txt"] })).await;
+    d.ok(
+        "stash/push",
+        json!({ "message": "two files", "paths": ["src/cart.ts", "new.txt"], "untracked": true, "keep_index": false }),
+    )
+    .await;
+    let left = d.get("status").await;
+    assert_eq!(left["files"].as_array().unwrap().len(), 1, "{left}");
+    let files = d.get("diff?from=stash&index=0").await;
+    let mut names: Vec<&str> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["new.txt", "src/cart.ts"]);
+    d.ok(
+        "stash/apply",
+        json!({ "index": 0, "pop": true, "reinstate_index": true }),
+    )
+    .await;
+    git(&d.web, &["rm", "-q", "--cached", "other.txt"]);
+    std::fs::remove_file(d.web.join("other.txt")).unwrap();
+    std::fs::remove_file(d.web.join("new.txt")).unwrap();
+
     let diff = d.get("diff?from=work&path=src/cart.ts&context=1").await;
     let key = diff["files"][0]["key"].as_str().unwrap().to_string();
     let (status, _) = d

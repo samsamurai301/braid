@@ -351,18 +351,17 @@ impl Repo {
 
 /// A throwaway copy of an index file, outside the repo so that nothing
 /// watching the repo sees it.
-struct IndexCopy(PathBuf);
+pub(crate) struct IndexCopy(pub(crate) PathBuf);
 
 impl IndexCopy {
-    fn new(index: &Path) -> Result<Self> {
+    pub(crate) fn new(index: &Path) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let to = std::env::temp_dir().join(format!("braid-index-{}-{n}", std::process::id()));
         // No index yet: git makes one.
         if index.exists() {
-            std::fs::copy(index, &to).map_err(|e| {
-                Error::Invalid(format!("Braid couldn't copy the index to compare: {e}"))
-            })?;
+            std::fs::copy(index, &to)
+                .map_err(|e| Error::Invalid(format!("Braid couldn't copy the index: {e}")))?;
         }
         Ok(Self(to))
     }

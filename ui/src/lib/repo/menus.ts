@@ -9,7 +9,7 @@ import { applyPatchClipboard, applyPatchFile, commitPatch, copyPatch, LOCAL, loc
 import { isShown, localRef, remoteRef, STASHES, tagRef, wholeRemote } from './shown.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
 import { plural, short } from './text.ts';
-import type { Branch, CommandOn, FlowKind, LogCommit, PatchOf, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
+import type { Branch, CommandOn, FileStatus, FlowKind, LogCommit, PatchOf, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
 import { app } from '../app.svelte.ts';
 
 const sep: MenuItem = { separator: true };
@@ -349,7 +349,10 @@ export function changeMenu(path: string, side: 'work' | 'index', untracked: bool
           { label: untracked ? 'Delete…' : 'Discard changes…', hint: 'X', run: () => act.discard([path]), danger: true },
           { label: 'Stash this file…', run: () => act.stashPush([path]) },
         ]
-      : [{ label: 'Unstage', hint: 'U', run: () => void repo.write('Unstage', 'unstage', { paths: [path] }) }];
+      : [
+          { label: 'Unstage', hint: 'U', run: () => void repo.write('Unstage', 'unstage', { paths: [path] }) },
+          { label: 'Stash this file…', run: () => act.stashPush([path]) },
+        ];
   if (untracked) {
     items.push({ label: 'Ignore…', run: () => act.ignore(path) }, { label: 'Add an ignore template…', run: () => void ex.addIgnoreTemplate() });
   }
@@ -359,6 +362,24 @@ export function changeMenu(path: string, side: 'work' | 'index', untracked: bool
   items.push(...commandItems('file', { file: path }));
   items.push(sep, ...patchItems({ from: side }, withOrig(path, orig), patchName(baseName(path))), { label: 'Copy path', run: () => void copy(path, 'the path') });
   return items;
+}
+
+/** Several changed files, picked together. */
+export function changesMenu(files: FileStatus[], side: 'work' | 'index'): MenuItem[] {
+  const paths = files.map((f) => f.path);
+  const n = plural(files.length, 'file');
+  return [
+    ...(side === 'work'
+      ? [
+          { label: `Stage ${n}`, hint: 'S', run: () => void repo.write(`Stage ${n}`, 'stage', { paths }) },
+          { label: files.every((f) => f.index === '?') ? `Delete ${n}…` : `Discard changes in ${n}…`, hint: 'X', run: () => act.discard(paths), danger: true },
+        ]
+      : [{ label: `Unstage ${n}`, hint: 'U', run: () => void repo.write(`Unstage ${n}`, 'unstage', { paths }) }]),
+    { label: `Stash ${n}…`, run: () => act.stashPush(paths) },
+    sep,
+    ...patchItems({ from: side }, files.flatMap((f) => withOrig(f.path, f.orig)), patchName(n)),
+    { label: 'Copy paths', run: () => void copy(paths.join('\n'), 'the paths') },
+  ];
 }
 
 const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);

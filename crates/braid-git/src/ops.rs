@@ -114,7 +114,9 @@ pub struct ConflictSides {
 #[derive(Debug, Clone, Default)]
 pub struct StashOpts {
     pub message: Option<String>,
+    /// The files to stash, new ones too; none means every change.
     pub paths: Vec<String>,
+    /// New files as well, when every change is stashed.
     pub untracked: bool,
     pub keep_index: bool,
 }
@@ -908,7 +910,11 @@ impl Repo {
 
     // Stashes ------------------------------------------------------------
 
+    /// Stashes every change, or those of `paths` only.
     pub fn stash_push(&self, opts: &StashOpts, live: Live<'_>) -> Result<Outcome> {
+        if !opts.paths.is_empty() {
+            return self.stash_picked(opts, live);
+        }
         let mut args = vec!["stash", "push"];
         let message = opts
             .message
@@ -924,8 +930,6 @@ impl Repo {
         if opts.keep_index {
             args.push("--keep-index");
         }
-        args.push("--");
-        args.extend(opts.paths.iter().map(String::as_str));
         let out = self.write_checked(&args, None, live)?;
         self.done(out)
     }
@@ -941,6 +945,19 @@ impl Repo {
     ) -> Result<Outcome> {
         let entry = format!("stash@{{{index}}}");
         self.commit_sha(&entry)?;
+        if reinstate_index && let Some(staged) = self.staged_beside(&entry)? {
+            let args = ["stash", "apply", &entry];
+            let mut done = self.settle(self.write(&args, None, live)?, &args)?;
+            if done.ok {
+                self.write_checked(&["read-tree", &staged], None, Live::quiet())?;
+                self.write(&["update-index", "-q", "--refresh"], None, Live::quiet())?;
+                if pop {
+                    let drop = self.write_checked(&["stash", "drop", &entry], None, live)?;
+                    done.output.push_str(&drop.text);
+                }
+            }
+            return Ok(done);
+        }
         let mut args = vec!["stash", if pop { "pop" } else { "apply" }];
         if reinstate_index {
             args.push("--index");

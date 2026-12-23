@@ -24,6 +24,7 @@ pub mod refs;
 pub mod remote;
 pub mod run;
 pub mod show;
+pub mod stash;
 pub mod status;
 pub mod submodule;
 mod worktree;

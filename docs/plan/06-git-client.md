@@ -136,7 +136,7 @@ Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid 
 | Commit and push | One shortcut | G4 |
 | Warning on committing in detached HEAD, on amending a pushed commit | Both warnings | G2 |
 | Add to .gitignore, template picker | Ignore file, folder, extension or any pattern, with what it matches shown first; Braid's own templates, adding only missing lines | G2, G6 |
-| Partial stash of selected files | Stash selected paths | G3 |
+| Partial stash of selected files | Stash the picked files and nothing else, staged and new ones too | G3 |
 | Save changes as a patch, apply a patch | Patch save and apply, with a check first | G6 |
 | AI commit message (Claude Code, Codex, Cursor) | "Write message with" the person's agent CLI; shown for editing, never committed unseen | G7 |
 
@@ -293,7 +293,7 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `rebase` | `{ onto, steps?: Step[], autostash?, update_refs?, autosquash? }` |
 | `cherry-pick`, `revert` | `{ shas, x?, mainline?, no_commit? }` |
 | `reset`, `reset-file` | `{ to, mode: 'soft'|'mixed'|'hard' }`, `{ path, rev }` |
-| `stash/push`, `stash/apply`, `stash/drop` | `{ message?, paths?, untracked?, keep_index? }`, `{ index, pop?, reinstate_index? }`, `{ indexes }` |
+| `stash/push`, `stash/apply`, `stash/drop` | `{ message?, paths?, untracked?, keep_index? }` (with `paths`, those files' changes only, new files included), `{ index, pop?, reinstate_index? }`, `{ indexes }` |
 | `op` | `{ action: 'continue'|'skip'|'abort', message? }` |
 | `resolve` | `{ path, take?: 'ours'|'theirs', content?: string, delete?: bool }` |
 | `remote/add`, `remote/edit`, `remote/remove` | `{ name, url }`, `{ name, new_name?, url?, push_url? }`, `{ name }` |
