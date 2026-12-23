@@ -48,6 +48,15 @@ pub struct BlameLine {
     pub text: String,
 }
 
+/// A commit that is still part of the repo's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveCommit {
+    pub sha: String,
+    /// Unix seconds, when it was committed.
+    pub time: i64,
+    pub subject: String,
+}
+
 impl Repo {
     /// The absolute `.git` directory of this checkout (a worktree has its own).
     pub fn git_dir(&self) -> Result<PathBuf> {
@@ -314,30 +323,79 @@ impl Repo {
 
     /// Every commit that has a note under `notes_ref`.
     pub fn noted_commits(&self, notes_ref: &str) -> Result<Vec<String>> {
+        Ok(self
+            .note_list(notes_ref)?
+            .into_iter()
+            .map(|(_, commit)| commit)
+            .collect())
+    }
+
+    /// Every note under `notes_ref`: (the note's blob, the commit).
+    pub fn note_list(&self, notes_ref: &str) -> Result<Vec<(String, String)>> {
         let r = format!("--ref={notes_ref}");
         let Some(out) = self.run_ok(&["notes", &r, "list"])? else {
             return Ok(Vec::new());
         };
         Ok(String::from_utf8_lossy(&out)
             .lines()
-            .filter_map(|l| l.split_whitespace().nth(1).map(str::to_string))
+            .filter_map(|l| {
+                let mut p = l.split_whitespace();
+                Some((p.next()?.to_string(), p.next()?.to_string()))
+            })
             .collect())
+    }
+
+    /// Those of `shas` that some branch, tag, stash or worktree still
+    /// reaches, newest first, with their commit time and subject. Commits
+    /// an amend or a rebase replaced, and ones this repo doesn't have, are
+    /// left out.
+    pub fn live_commits(&self, shas: &[String]) -> Result<Vec<LiveCommit>> {
+        let full = |s: &&String| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let mut out = Vec::new();
+        for some in shas.iter().filter(full).collect::<Vec<_>>().chunks(500) {
+            let mut args = vec!["rev-list", "--ignore-missing"];
+            args.extend(some.iter().map(|s| s.as_str()));
+            args.extend(["--not", "--all"]);
+            let gone = self.run(&args)?;
+            let gone: std::collections::HashSet<&str> = std::str::from_utf8(&gone)
+                .unwrap_or_default()
+                .lines()
+                .collect();
+            let left: Vec<&str> = some
+                .iter()
+                .map(|s| s.as_str())
+                .filter(|s| !gone.contains(s))
+                .collect();
+            if left.is_empty() {
+                continue;
+            }
+            let mut args = vec![
+                "log",
+                "--ignore-missing",
+                "--no-walk=unsorted",
+                "-z",
+                "--format=%H%x1f%ct%x1f%s",
+            ];
+            args.extend(&left);
+            args.push("--");
+            let log = self.run(&args)?;
+            out.extend(String::from_utf8_lossy(&log).split('\0').filter_map(|r| {
+                let mut f = r.trim_start_matches('\n').splitn(3, '\x1f');
+                Some(LiveCommit {
+                    sha: f.next().filter(|s| s.len() == 40)?.to_string(),
+                    time: f.next()?.parse().ok()?,
+                    subject: f.next().unwrap_or_default().to_string(),
+                })
+            }));
+        }
+        out.sort_by_key(|c| std::cmp::Reverse(c.time));
+        Ok(out)
     }
 
     /// Every note under `notes_ref` with its text, in one pass:
     /// (commit, text).
     pub fn all_notes(&self, notes_ref: &str) -> Result<Vec<(String, String)>> {
-        let r = format!("--ref={notes_ref}");
-        let Some(list) = self.run_ok(&["notes", &r, "list"])? else {
-            return Ok(Vec::new());
-        };
-        let pairs: Vec<(String, String)> = String::from_utf8_lossy(&list)
-            .lines()
-            .filter_map(|l| {
-                let mut p = l.split_whitespace();
-                Some((p.next()?.to_string(), p.next()?.to_string()))
-            })
-            .collect();
+        let pairs = self.note_list(notes_ref)?;
         if pairs.is_empty() {
             return Ok(Vec::new());
         }

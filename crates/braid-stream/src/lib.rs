@@ -67,6 +67,22 @@ impl WireDelta {
     }
 }
 
+/// What some responses of a model used (ADR-014): as the agent reported it,
+/// with an estimate at list price.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireUsage {
+    /// Tokens sent, without the cached ones.
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub requests: u64,
+    /// Millionths of a US dollar; None when no response has a known price.
+    pub cost: Option<u64>,
+    /// Responses left out of `cost`: their price isn't known.
+    pub unpriced: u64,
+}
+
 /// One agent session, as the fleet, the inbox and the map markers show it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WireSession {
@@ -115,6 +131,12 @@ pub struct WireSession {
     pub last: i64,
     /// Braid can bring its terminal forward.
     pub focusable: bool,
+    /// None when nothing could be read, which isn't zero.
+    #[serde(default)]
+    pub usage: Option<WireUsage>,
+    /// Overlaps with another agent's work, undismissed.
+    #[serde(default)]
+    pub overlaps: u32,
 }
 
 /// One worktree of a workspace repo (not its main checkout), as the

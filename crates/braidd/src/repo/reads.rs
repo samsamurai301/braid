@@ -334,11 +334,13 @@ pub async fn commit(
         Ok(t) => t,
         Err(r) => return r,
     };
+    let app2 = app.clone();
     read(&t, move |r| {
         let info = r.commit_info(&sha, true)?;
         let files = r.changed_files(&info.sha, None)?;
         let children = r.children_of(&info.sha, 20_000)?;
         let ai = ai_summary(r, &info.sha);
+        let sessions = crate::sessions::in_commit(&app2, r, &info.sha);
         Ok(json!({
             "sha": info.sha,
             "parents": info.parents,
@@ -355,6 +357,7 @@ pub async fn commit(
             "files": files,
             "signature": info.signature,
             "ai": ai,
+            "sessions": sessions,
         }))
     })
     .await

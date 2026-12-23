@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::redact::{permission_summary, truncate};
+use crate::redact::{detail, permission_summary, truncate};
 use crate::{
     Agent, EditBase, EventKind, FileEdit, HookEvent, Result, ToolCall, absolute, net_lines,
     required, str_field,
@@ -92,6 +92,8 @@ pub fn parse(v: &Value) -> Result<HookEvent> {
         _ => None,
     };
 
+    let detail = tool.as_deref().and_then(|t| detail(t, &input));
+
     Ok(HookEvent {
         agent: Agent::ClaudeCode,
         session_id,
@@ -103,6 +105,7 @@ pub fn parse(v: &Value) -> Result<HookEvent> {
         call,
         files,
         edits,
+        detail,
         summary,
     })
 }

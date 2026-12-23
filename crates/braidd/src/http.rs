@@ -33,6 +33,9 @@ pub fn router(app: Arc<AppState>) -> Router {
         .route("/v1/code", post(code))
         .route("/v1/shutdown", post(shutdown))
         .route("/v1/sessions", get(sessions))
+        .route("/v1/sessions/{id}", get(crate::sessions::detail))
+        .route("/v1/sessions/{id}/timeline", get(crate::sessions::timeline))
+        .route("/v1/usage", get(crate::sessions::usage))
         .route("/v1/sessions/{id}/seen", post(seen))
         .route("/v1/sessions/{id}/focus", post(focus))
         .route(

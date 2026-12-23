@@ -633,6 +633,35 @@ fn url_host(url: &str) -> &str {
         .map_or(authority, |(_, host)| host)
         .trim()
 }
+
+/// The command line in a shell tool's input.
+fn shell_line(input: &serde_json::Value) -> String {
+    match input.get("command") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Array(a)) => a
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}
+
+/// What a tool call runs, fetches or calls: a redacted command, a host, or
+/// `name from server` for an MCP tool. Search patterns and prompts to
+/// subagents are contents, so those calls have no detail.
+pub fn detail(tool: &str, input: &serde_json::Value) -> Option<String> {
+    let text = match tool {
+        "Bash" | "shell" | "exec_command" | "local_shell" => command(&shell_line(input)),
+        "WebFetch" => truncate(url_host(input.get("url").and_then(|v| v.as_str())?)),
+        other => {
+            let (server, name) = other.strip_prefix("mcp__")?.split_once("__")?;
+            truncate(&format!("{name} from {server}"))
+        }
+    };
+    (!text.is_empty()).then_some(text)
+}
+
 /// "Wants to …" for a tool and its input.
 pub fn permission_summary(tool: &str, input: &serde_json::Value, cwd: &std::path::Path) -> String {
     let file = || {
@@ -647,15 +676,7 @@ pub fn permission_summary(tool: &str, input: &serde_json::Value, cwd: &std::path
     };
     match tool {
         "Bash" | "shell" | "exec_command" | "local_shell" => {
-            let cmd = match input.get("command") {
-                Some(serde_json::Value::String(s)) => s.clone(),
-                Some(serde_json::Value::Array(a)) => a
-                    .iter()
-                    .filter_map(|x| x.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                _ => String::new(),
-            };
+            let cmd = shell_line(input);
             if cmd.is_empty() {
                 "Wants to run a command".into()
             } else {
@@ -719,6 +740,35 @@ mod tests {
         );
         assert_eq!(command("ls\nrm -rf x"), "ls …");
         assert!(command(&"a ".repeat(200)).chars().count() <= MAX_SUMMARY);
+    }
+
+    #[test]
+    fn details_name_the_command_or_the_host_and_never_contents() {
+        let d = |tool: &str, v: serde_json::Value| detail(tool, &v);
+        assert_eq!(
+            d("Bash", json!({"command": "API_KEY=hunter2 npm test"})).as_deref(),
+            Some("API_KEY=… npm test")
+        );
+        assert_eq!(
+            d("shell", json!({"command": ["npm", "ci"]})).as_deref(),
+            Some("npm ci")
+        );
+        assert_eq!(
+            d("WebFetch", json!({"url": "https://a:b@docs.dev/x?token=y"})).as_deref(),
+            Some("docs.dev")
+        );
+        assert_eq!(
+            d("mcp__linear__create_issue", json!({"title": "Secret"})).as_deref(),
+            Some("create_issue from linear")
+        );
+        for (tool, input) in [
+            ("Grep", json!({"pattern": "hunter2"})),
+            ("Task", json!({"prompt": "hunter2"})),
+            ("Write", json!({"file_path": "a", "content": "hunter2"})),
+            ("Bash", json!({})),
+        ] {
+            assert_eq!(d(tool, input), None, "{tool}");
+        }
     }
 
     #[test]

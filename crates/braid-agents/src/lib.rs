@@ -10,9 +10,12 @@ mod claude_code;
 mod codex;
 pub mod events;
 pub mod patch;
+pub mod prices;
 pub mod redact;
 pub mod session;
 pub mod spool;
+pub mod timeline;
+pub mod usage;
 
 use std::path::{Path, PathBuf};
 
@@ -237,6 +240,8 @@ pub struct HookEvent {
     pub files: Vec<PathBuf>,
     /// What it wrote (PostToolUse only).
     pub edits: Vec<FileEdit>,
+    /// What the tool runs, fetches or calls, redacted: a command, a host.
+    pub detail: Option<String>,
     /// For a permission request: what the agent wants, in plain words.
     pub summary: Option<String>,
 }

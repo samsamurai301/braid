@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub use history::{
-    AddedLines, BlameLine, CommitMeta, EMPTY_TREE, NOT_COMMITTED, parse_added, parse_blame,
-    unquote_c,
+    AddedLines, BlameLine, CommitMeta, EMPTY_TREE, LiveCommit, NOT_COMMITTED, parse_added,
+    parse_blame, unquote_c,
 };
 pub use parse::{NumstatEntry, parse_numstat};
 pub use worktree::{WorktreeEntry, parse_status, parse_worktrees};
