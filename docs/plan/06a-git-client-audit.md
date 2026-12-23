@@ -47,7 +47,7 @@ Faults:
 
 - [x] **R1** Every commit is marked "Not pushed yet" when the upstream's tip isn't among the loaded rows. (test: `the_log_says_exactly_which_commits_are_to_push_and_to_pull`)
 - [x] **R2** A renamed file's diff shows it as wholly added: only the new path is asked for. (test: `a_renamed_file_diffs_against_its_old_path`)
-- [ ] **R3** A merge's details against its second parent list the first parent's files, and an unchanged file loads forever.
+- [x] **R3** A merge's details against its second parent list the first parent's files, and an unchanged file loads forever. (test: `a_merge_lists_its_files_against_the_parent_asked_for`; the empty diff: `says it is loading only until braidd answers`)
 - [x] **R4** A file with only whitespace changes, with whitespace ignored, loads forever or says "Pick a file". (test: `says only whitespace changed, and offers to show it` in repo-view.test.ts)
 - [ ] **R5** Raw entries and patches are paired by position; pair them by path.
 - [ ] **R6** SVG diffs show a broken image and hide the text and line staging.

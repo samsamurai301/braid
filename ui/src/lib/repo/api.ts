@@ -128,8 +128,9 @@ export class RepoApi {
     if (!res.ok) throw new ApiError(res.status, `Braid couldn’t read ${path}.`);
     return res.text();
   }
-  commit(sha: string): Promise<CommitDetail> {
-    return this.get(`commit/${encodeURIComponent(sha)}`);
+  /** A commit; its files are the changes against its `parent`th parent. */
+  commit(sha: string, parent = 1): Promise<CommitDetail> {
+    return this.get(`commit/${encodeURIComponent(sha)}`, { parent: parent > 1 ? parent : null });
   }
   diff(q: DiffQuery): Promise<Diff> {
     return this.get('diff', diffParams(q));

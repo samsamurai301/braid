@@ -551,7 +551,7 @@ interface Log {
   push: string[]; pull: string[];     // listed commits only HEAD has, and only its upstream has
 }
 
-// GET commit/{sha}
+// GET commit/{sha}?parent=   files are the changes against the parent'th parent (default 1)
 interface ChangedFile { path: string; orig: string | null; status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T'; added: number | null; removed: number | null; binary: boolean }
 interface Signature { status: 'good' | 'bad' | 'unknown' | 'expired' | 'revoked' | 'error' | 'none'; signer: string | null; key: string | null }
 interface AiSummary { ai_lines: number; agents: string[]; sessions: number }

@@ -338,18 +338,32 @@ fn ai_summary(repo: &Repo, sha: &str) -> Option<AiSummary> {
     })
 }
 
+#[derive(Deserialize, Default)]
+pub struct CommitParams {
+    wt: Option<String>,
+    /// Which parent `files` compares with, from 1.
+    parent: Option<usize>,
+}
+
 pub async fn commit(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo, sha)): UrlPath<(String, String, String)>,
-    Query(at): Query<At>,
+    Query(p): Query<CommitParams>,
 ) -> Response {
-    let t = match target(&app, &ws, &repo, at.wt).await {
+    let t = match target(&app, &ws, &repo, p.wt).await {
         Ok(t) => t,
         Err(r) => return r,
     };
+    let nth = p.parent.unwrap_or(1).max(1);
     read(&t, move |r| {
         let info = r.commit_info(&sha, true)?;
-        let files = r.changed_files(&info.sha, None)?;
+        let base = info.parents.get(nth - 1).map(String::as_str);
+        if base.is_none() && nth > 1 {
+            return Err(braid_git::Error::Invalid(format!(
+                "{sha} has no parent {nth}."
+            )));
+        }
+        let files = r.changed_files(&info.sha, base)?;
         let children = r.children_of(&info.sha, 20_000)?;
         let ai = ai_summary(r, &info.sha);
         Ok(json!({

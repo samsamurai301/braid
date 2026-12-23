@@ -10,7 +10,7 @@
   import Linked from './Linked.svelte';
   import { dateTime, plural, refWords, short } from '../text.ts';
   import type { CommitDetail, DiffFile } from '../types.ts';
-  import DiffView from './DiffView.svelte';
+  import DiffPane from './DiffPane.svelte';
   import FileList from './FileList.svelte';
 
   let { sha }: { sha: string } = $props();
@@ -19,7 +19,11 @@
   let error = $state<string | null>(null);
   let path = $state<string | null>(null);
   let parent = $state(1);
-  let diff = $state.raw<DiffFile | null>(null);
+  /** The parent the files listed now compare with. */
+  let against = $state(1);
+  /** The diff last fetched, and the file it was asked for: no file in it
+   * means there's nothing to show, not that it's still loading. */
+  let shown = $state.raw<{ path: string; file: DiffFile | null } | null>(null);
   let diffError = $state<string | null>(null);
   let full = $state(false);
   let open = $state(true);
@@ -28,19 +32,20 @@
   $effect(() => {
     const api = repo.api;
     const want = sha;
+    const nth = parent;
     void repo.version;
     if (!api) return;
     let gone = false;
     error = null;
     api
-      .commit(want)
+      .commit(want, nth)
       .then((d) => {
         if (gone) return;
-        if (detail?.sha !== d.sha) {
-          parent = 1;
-          full = false;
+        if (!d.files.some((f) => f.path === path)) {
           path = d.files[0]?.path ?? null;
-        } else if (!d.files.some((f) => f.path === path)) path = d.files[0]?.path ?? null;
+          full = false;
+        }
+        against = nth;
         detail = d;
       })
       .catch((e: unknown) => {
@@ -56,10 +61,10 @@
     const api = repo.api;
     const p = path;
     const d = detail;
-    const q = { ws: repo.ws, context: repo.context, parent, full };
+    const q = { ws: repo.ws, context: repo.context, parent: against, full };
     void repo.version;
     if (!api || !p || !d || d.sha !== sha) {
-      diff = null;
+      shown = null;
       return;
     }
     let gone = false;
@@ -67,7 +72,7 @@
     api
       .diff({ from: 'commit', sha: d.sha, path: p, orig: d.files.find((f) => f.path === p)?.orig, ...q })
       .then((r) => {
-        if (!gone) diff = r.files.find((f) => f.path === p) ?? r.files[0] ?? null;
+        if (!gone) shown = { path: p, file: r.files.find((f) => f.path === p) ?? r.files[0] ?? null };
       })
       .catch((e: unknown) => {
         if (!gone) diffError = failure(e).message;
@@ -183,19 +188,16 @@
         }}
         onmenu={(p, at) => repo.openMenu(p, fileMenu(p, detail?.sha ?? null), at)}
       />
-      {#if diffError}
-        <p class="msg" role="alert">{diffError}</p>
-      {:else if diff}
-        <DiffView
-          file={diff}
-          oldRev={detail.parents[parent - 1] ?? null}
+      {#if detail.files.length}
+        <DiffPane
+          {shown}
+          error={diffError}
+          oldRev={detail.parents[against - 1] ?? null}
           newRev={detail.sha}
           onLoadAll={() => (full = true)}
         />
-      {:else if detail.files.length}
-        <p class="msg">Loading the diff…</p>
       {:else}
-        <p class="msg">This commit changes no files.</p>
+        <p class="msg">{detail.parents.length > 1 ? 'Nothing differs from this parent.' : 'This commit changes no files.'}</p>
       {/if}
     </div>
   {/if}

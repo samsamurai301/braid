@@ -886,3 +886,42 @@ async fn a_renamed_file_diffs_against_its_old_path() {
     assert_eq!(c["files"][0]["status"], "R");
     assert_eq!(c["files"][0]["hunks"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_lists_its_files_against_the_parent_asked_for() {
+    let d = Daemon::start().await;
+    git(&d.web, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(d.web.join("side.ts"), "s\n").unwrap();
+    git(&d.web, &["add", "-A"]);
+    git(&d.web, &["commit", "-qm", "side"]);
+    git(&d.web, &["checkout", "-q", "main"]);
+    std::fs::write(d.web.join("main.ts"), "m\n").unwrap();
+    git(&d.web, &["add", "-A"]);
+    git(&d.web, &["commit", "-qm", "main"]);
+    git(&d.web, &["merge", "-q", "--no-ff", "-m", "Merge", "side"]);
+    let paths = |v: &Value| -> Vec<String> {
+        v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let sha = git(&d.web, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        paths(&d.get(&format!("commit/{sha}")).await),
+        ["side.ts"],
+        "the first parent, unless asked"
+    );
+    let second = d.get(&format!("commit/{sha}?parent=2")).await;
+    assert_eq!(paths(&second), ["main.ts"]);
+    // Each listed file has a diff against that same parent.
+    let diff = d
+        .get(&format!("diff?from=commit&sha={sha}&parent=2&path=main.ts"))
+        .await;
+    assert_eq!(diff["files"][0]["status"], "A");
+    let (status, _) = d
+        .call("GET", &d.url(&format!("commit/{sha}?parent=3")), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
