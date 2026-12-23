@@ -55,7 +55,7 @@ Faults:
 - [x] **R8** "Create a repository" accepts `~/…` and the daemon refuses it. (test: `create_and_clone_take_a_path_from_home`)
 - [x] **R9** Repo tabs show a stale branch, and only the active tab shows changes. Status for every repo of the workspace, kept fresh. (test: `every_repo_of_the_workspace_reports_its_branch_and_changes`, `read a repo again when braidd says it changed, once per burst`)
 - [x] **R10** The activity list shows a fixed label instead of the command that ran, and leaves out init and worktree operations. (test: `activities_show_the_commands_that_ran`, `create_set_up_follow_park_and_remove`)
-- [ ] **R11** Palette entries for worktrees, the inbox and the fleet act on the hidden map from the Repository view.
+- [x] **R11** Palette entries for worktrees, the inbox and the fleet act on the hidden map from the Repository view. (test: `shows the map before acting on it`)
 
 Missing:
 
