@@ -65,6 +65,8 @@ The inventory below comes from Fork's macOS and Windows release notes and home p
 
 ## Parity matrix
 
+This table is the target. What is still missing from it is in `06a-git-client-audit.md`.
+
 Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid goes further; **Out** is deliberately not built, with the reason.
 
 ### Repositories and windows
@@ -80,7 +82,7 @@ Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid 
 | Workspaces of many repos | The Braid workspace (Edge: status and fetch across all repos) | Built, G4 |
 | Activity manager (git commands and output) | Activity panel: every git command Braid ran, with output, progress and cancel | G4 |
 | Bundled or custom git instance | The system git; its version is checked at start | G1 |
-| Repository benchmark | Not needed: budgets are measured in CI | Out |
+| Repository benchmark | Not a feature. The budgets below are to be measured by a script and in CI (audit R29) | Out |
 | Repository search | Palette search over repos, branches, commits and files | G1 |
 
 ### History and graph
@@ -98,7 +100,7 @@ Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid 
 | Highlight commits to push and to pull | Rows ahead of or behind upstream are marked | G1 |
 | Relative or absolute dates, author column | Columns: graph, subject, author, date, SHA; resizable | G1 |
 | Avatars from Gravatar or GitHub | Monogram avatars, no network calls (Out for remote avatars: privacy rule) | G1 |
-| Issue references as links | Issue patterns per repo in `braid.toml`, opened in the browser | G6 |
+| Issue references as links | Issue patterns per repo in `.braid/links.toml`, opened in the browser | G6 |
 | Commit details on space | Quick look on space | G1 |
 | — | Edge: an AI mark on commits whose sealed note records agent lines, and the share in details | G1 |
 
@@ -114,7 +116,7 @@ Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid 
 | Syntax highlighting | A small built-in highlighter for the languages on the map's language tiers | G6 |
 | Image diff: side by side, swipe, onion skin | Image diffs from blobs, three modes | G6 |
 | Large file and binary handling | Binary files show sizes; diffs over 5,000 lines load on request | G1 |
-| Search in diff, next and previous change | Find in diff; `n`/`p` for next and previous hunk | G1 |
+| Search in diff, next and previous change | Find in diff; `n` and `N` for next and previous hunk | G1 |
 | Copy as patch; open in external diff tool | Copy as patch; external tool through `git difftool` config | G6 |
 | Submodule diffs with commit list | Submodule pointer changes list the commits between | G6 |
 | Reveal line in editor | Open file at line in the configured editor | G6 |
@@ -437,7 +439,7 @@ The map stays home. The Repository view sits beside it, switched from the top ba
 | Graph lanes | Lanes are stable and every parent link is drawn | Unit tests on recorded topologies (octopus merges, criss-cross merges, orphan branches) |
 | Daemon routes | Addressing, validation, locks, undo and frames | In-process router tests with `tower`, no socket needed |
 | UI logic | Drawing helpers, line selection, word diff, marker parsing, the sidebar tree | Vitest |
-| UI end to end | The Repository view works on a real repo in both themes, by keyboard | Playwright against Braid's own repo in CI, read-only |
+| UI end to end | The Repository view works on a real repo in both themes, by keyboard, and its areas measure right | Playwright in CI: read-only against Braid's own repo, and writing in a throwaway workspace (audit T1) |
 
 ## Milestones
 
@@ -453,7 +455,7 @@ Each milestone ends with something used daily on Braid's own repo. The exit chec
 | G6 Breadth | Submodules, LFS, Git Flow, patches, custom commands, image diff, syntax highlighting, statistics, open in editor and terminal, external tools, line history, issue links, init | Every Fork row marked G6 works |
 | G7 Forges and AI | PRs through `gh` and `glab`; commit messages and branch review through the person's agent CLI | A PR created and an AI-written message committed, both shown before they happen |
 
-Status on 18 Dec 2026: every row of the parity matrix is built and tested, the last three (drag a branch onto another to merge or rebase, collapsing merges in the graph, ignore-file templates) included. One check is still to do: G7's exit check, a pull request and an agent-written commit message made through Braid on a real repo, which the tests cover without a live `gh`, `glab` or agent run.
+Status on 23 Dec 2026: the core of every milestone is built, but the matrix is **not** complete. An earlier version of this line said it was; an audit found about 60 items missing, half built or faulty. They are listed and tracked in `06a-git-client-audit.md`, which is the source of truth until it is all ticked. G7's exit check, a pull request and an agent-written commit message made through Braid on a real repo, is also still to do.
 
 ## Out of scope, on purpose
 

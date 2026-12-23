@@ -1,0 +1,151 @@
+# Braid · Phase 7 — AI observability
+
+Status: Planned, 23 Dec 2026. Decision record: `docs/adr/0014-agent-observability.md`. Runs in parallel with closing the gaps in `06-git-client.md`.
+
+## Summary
+
+Braid already knows who wrote each line and where every agent is working. This phase answers the next five questions a person running several agents asks, each from the place they already are:
+
+| Question | Where it's answered |
+| --- | --- |
+| What has this agent been doing? | The session's timeline: turns, files, commands, waits |
+| What did it cost me? | Tokens and an estimate at list price, per session, day, model and repo |
+| Which session wrote this commit, and what came of that session? | Links both ways between a commit and its sessions |
+| Are two agents about to collide? | Overlap warnings on the map and in the inbox, before a merge finds out |
+| Where in my code are agents active right now? | The Agents lens |
+
+## Rules for every number
+
+1. **Counts and names, never contents.** Prompts, replies, file contents and tool output are never stored. Usage is read from the agent's own session file; Braid keeps the token counts, the model, the time and a hash of the response ID, and nothing else from it.
+2. **Every number says where it came from.** Tokens are "reported by the agent". Money is an "estimate at list price", with the date the prices were read, because a person on a subscription doesn't pay per token.
+3. **Missing is not zero.** A session whose file can't be read shows no usage, not 0. A model without a known price shows tokens and "no price known", and a total that leaves it out says so.
+4. **Counted once.** Agents repeat usage: Claude Code writes the same response's usage on every content block, and a resumed or forked session copies its history. Each response is keyed, so it counts once however many files hold it.
+5. **Nothing is sent anywhere.** Prices ship with Braid; there is no price lookup. `~/.braid/prices.toml` adds or replaces prices.
+6. **It can be switched off.** `usage = false` in `~/.braid/settings.toml` stops Braid opening session files for usage.
+7. **Hooks stay under 20 ms.** Everything here runs after the reply, on the agents' worker thread or later.
+
+## O1 · Usage and cost
+
+**Sources.** Every hook payload of both agents carries `transcript_path`.
+
+| Agent | Record | Key | Fields |
+| --- | --- | --- | --- |
+| Claude Code | `type: "assistant"` with `message.usage` | `message.id` + `requestId` | `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation.ephemeral_5m_input_tokens`, `cache_creation.ephemeral_1h_input_tokens`, `server_tool_use.web_search_requests`, `speed`, `inference_geo` |
+| Codex | `type: "token_usage_record"`, else `event_msg` / `token_count` | `response_id`, else session + running total | `input_tokens` (includes cached), `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens` (includes reasoning) |
+
+Claude Code's subagents write their own files in `<session>/subagents/*.jsonl` beside the session file; they belong to the session. Entries of the `<synthetic>` model aren't responses and are skipped. The recorded Codex session behind our fixtures and this project's own Claude Code session (464 responses written as 1,070 entries) confirmed both shapes.
+
+**Reading.** After an event, the worker reads what each file gained since the last read (a byte offset per file, whole lines only). A file that shrank or was replaced is read again from the start; keys keep that harmless.
+
+**Storing.** `events.db` gains `usage(key PRIMARY KEY, session, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, searches, cost)`, one row per response, kept 180 days. When a key comes again, the row with the larger output wins. `cost` is in millionths of a dollar, worked out per response, since some models charge by the size of each prompt; NULL means no price is known.
+
+**Prices.** `crates/braid-agents/prices.toml` holds list prices with the page and the date they were read. A model ID matches exactly, after removing a provider prefix (`us.anthropic.`), a date (`-20261101`) and a context tag (`[1m]`). `claude-opus-5` never stands in for `claude-opus-5-6`.
+
+**Accepted when** a session's totals equal its responses counted once across repeated entries, subagents, a resumed copy and a half-written last line, each covered by a test; and a model without a price is never shown as costing $0.
+
+## O2 · Session timeline
+
+`events.db` already logs every hook event. A timeline groups a session's events into **turns** (from a prompt to the end of the turn):
+
+- the turn's length, time spent waiting on the person, and its usage;
+- files read and edited, with lines added and removed;
+- commands, as the redacted text the permission request already uses, with how long each took and whether it failed;
+- the commits sealed during it.
+
+A run of the same kind of step on the same file folds into one row ("Edited `useCart.ts` 4 times, +38 −6"). Prompts show as "You sent a prompt" with the time: the words were never stored.
+
+**Accepted when** a recorded session replays into the right turns, folds and durations; events that arrive late or without a pair don't break it; and a timeline of 5,000 events answers in under 50 ms.
+
+## O3 · Commits and sessions, both ways
+
+- **From a commit:** its details name each session that wrote lines in it, with agent, model, lines and evidence grade. Choosing one opens the session if Braid still has it, and says so if it doesn't.
+- **From a session:** the commits that hold its lines, newest first, each opening in the Repository view; and its **outcome**: lines it wrote, lines committed, lines not committed yet.
+
+Links come from the sealed notes (`refs/notes/ai` names the session key), so they survive amend, rebase, squash and cherry-pick with the notes. The seal also records `commits(session_key, repo, sha, lines, at)` in `events.db`, so the way back needs no scan.
+
+**Accepted when** a commit made from two sessions' work links to both, and both links still hold after the commit is amended and rebased, tested against real git.
+
+## O4 · Overlap warnings
+
+The collision radar of `03-architecture.md`, levels 1 to 3, for every pair of live checkouts of a repo (its main checkout and its worktrees):
+
+1. **Footprint.** What a checkout changed, as line ranges per file, against the **pair's own merge base**: `git diff -U0 <base>` run in each checkout includes uncommitted work, and gives both sides' ranges in the same coordinates, so nothing needs mapping. Untracked files count whole.
+2. **Same file** (quiet): both changed it, in different places.
+3. **Same lines** (warning): their ranges touch.
+4. **Conflict** (critical): `git merge-tree --write-tree` of the two states can't merge the file. Uncommitted work goes in as a temporary tree, written through a temporary index, so neither checkout nor its index changes.
+
+Two live sessions editing the same file **in the same checkout** can't be told apart by git; they warn from their edits.
+
+A pair is checked only when one side changed, at most every 5 seconds, and level 3 runs only for pairs that share a file. The daemon pushes `overlaps` frames. Levels 2 and 3 appear on the region, on both agents' cards and in the inbox; a dismissed one stays away until it gets worse.
+
+**Accepted when** overlapping edits in two worktrees warn within 5 seconds (the MVP criterion); a pair with no shared file never reaches `merge-tree`; both checkouts and their indexes are byte-identical before and after a check; and a check of one pair stays under 50 ms on the test corpus.
+
+## O5 · The Agents lens
+
+Colours each file by how recently an agent touched it: the last 5 minutes, 30 minutes, 2 hours, 8 hours, 24 hours. More recent is darker, on the lens scale that Changes uses, never an authorship colour. Folders and repos take their most recent file. Hovering names the agents, the time and the lines. `events.db` rebuilds it after a restart.
+
+**Accepted when** an agent's edit darkens its file within a second, it reads correctly in both themes and without colour (the legend and the hover say the same thing in words), and the map never moves.
+
+## O6 · Overview
+
+A **Usage** tab in the agents panel: today, 7 and 30 days; tokens and estimate per day, split by model, repo or agent; the sessions that used most; and what came of it (lines committed). Empty, partial and unpriced states are written out in words. Charts have a table behind them.
+
+**Accepted when** the numbers equal the sum of their sessions, days follow the person's own time zone, and every chart can be read from the keyboard and by a screen reader.
+
+## Wire types
+
+`WireSession` gains `usage: WireUsage | null` and `overlaps: number`.
+
+```ts
+interface WireUsage {
+  input: number; output: number;
+  cache_read: number; cache_write: number;
+  requests: number;
+  /** Millionths of a US dollar at list price; null when no response has a price. */
+  cost: number | null;
+  /** Responses left out of `cost` because their model has no known price. */
+  unpriced: number;
+}
+```
+
+| Route | Answers |
+| --- | --- |
+| `GET /v1/sessions/{id}` | `{ session, models: (WireUsage & { model })[], files: { path, added, removed, edits, last }[], commits: SessionCommit[], outcome: { written, committed, pending } }` |
+| `GET /v1/sessions/{id}/timeline?before=&limit=` | `{ turns: Turn[], more: number \| null }`, newest first |
+| `GET /v1/usage?ws=&days=&tz=` | `{ days: { day, by: { model, repo, agent, ...WireUsage }[] }[], sessions, committed, prices_read }` |
+| `GET /v1/overlaps?ws=` | `Overlap[]` |
+| `POST /v1/overlaps/dismiss` | `{ id }` |
+| `GET /v1/repos/{ws}/{repo}/commit/{sha}` | gains `sessions: { key, id: string \| null, agent, model, lines, grade }[]` |
+
+```ts
+interface SessionCommit { ws: string; repo: string; repo_name: string; sha: string; subject: string; lines: number; at: number }
+interface Turn {
+  id: number; start: number; end: number | null;
+  waited: number;                       // ms spent waiting on the person
+  usage: WireUsage | null;
+  steps: Step[];
+}
+interface Step {
+  kind: 'read' | 'edit' | 'run' | 'search' | 'other' | 'wait' | 'commit' | 'failed';
+  at: number; ms: number | null; count: number;
+  file?: string; text?: string; added?: number; removed?: number; sha?: string;
+}
+interface Overlap {
+  id: string; repo: string; repo_name: string;
+  level: 'file' | 'lines' | 'conflict';
+  a: Side; b: Side;
+  files: { path: string; node: string | null; level: Overlap['level']; lines: [number, number][] }[];
+  since: number;
+}
+interface Side { checkout: string; name: string; branch: string | null; sessions: string[] }
+```
+
+Stream frames: `overlaps { ws, list }`, and `heat { ws, nodes: { id, at, lines, sessions }[] }` (all of it on subscribe, then what changed).
+
+## Order
+
+O1 → O3 → O2 (the timeline shows usage and commits) → O4 → O5 → O6. O4 and O5 depend on none of the others.
+
+## Not in this phase
+
+Reading prompts or replies; session replay on the map (v2); budgets that stop an agent, since Braid never answers for the person; usage of agents without a session file; anything shared with a team.

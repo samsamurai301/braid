@@ -10,6 +10,8 @@ The full plan lives in `docs/plan/` (read the file for the area you touch before
 - `docs/plan/04-design.md` — design system rules, tokens, components, screens
 - `docs/plan/05-execution.md` — milestones, next tasks, repo rules, launch plan
 - `docs/plan/06-git-client.md` — the git client (Fork parity and beyond): parity matrix, architecture, API and wire types, design, milestones G1–G7
+- `docs/plan/06a-git-client-audit.md` — what the git client still lacks or gets wrong, row by row; tick a row only with a test's name
+- `docs/plan/07-observability.md` — agent observability (usage and cost, timeline, commit links, overlaps, Agents lens): rules, wire types, milestones O1–O6
 - `docs/design/tokens.json`, `docs/design/components.css` — the design system's tokens and `bd-` component classes
 
 ## Current state
@@ -27,8 +29,8 @@ The full plan lives in `docs/plan/` (read the file for the area you touch before
   - `braid-cli`: `braid init`, `status`, `open`, `stop`, `blame`, `install`, `uninstall`, `wt` (`new`, `list`, `park`, `unpark`, `setup`, `rm`), and the hidden shims `braid hook` and `braid git-hook`; `braid ws init` stays as an alias.
 - Also: `ui/` is the Svelte 5 map app with Braid's own WebGL2 renderer (ADR-006): the first-run screen (map a folder of repos), the Changes and AI share lenses, agent markers, the agents panel (inbox, fleet and worktrees), and the Repository view (`ui/src/lib/repo/`, a lazily loaded chunk: graph, details, diffs with syntax highlighting, line staging, commit box, conflicts, interactive rebase, blame, history, reflog, activity, undo, statistics, LFS, Git Flow, custom commands, PRs and AI steps; `g r` and `g m` switch views); `desktop/` is the Tauri 2 shell (its own Cargo workspace).
 - CI checks fmt, clippy and tests on macOS and Linux, cargo-deny, an npm licence gate, the wasm build, DCO sign-off, the 500 KB budget, Playwright screenshots in both themes and the desktop build.
-- Not built yet: the watcher's grade B fill for edits made through shell commands, the Agents (activity) lens, notes push/fetch refspecs, `braid carry` for forge squash-merges, `braid diff` (Oxc), collision checks, the MCP server, the Claude Code plugin package, Cursor. The git client's parity matrix is fully built; its AI steps and PR routes are tested without a live `gh`, `glab` or agent run, so try them on a real repo before calling G7 done. Hook fixtures for Claude Code 2.1.267 and Codex 0.167.0 are recorded; events a headless run can't produce come from the docs (see the fixtures README).
-- Tasks and dates are in `docs/plan/05-execution.md`. Decisions that changed the plan: ADR-006 (own renderer instead of deck.gl), ADR-011 (git CLI, in-memory search, HTTP for the CLI), ADR-012 (capture and the provenance ledger) and ADR-013 (Braid is a full git client, milestones G1–G7 in `docs/plan/06-git-client.md`).
+- Not built yet: the watcher's grade B fill for edits made through shell commands, the Agents (activity) lens, notes push/fetch refspecs, `braid carry` for forge squash-merges, `braid diff` (Oxc), collision checks, the MCP server, the Claude Code plugin package, Cursor. The git client's parity matrix is not complete: `docs/plan/06a-git-client-audit.md` lists what is missing. Its AI steps and PR routes are tested without a live `gh`, `glab` or agent run, so try them on a real repo before calling G7 done. Hook fixtures for Claude Code 2.1.267 and Codex 0.167.0 are recorded; events a headless run can't produce come from the docs (see the fixtures README).
+- Tasks and dates are in `docs/plan/05-execution.md`. Decisions that changed the plan: ADR-006 (own renderer instead of deck.gl), ADR-011 (git CLI, in-memory search, HTTP for the CLI), ADR-012 (capture and the provenance ledger), ADR-013 (Braid is a full git client, milestones G1–G7 in `docs/plan/06-git-client.md`) and ADR-014 (agent observability reads counts, never contents; milestones O1–O6 in `docs/plan/07-observability.md`).
 
 ## Architecture in brief
 
@@ -52,8 +54,8 @@ The full plan lives in `docs/plan/` (read the file for the area you touch before
 - Licences: apps Apache-2.0, crates `MIT OR Apache-2.0`. Never add tldraw, `@cosmograph/*`, AGPL or other copyleft dependencies; EPL or MPL libraries only unmodified. `cargo-deny` gates Rust crates and a JavaScript licence checker gates npm packages in CI (tldraw and `@cosmograph/*` are npm packages, so `cargo-deny` alone never sees them).
 - Commits carry a DCO sign-off (`git commit -s`). One change per commit, with the why in the message.
 - An architecture change gets a new ADR in `docs/adr/`; don't rewrite old ones.
-- Scope follows the release column in `docs/plan/02-product.md`, plus the git client's G milestones (ADR-013). Don't build v1 or v2 features during MVP milestones; open an issue instead.
+- Scope follows the release column in `docs/plan/02-product.md`, plus the git client's G milestones (ADR-013) and the observability O milestones (ADR-014). Don't build v1 or v2 features during MVP milestones; open an issue instead.
 
 ## Definition of done
 
-The feature's acceptance criterion in `docs/plan/02-product.md` passes, tests cover it, the budgets in `docs/plan/03-architecture.md` still hold, it works in both themes and by keyboard, and it has been used on a real repo for a day.
+The feature's acceptance criterion in `docs/plan/02-product.md` passes, tests cover it, a person can reach it in the running app and someone has looked at it there, the budgets in `docs/plan/03-architecture.md` still hold, it works in both themes and by keyboard, and it has been used on a real repo for a day.

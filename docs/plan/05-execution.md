@@ -42,7 +42,9 @@ Each milestone ends with something you use on your own repos for at least a week
 
 ### The git client track (added 18 Dec 2026)
 
-ADR-013 adds a complete git client on a par with Fork. It runs alongside M2 and M3, because every later milestone (fleet, review) ends at a git action. Plan, parity matrix and acceptance criteria: `docs/plan/06-git-client.md`.
+ADR-013 adds a complete git client on a par with Fork. It runs alongside M2 and M3, because every later milestone (fleet, review) ends at a git action. Plan, parity matrix and acceptance criteria: `docs/plan/06-git-client.md`; what is still missing from it: `docs/plan/06a-git-client-audit.md`.
+
+ADR-014 adds agent observability (usage and cost, session timeline, commit links, overlap warnings, the Agents lens), milestones O1 to O6 in `docs/plan/07-observability.md`. It delivers M2's collision radar and activity stream.
 
 | Milestone | Scope | Exit check |
 | --- | --- | --- |

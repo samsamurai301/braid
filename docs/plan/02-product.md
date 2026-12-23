@@ -253,7 +253,7 @@ For MVP rows, priority says what happens if time runs short: **Must** items defi
 | Ghost changes | Think | Later | — | M | canvas |
 | Whiteboard import | Think | Later | — | M | pinned notes |
 | Playbooks | Direct | Later | — | M | send to agent |
-| Cost meter | Watch | Later | — | S | session capture |
+| Usage and cost, session timeline (ADR-014) | Watch | MVP | Should | M | session capture |
 
 ### Git client (added 18 Dec 2026, ADR-013)
 
