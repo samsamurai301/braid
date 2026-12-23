@@ -150,3 +150,76 @@ async fn an_interactive_rebase_moves_other_branches_along() {
     assert_eq!(d.tip("at-one"), shas[0]);
     assert_eq!(d.git(&["merge-base", "feat", "main"]), main);
 }
+
+/// The subjects and paths `history` answers with.
+async fn line_history(d: &Daemon, path: &str, lines: &str, rev: &str) -> Vec<(String, String)> {
+    let v = d
+        .get(&format!(
+            "history?path={path}&lines={lines}&rev={rev}&limit=50"
+        ))
+        .await;
+    v["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["subject"].as_str().unwrap().to_string(),
+                c["path"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn line_history_reads_the_lines_where_they_were_picked() {
+    let d = Daemon::start().await;
+    let subjects = |v: Vec<(String, String)>| v.into_iter().map(|(s, _)| s).collect::<Vec<_>>();
+    d.commit("l.txt", "one\ntwo\nthree\n", "base");
+    let old = d.commit("l.txt", "one\nTWO\nthree\n", "two");
+    d.git(&["mv", "l.txt", "moved.txt"]);
+    d.git(&["commit", "-qm", "moved"]);
+    d.commit(
+        "moved.txt",
+        "zero\nzero\none\nTWO\nTHREE\n",
+        "on top, and three",
+    );
+
+    // Line 2 of an older revision isn't line 2 now.
+    assert_eq!(
+        subjects(line_history(&d, "l.txt", "2,2", &old).await),
+        ["two", "base"]
+    );
+    // At HEAD, back through the rename: each commit names its own path.
+    let at = |s: &str, p: &str| (s.to_string(), p.to_string());
+    assert_eq!(
+        line_history(&d, "moved.txt", "5,5", "").await,
+        [at("on top, and three", "moved.txt"), at("base", "l.txt")]
+    );
+
+    // In the working tree, lines above and a change to the line itself.
+    d.write("moved.txt", "new\nzero\nzero\none\nTwo!\nTHREE\n");
+    assert_eq!(
+        subjects(line_history(&d, "moved.txt", "5,5", "WORK").await),
+        ["two", "base"],
+        "a changed line has the history of what it replaces"
+    );
+    assert_eq!(
+        subjects(line_history(&d, "moved.txt", "6,6", "WORK").await),
+        ["on top, and three", "base"]
+    );
+    assert!(
+        line_history(&d, "moved.txt", "1,1", "WORK")
+            .await
+            .is_empty(),
+        "a new line has no history yet"
+    );
+    // Staged, renamed again, and changed on disk since.
+    d.git(&["mv", "moved.txt", "again.txt"]);
+    d.git(&["add", "-A"]);
+    d.write("again.txt", "TWO\n");
+    assert_eq!(
+        subjects(line_history(&d, "again.txt", "5,5", "INDEX").await),
+        ["two", "base"]
+    );
+}

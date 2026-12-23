@@ -257,7 +257,7 @@ pub fn parse_log_records(bytes: &[u8]) -> Vec<LogCommit> {
         .collect()
 }
 
-fn parse_record(rec: &str) -> Option<LogCommit> {
+pub(crate) fn parse_record(rec: &str) -> Option<LogCommit> {
     let f: Vec<&str> = rec.split(US).collect();
     let [sha, parents, author, email, time, subject, decorations] = f[..] else {
         return None;

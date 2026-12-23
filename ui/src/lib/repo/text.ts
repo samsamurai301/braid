@@ -80,6 +80,14 @@ export function opSentence(state: RepoState): string {
   }
 }
 
+/** "line 4", "lines 4–9", with where they were counted when that's not HEAD. */
+export function spotText(at: { from: number; to: number; rev: string }): string {
+  const lines = at.from === at.to ? `line ${at.from}` : `lines ${at.from}–${at.to}`;
+  if (at.rev === 'WORK') return `${lines} on disk`;
+  if (at.rev === 'INDEX') return `${lines} as staged`;
+  return at.rev === 'HEAD' ? lines : `${lines} at ${short(at.rev)}`;
+}
+
 /** What to say when a write stopped part-way: on conflicts, or at a commit
  * the person chose to edit. */
 export function stopText(title: string, conflicts: number): string {

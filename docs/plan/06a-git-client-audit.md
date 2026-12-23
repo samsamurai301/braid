@@ -13,7 +13,7 @@ Faults first. A1 can lose work.
 - [x] **A3** "Move other branches along" does nothing in an interactive rebase: Braid's own todo has no `update-ref` lines. (tests: `an_interactive_rebase_moves_other_branches_along` in `crates/braidd/tests/writes.rs`; what the dialog shows, "shows where each ends up, as braidd moves it" in `ui/tests/repo-actions.test.ts`)
 - [x] **A4** "Review <branch> with <agent>" reviews the checked-out branch under the other branch's name. (test: `a_review_reads_the_branch_it_names` in `crates/braidd/tests/programs.rs`)
 - [x] **A5** "Show in Finder" and "Open in terminal" always fail for a worktree. (test: `a_worktree_opens_in_the_file_manager_and_a_terminal` in `crates/braidd/tests/programs.rs`)
-- [ ] **A6** Line history runs at HEAD with line numbers from another revision, so it can show the wrong lines.
+- [x] **A6** Line history runs at HEAD with line numbers from another revision, so it can show the wrong lines. (tests: `line_history_reads_the_lines_where_they_were_picked` in `crates/braidd/tests/writes.rs`; "are counted in the newer version, never mixed with the older" in `ui/tests/repo-actions.test.ts`)
 - [ ] **A7** Pushing a branch you're not on ignores its upstream and quietly retargets it.
 - [ ] **A8** "Clean up branches" can delete some branches, fail on the rest, and record nothing to undo.
 - [ ] **A9** Unstaging a rename leaves the old path's deletion staged.

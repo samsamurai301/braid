@@ -3,8 +3,9 @@
 import { describe, expect, it } from 'vitest';
 import { versions } from '../src/lib/repo/conflict.ts';
 import { initialRows, move, preview, setAction } from '../src/lib/repo/rebase.ts';
-import { abortText, stopText } from '../src/lib/repo/text.ts';
-import type { Branch, Conflict, LogCommit, RepoState } from '../src/lib/repo/types.ts';
+import { editorLine, pickedLines } from '../src/lib/repo/lines.ts';
+import { abortText, spotText, stopText } from '../src/lib/repo/text.ts';
+import type { Branch, Conflict, DiffFile, LogCommit, RepoState } from '../src/lib/repo/types.ts';
 
 function state(over: Partial<RepoState> = {}): RepoState {
   return {
@@ -101,5 +102,52 @@ describe('other branches in an interactive rebase', () => {
     expect(at(setAction(rows, 1, 'squash'))).toEqual([['part'], []]);
     expect(at(setAction(rows, 1, 'drop'))).toEqual([['part'], []]);
     expect(at(move(rows, 1, 0))).toEqual([['part'], [], []]);
+  });
+});
+
+describe('the lines picked in a diff', () => {
+  // Old lines 10-12 became new lines 20-21: 11 and 12 gone, 21 added.
+  const file: DiffFile = {
+    path: 'new.ts',
+    orig: 'old.ts',
+    status: 'R',
+    binary: false,
+    image: false,
+    old_mode: null,
+    new_mode: null,
+    truncated: false,
+    key: 'k',
+    hunks: [
+      {
+        header: '@@ -10,3 +20,2 @@',
+        old_start: 10,
+        old_lines: 3,
+        new_start: 20,
+        new_lines: 2,
+        lines: [
+          { k: ' ', o: 10, n: 20, t: 'a' },
+          { k: '-', o: 11, n: null, t: 'b' },
+          { k: '-', o: 12, n: null, t: 'c' },
+          { k: '+', o: null, n: 21, t: 'd' },
+        ],
+      },
+    ],
+  };
+
+  it('are counted in the newer version, never mixed with the older', () => {
+    expect(pickedLines(file, [[0, 1], [0, 3]], 0, 'old', 'WORK')).toEqual({ path: 'new.ts', from: 21, to: 21, rev: 'WORK' });
+    expect(pickedLines(file, [], 0, 'old', 'new')).toEqual({ path: 'new.ts', from: 21, to: 21, rev: 'new' });
+  });
+
+  it('are counted in the older one, by its name there, when all of them are gone', () => {
+    expect(pickedLines(file, [[0, 1], [0, 2]], 0, 'INDEX', 'WORK')).toEqual({ path: 'old.ts', from: 11, to: 12, rev: 'INDEX' });
+    expect(pickedLines(file, [[0, 1]], 0, null, 'new')).toBeNull();
+    expect(editorLine(file, [[0, 1]], 0)).toBe(20);
+  });
+
+  it('say which version they were counted in', () => {
+    expect(spotText({ from: 4, to: 4, rev: 'HEAD' })).toBe('line 4');
+    expect(spotText({ from: 4, to: 9, rev: 'WORK' })).toBe('lines 4–9 on disk');
+    expect(spotText({ from: 4, to: 9, rev: '0123456789abcdef' })).toBe('lines 4–9 at 0123456');
   });
 });

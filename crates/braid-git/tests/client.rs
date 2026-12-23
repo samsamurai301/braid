@@ -1407,14 +1407,14 @@ fn line_history_stale_branches_prediction_and_stash_rename() {
     commit_all(d, "two");
     write(d, "l.txt", "1\nTWO\n3\n4\nFIVE\n");
     commit_all(d, "five");
-    let lines = repo.line_history("l.txt", 2, 2, 50).unwrap();
-    let subjects: Vec<&str> = lines.iter().map(|c| c.subject.as_str()).collect();
+    let lines = repo.line_history("l.txt", (2, 2), "HEAD", 50).unwrap();
+    let subjects: Vec<&str> = lines.iter().map(|c| c.commit.subject.as_str()).collect();
     assert_eq!(
         subjects,
         ["two", "base"],
         "line 5's change isn't in line 2's history"
     );
-    assert!(repo.line_history("l.txt", 3, 1, 50).is_err());
+    assert!(repo.line_history("l.txt", (3, 1), "HEAD", 50).is_err());
 
     git(d, &["branch", "merged-one"]);
     git(d, &["checkout", "-q", "-b", "theirs"]);

@@ -703,7 +703,8 @@ interface Stats {
 // POST open { what: 'files' | 'terminal' | 'editor', path?: string, line?: number } → { ok, message }
 // POST external { kind: 'diff' | 'merge', path, from?: 'work' | 'index' | 'commit', sha? }
 //   git difftool / mergetool with the tool git config names; 422 when none is set.
-// GET history?path=&lines=<start>,<end>   → History: the commits that changed those lines
+// GET history?path=&lines=<start>,<end>&rev=   → History: the commits that changed those
+//   lines, counted in the file at rev (a commit, WORK, INDEX; default HEAD)
 // GET branches/stale?into=<branch>        → { into: string; merged: string[]; gone: string[] }
 // GET predict?op=merge|cherry-pick|revert&rev=<rev>
 //   → { supported: boolean; clean: boolean; conflicts: string[] }   (git merge-tree, no changes made)

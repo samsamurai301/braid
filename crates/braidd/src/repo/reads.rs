@@ -619,25 +619,14 @@ pub async fn history(
             }
         }
     };
+    // Where the lines were counted; `WORK` and `INDEX` for local changes.
+    let rev = some(p.rev.clone()).unwrap_or_else(|| "HEAD".into());
     let app2 = app.clone();
     read(&t, move |r| {
-        if let Some((start, end)) = lines {
-            let marks = app2.repos.ai_marks(r);
-            let commits: Vec<serde_json::Value> = r
-                .line_history(&path, start, end, limit)?
-                .into_iter()
-                .map(|mut c| {
-                    c.ai = marks.contains(&c.sha);
-                    let mut v = serde_json::to_value(c).unwrap_or_default();
-                    if let Some(o) = v.as_object_mut() {
-                        o.insert("path".into(), serde_json::Value::String(path.clone()));
-                    }
-                    v
-                })
-                .collect();
-            return Ok(json!({ "commits": commits }));
-        }
-        let mut commits = r.file_history(&path, limit)?;
+        let mut commits = match lines {
+            Some(range) => r.line_history(&path, range, &rev, limit)?,
+            None => r.file_history(&path, limit)?,
+        };
         let marks = app2.repos.ai_marks(r);
         for c in &mut commits {
             c.commit.ai = marks.contains(&c.commit.sha);

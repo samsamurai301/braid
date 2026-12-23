@@ -13,6 +13,7 @@ import { staleChoices } from './cleanup.ts';
 import type { Field, Values } from './dialogs.ts';
 import { dropChoices, type DropAction, type Dragged, type DropTarget } from './drop.ts';
 import { filterTemplates, findTemplate, newLines } from './ignore.ts';
+import type { LineSpot } from './lines.ts';
 import { repo } from './store.svelte.ts';
 import { badRefName, plural, refName, short } from './text.ts';
 import type { WorkspaceInfo } from '../types.ts';
@@ -48,11 +49,11 @@ export function externalTool(kind: 'diff' | 'merge', path: string, from: 'work' 
 
 // Line history -----------------------------------------------------------
 
-/** The commits that changed lines `a` to `b` of a file. */
-export function showLineHistory(path: string, a: number, b: number): void {
-  const [lo, hi] = a <= b ? [a, b] : [b, a];
-  repo.path = path;
-  repo.lines = [lo, hi];
+/** The commits that changed some lines of a file, counted in the version
+ * they were picked in. */
+export function showLineHistory(at: LineSpot): void {
+  repo.path = at.path;
+  repo.lines = at;
   repo.mode = 'file';
 }
 

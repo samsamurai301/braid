@@ -6,6 +6,7 @@ import { aiAgents, failure, RepoApi } from './api.ts';
 import { collapseKey, collapseParam, NO_COLLAPSE, parseCollapse, toggleCollapse, type Collapse } from './collapse.ts';
 import type { Values } from './dialogs.ts';
 import type { DialogSpec } from './dialogs.ts';
+import type { LineSpot } from './lines.ts';
 import { short, stopText } from './text.ts';
 import type {
   AiAgent,
@@ -113,8 +114,9 @@ class RepoStore {
   diffLayout = $state<'inline' | 'split'>(loadPref('braid.diff-layout') === 'split' ? 'split' : 'inline');
   ws = $state<Whitespace>('none');
   context = $state(3);
-  /** Line history: the lines of `path` whose commits file history shows. */
-  lines = $state<[number, number] | null>(null);
+  /** Line history: the lines whose commits file history shows, and the
+   * version they were counted in. */
+  lines = $state.raw<LineSpot | null>(null);
   /** The forge behind the repo, LFS, Git Flow and custom commands: null
    * until braidd answers (or when it can't). */
   forge = $state.raw<Forge | null>(null);

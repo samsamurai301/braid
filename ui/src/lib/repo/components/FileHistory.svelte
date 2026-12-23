@@ -7,7 +7,7 @@
   import { listMove } from '../keys.ts';
   import { showBlame } from '../menus.ts';
   import { repo } from '../store.svelte.ts';
-  import { plural, short } from '../text.ts';
+  import { plural, short, spotText } from '../text.ts';
   import type { DiffFile, History } from '../types.ts';
   import DiffView from './DiffView.svelte';
 
@@ -25,7 +25,9 @@
     const api = repo.api;
     const p = path;
     const lines = repo.lines;
-    void repo.version;
+    // Lines counted on disk or as staged stay the ones picked: editing the
+    // file since doesn't change which commits they came from.
+    if (!lines || (lines.rev !== 'WORK' && lines.rev !== 'INDEX')) void repo.version;
     if (!api) return;
     let gone = false;
     error = null;
@@ -76,10 +78,10 @@
   }
 </script>
 
-<section class="fh" aria-label={repo.lines ? `History of lines ${repo.lines[0]} to ${repo.lines[1]} of ${path}` : `History of ${path}`}>
+<section class="fh" aria-label={repo.lines ? `History of ${spotText(repo.lines)} of ${path}` : `History of ${path}`}>
   <header>
     {#if repo.lines}
-      <h2>History of lines {repo.lines[0]}–{repo.lines[1]} of <span class="mono">{path}</span></h2>
+      <h2>History of {spotText(repo.lines)} of <span class="mono">{path}</span></h2>
       <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (repo.lines = null)}>Whole file</button>
     {:else}
       <h2>History of <span class="mono">{path}</span></h2>
@@ -114,7 +116,9 @@
             </span>
           </li>
         {:else}
-          <li class="none" role="presentation">No commits touch this file.</li>
+          <li class="none" role="presentation">
+            {repo.lines ? 'No commit has these lines yet: they’re only in your local changes.' : 'No commits touch this file.'}
+          </li>
         {/each}
       </ul>
       <div class="right">

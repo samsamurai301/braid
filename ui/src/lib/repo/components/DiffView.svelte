@@ -26,10 +26,11 @@
   } from '../diff.ts';
   import { externalTool, filesName, openIn, showLineHistory } from '../extras.ts';
   import { typing } from '../keys.ts';
+  import { editorLine, pickedLines } from '../lines.ts';
   import { showBlame } from '../menus.ts';
   import { hunkTokens, langFor, layer, type Piece } from '../syntax.ts';
   import { repo, savePref } from '../store.svelte.ts';
-  import { linesLabel, plural, statusWord } from '../text.ts';
+  import { linesLabel, plural, spotText, statusWord } from '../text.ts';
   import type { DiffFile, DiffLine, Whitespace } from '../types.ts';
 
   let {
@@ -244,37 +245,19 @@
     return layer(t, spans);
   }
 
-  /** The lines picked (or the hunk under the cursor), as file line numbers
-   * on the newer side where they exist. */
-  function lineRange(): [number, number] | null {
-    const list: [number, number][] = pairs.length ? pairs : (() => {
-      const h = cursor?.[0] ?? hunkAt;
-      return h >= 0 && file.hunks[h] ? hunkPairs(file, h) : [];
-    })();
-    const nums: number[] = [];
-    for (const [h, i] of list) {
-      const l = file.hunks[h]?.lines[i];
-      const n = l?.n ?? l?.o;
-      if (n) nums.push(n);
-    }
-    if (!nums.length) {
-      const h = file.hunks[cursor?.[0] ?? hunkAt];
-      return h ? [h.new_start, Math.max(h.new_start, h.new_start + h.new_lines - 1)] : null;
-    }
-    return [Math.min(...nums), Math.max(...nums)];
-  }
-
   function moreMenu(at: HTMLElement): void {
-    const range = lineRange();
+    const hunk = cursor?.[0] ?? hunkAt;
+    const spot = pickedLines(file, pairs, hunk, oldRev, newRev);
+    const line = editorLine(file, pairs, hunk);
     const shaRev = newRev && newRev !== 'WORK' && newRev !== 'INDEX' ? newRev : null;
     const items = [
-      { label: range ? `Open in editor at line ${range[0]}` : 'Open in editor', run: () => void openIn('editor', file.path, range?.[0] ?? null) },
+      { label: line ? `Open in editor at line ${line}` : 'Open in editor', run: () => void openIn('editor', file.path, line) },
       { label: `Show in ${filesName()}`, run: () => void openIn('files', file.path) },
       { label: 'Blame', run: () => showBlame(file.path, shaRev) },
       {
-        label: range ? `History of lines ${range[0]}–${range[1]}` : 'History of these lines',
-        disabled: !range,
-        run: () => range && showLineHistory(file.path, range[0], range[1]),
+        label: spot ? `History of ${spotText(spot)}` : 'History of these lines',
+        disabled: !spot,
+        run: () => spot && showLineHistory(spot),
       },
     ];
     if (side || shaRev) {

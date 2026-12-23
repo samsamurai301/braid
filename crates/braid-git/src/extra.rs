@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
-use crate::log::{LogCommit, parse_log_records};
+use crate::history::unquote_c;
+use crate::log::{FileCommit, parse_record};
 use crate::ops::Outcome;
 use crate::run::{Exec, Live};
 use crate::{Error, Repo, Result, split_z};
@@ -136,14 +137,17 @@ impl Repo {
     }
 
     /// The commits that changed lines `start` to `end` of `path`, newest
-    /// first (`git log -L`).
+    /// first (`git log -L`), with its path at each. The numbers count in
+    /// the file as it is at `at`: a revision, `WORK` for the working tree or
+    /// `INDEX` for what's staged. Lines of those two that no commit has yet
+    /// have no history; changed ones have that of the lines they replace.
     pub fn line_history(
         &self,
         path: &str,
-        start: u32,
-        end: u32,
+        (start, end): (u32, u32),
+        at: &str,
         limit: usize,
-    ) -> Result<Vec<LogCommit>> {
+    ) -> Result<Vec<FileCommit>> {
         if start == 0 || end < start {
             return Err(Error::Invalid(
                 "Choose lines from the first to the last.".into(),
@@ -152,19 +156,91 @@ impl Repo {
         if path.is_empty() || path.starts_with('-') {
             return Err(Error::Invalid(format!("{path} isn't a file in the repo.")));
         }
+        let (sha, path, start, end) = match at {
+            "WORK" | "INDEX" => match self.committed_lines(path, (start, end), at == "INDEX")? {
+                Some((was, a, b)) => (self.commit_sha("HEAD")?, was, a, b),
+                None => return Ok(Vec::new()),
+            },
+            rev => (self.commit_sha(rev)?, path.to_string(), start, end),
+        };
         let range = format!("-L{start},{end}:{path}");
         let max = format!("--max-count={limit}");
         let out = self.run(&[
+            "-c",
+            "core.quotePath=false",
             "log",
-            "-z",
-            "--no-patch",
+            "--patch",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "--decorate=full",
             "--no-notes",
-            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D",
+            "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D",
             &max,
             &range,
+            &sha,
         ])?;
-        Ok(parse_log_records(&out))
+        let text = format!("\n{}", String::from_utf8_lossy(&out));
+        Ok(text
+            .split("\n\u{1e}")
+            .filter_map(|rec| {
+                let (head, patch) = rec.split_once('\n').unwrap_or((rec, ""));
+                let commit = parse_record(head)?;
+                let named = patch
+                    .lines()
+                    .take_while(|l| !l.starts_with("@@"))
+                    .find_map(|l| l.strip_prefix("+++ "))
+                    .map(|p| unquote_c(p.trim_end_matches('\t')));
+                Some(FileCommit {
+                    commit,
+                    path: named
+                        .as_deref()
+                        .and_then(|p| p.strip_prefix("b/"))
+                        .unwrap_or(&path)
+                        .to_string(),
+                })
+            })
+            .collect())
+    }
+
+    /// Where lines of an uncommitted version of `path` are at HEAD: its path
+    /// there, the first and the last. None when no commit has them.
+    fn committed_lines(
+        &self,
+        path: &str,
+        (start, end): (u32, u32),
+        staged: bool,
+    ) -> Result<Option<(String, u32, u32)>> {
+        let was = self
+            .status()?
+            .files
+            .into_iter()
+            .find(|f| f.path == path)
+            .and_then(|f| f.orig)
+            .unwrap_or_else(|| path.to_string());
+        if self.head()?.sha.is_none() || !self.exists_at("HEAD", &was)? {
+            return Ok(None);
+        }
+        let old = format!("HEAD:{was}");
+        let index = format!(":{path}");
+        let mut args = vec![
+            "diff",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            &old,
+        ];
+        if staged {
+            args.push(&index);
+        } else {
+            args.extend(["--", path]);
+        }
+        let out = self.run(&args)?;
+        let text = String::from_utf8_lossy(&out);
+        let hunks: Vec<[u32; 4]> = text.lines().filter_map(hunk_numbers).collect();
+        Ok(old_range(&hunks, start, end).map(|(a, b)| (was, a, b)))
     }
 
     /// Branches merged into `into` (not `into` itself or the current one),
@@ -320,5 +396,72 @@ impl Repo {
             conflicts: Vec::new(),
             sha: self.head()?.sha,
         })
+    }
+}
+
+/// `@@ -a,b +c,d @@` as [a, b, c, d]; a count left out is 1.
+fn hunk_numbers(line: &str) -> Option<[u32; 4]> {
+    let mut parts = line.strip_prefix("@@ -")?.split(' ');
+    let pair = |p: &str| -> Option<(u32, u32)> {
+        match p.split_once(',') {
+            Some((a, n)) => Some((a.parse().ok()?, n.parse().ok()?)),
+            None => Some((p.parse().ok()?, 1)),
+        }
+    };
+    let (a, b) = pair(parts.next()?)?;
+    let (c, d) = pair(parts.next()?.strip_prefix('+')?)?;
+    Some([a, b, c, d])
+}
+
+/// The old lines that new lines `start` to `end` were, given a diff's hunks
+/// without context. A changed line counts as every line its hunk replaced.
+fn old_range(hunks: &[[u32; 4]], start: u32, end: u32) -> Option<(u32, u32)> {
+    let mut range: Option<(u32, u32)> = None;
+    let mut take = |a: u32, b: u32| {
+        range = Some(range.map_or((a, b), |(x, y)| (x.min(a), y.max(b))));
+    };
+    // The first line after the last hunk seen, on both sides.
+    let (mut new, mut old) = (1u32, 1u32);
+    for [a, removed, c, added] in hunks.iter().copied() {
+        // With nothing on a side, git names the line before it.
+        let was = if removed == 0 { a + 1 } else { a };
+        let from = if added == 0 { c + 1 } else { c };
+        if start < from && end >= new {
+            let (x, y) = (start.max(new), end.min(from - 1));
+            if x <= y {
+                take(old + (x - new), old + (y - new));
+            }
+        }
+        if added > 0 && removed > 0 && start < from + added && end >= from {
+            take(was, was + removed - 1);
+        }
+        (new, old) = (from + added, was + removed);
+    }
+    if end >= new {
+        take(old + (start.max(new) - new), old + (end - new));
+    }
+    range
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_go_back_through_a_diff() {
+        // Two lines put on top, old line 3 changed into two, old line 5 gone.
+        let hunks: Vec<[u32; 4]> = ["@@ -0,0 +1,2 @@", "@@ -3 +5,2 @@ fn", "@@ -5 +7,0 @@"]
+            .iter()
+            .filter_map(|h| hunk_numbers(h))
+            .collect();
+        assert_eq!(hunks, [[0, 0, 1, 2], [3, 1, 5, 2], [5, 1, 7, 0]]);
+        assert_eq!(old_range(&hunks, 1, 2), None, "new lines");
+        assert_eq!(old_range(&hunks, 3, 3), Some((1, 1)));
+        assert_eq!(old_range(&hunks, 2, 4), Some((1, 2)));
+        assert_eq!(old_range(&hunks, 6, 6), Some((3, 3)), "a changed line");
+        assert_eq!(old_range(&hunks, 7, 7), Some((4, 4)));
+        assert_eq!(old_range(&hunks, 7, 8), Some((4, 6)), "across the gap");
+        assert_eq!(old_range(&hunks, 8, 9), Some((6, 7)));
+        assert_eq!(old_range(&[], 2, 3), Some((2, 3)), "nothing changed");
     }
 }

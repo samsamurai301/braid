@@ -3,6 +3,7 @@
 // worktree, ?wt=<path>.
 
 import { api, ApiError, currentToken } from '../api.ts';
+import type { LineSpot } from './lines.ts';
 import type {
   Activity,
   AgentId,
@@ -137,9 +138,9 @@ export class RepoApi {
     return this.get('blame', { path, rev });
   }
   /** A file's history, or with `lines` the commits that changed those
-   * lines (`git log -L`). */
-  history(path: string, limit = 300, lines: [number, number] | null = null): Promise<History> {
-    return this.get('history', { path, limit, lines: lines ? `${lines[0]},${lines[1]}` : null });
+   * lines of it, as counted in `lines.rev`. */
+  history(path: string, limit = 300, lines: LineSpot | null = null): Promise<History> {
+    return this.get('history', { path, limit, lines: lines ? `${lines.from},${lines.to}` : null, rev: lines?.rev });
   }
   lfs(): Promise<Lfs> {
     return this.get('lfs');
