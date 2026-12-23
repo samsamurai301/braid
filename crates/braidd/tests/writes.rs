@@ -318,3 +318,35 @@ async fn a_delete_git_does_only_in_part_says_so_and_can_be_undone() {
     d.undo("Delete 2 branches").await;
     assert_eq!(d.at("free"), Some(free));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_is_unstaged_and_stashed_whole() {
+    let d = Daemon::start().await;
+    d.commit("old name.txt", "one\ntwo\nthree\nfour\n", "a file");
+    d.commit("other.txt", "other\n", "another");
+    d.git(&["mv", "old name.txt", "new.txt"]);
+    d.write("other.txt", "changed\n");
+    d.git(&["add", "other.txt"]);
+
+    // As the UI sends it: the file's name now.
+    d.ok("unstage", json!({ "paths": ["new.txt"] })).await;
+    let counts = d.get("state").await["counts"].clone();
+    assert_eq!(
+        counts["staged"],
+        1,
+        "only other.txt is still staged: {}",
+        d.dirt()
+    );
+    assert_eq!(d.git(&["diff", "--cached", "--name-only"]), "other.txt");
+
+    d.ok("stage", json!({ "paths": ["old name.txt", "new.txt"] }))
+        .await;
+    d.write("new.txt", "one\ntwo\nthree\nfour\nfive\n");
+    d.ok(
+        "stash/push",
+        json!({ "message": "the rename", "paths": ["new.txt"] }),
+    )
+    .await;
+    assert_eq!(d.read("old name.txt"), "one\ntwo\nthree\nfour\n");
+    assert_eq!(d.dirt(), "M  other.txt");
+}

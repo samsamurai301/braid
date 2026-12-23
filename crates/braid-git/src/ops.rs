@@ -213,6 +213,11 @@ impl Repo {
         } else {
             vec!["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"]
         };
+        let paths: Vec<String> = self
+            .old_names(paths)?
+            .into_iter()
+            .chain(paths.to_vec())
+            .collect();
         if all {
             args.push(".");
         } else {
@@ -220,6 +225,22 @@ impl Repo {
         }
         let out = self.write_checked(&args, None, live)?;
         self.done(out)
+    }
+
+    /// The old names of the staged renames among `paths`. To git a rename is
+    /// two changes, a deletion and a new file, so what's done to one path is
+    /// done to both.
+    fn old_names(&self, paths: &[String]) -> Result<Vec<String>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .status()?
+            .files
+            .into_iter()
+            .filter(|f| f.index == 'R' && paths.contains(&f.path))
+            .filter_map(|f| f.orig)
+            .collect())
     }
 
     /// Saves the working-tree content of `paths` as blobs, so a discard
@@ -990,8 +1011,22 @@ impl Repo {
             args.push("--keep-index");
         }
         args.push("--");
-        args.extend(opts.paths.iter().map(String::as_str));
-        let out = self.write_checked(&args, None, live)?;
+        // git stashes paths it finds in the index, where a staged deletion
+        // isn't: the old name of a rename goes back there first.
+        let olds = self.old_names(&opts.paths)?;
+        if !olds.is_empty() {
+            let mut back = vec!["restore", "--staged", "--"];
+            back.extend(olds.iter().map(String::as_str));
+            self.write_checked(&back, None, live)?;
+        }
+        args.extend(opts.paths.iter().chain(&olds).map(String::as_str));
+        let out = self.write_checked(&args, None, live);
+        if out.is_err() && !olds.is_empty() {
+            let mut again = vec!["rm", "--cached", "-q", "--ignore-unmatch", "--"];
+            again.extend(olds.iter().map(String::as_str));
+            self.write_checked(&again, None, Live::quiet())?;
+        }
+        let out = out?;
         self.done(out)
     }
 

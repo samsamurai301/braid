@@ -16,7 +16,7 @@ Faults first. A1 can lose work.
 - [x] **A6** Line history runs at HEAD with line numbers from another revision, so it can show the wrong lines. (tests: `line_history_reads_the_lines_where_they_were_picked` in `crates/braidd/tests/writes.rs`; "are counted in the newer version, never mixed with the older" in `ui/tests/repo-actions.test.ts`)
 - [x] **A7** Pushing a branch you're not on ignores its upstream and quietly retargets it. (test: "of a branch you’re not on goes to the branch it tracks" in `ui/tests/repo-menus.test.ts`)
 - [x] **A8** "Clean up branches" can delete some branches, fail on the rest, and record nothing to undo. (tests: `branches_are_deleted_together_or_not_at_all` and `a_delete_git_does_only_in_part_says_so_and_can_be_undone` in `crates/braidd/tests/writes.rs`; "cleaning up deletes nothing until each unmerged one is decided" in `ui/tests/repo-menus.test.ts`)
-- [ ] **A9** Unstaging a rename leaves the old path's deletion staged.
+- [x] **A9** Unstaging a rename leaves the old path's deletion staged. (test: `a_rename_is_unstaged_and_stashed_whole` in `crates/braidd/tests/writes.rs`)
 - [ ] **A10** The external diff or merge tool holds the checkout's write lock until it is closed.
 - [ ] **A11** Cancel in a dialog closes it while git keeps running.
 - [ ] **A12** Smaller: the interactive rebase button is disabled for a valid plain rebase; the merge dialog offers squash with "never fast-forward", which git refuses; renaming a stash drops it before storing it again.
