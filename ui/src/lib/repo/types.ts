@@ -364,7 +364,10 @@ export interface Activity {
   repo: string;
   title: string;
   /** The git command line. */
+  /** The commands it ran, one a line; empty until the first starts. */
   command: string;
+  /** Whether cancel stops it. */
+  can_cancel: boolean;
   state: 'running' | 'ok' | 'failed' | 'cancelled';
   /** Unix milliseconds. */
   started: number;

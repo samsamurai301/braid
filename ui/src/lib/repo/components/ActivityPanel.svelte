@@ -80,7 +80,11 @@
           <span class="title">{a.title}</span>
           <span class="bd-badge {b.cls}">{b.text}</span>
         </div>
-        <code class="cmd">{a.command}</code>
+        {#if a.command}
+          <code class="cmd">{a.command}</code>
+        {:else if a.state !== 'running'}
+          <span class="cmd">No git command ran.</span>
+        {/if}
         {#if a.state === 'running' && a.progress !== null}
           <progress max="1" value={a.progress} aria-label="{a.title} progress"></progress>
         {/if}
@@ -99,7 +103,7 @@
               }}>{shown(a) ? 'Hide output' : 'Show output'}</button
             >
           {/if}
-          {#if a.state === 'running'}
+          {#if a.state === 'running' && a.can_cancel}
             <button class="bd-btn bd-btn--sm bd-btn--danger" onclick={() => void cancel(a)}>Cancel</button>
           {/if}
         </div>
@@ -171,6 +175,7 @@
   .cmd {
     font: var(--code-sm);
     color: var(--ink-muted);
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   progress {

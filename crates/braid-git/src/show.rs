@@ -314,14 +314,14 @@ impl Repo {
         match new {
             Some(n) => {
                 let old = old.unwrap_or(ZERO);
-                self.run(&["update-ref", "-m", msg, refname, n, old])?;
+                self.run_noted(&["update-ref", "-m", msg, refname, n, old])?;
             }
             None => {
                 let mut args = vec!["update-ref", "-m", msg, "-d", refname];
                 if let Some(o) = old {
                     args.push(o);
                 }
-                self.run(&args)?;
+                self.run_noted(&args)?;
             }
         }
         Ok(())

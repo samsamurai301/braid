@@ -1397,7 +1397,6 @@ pub async fn clone(State(app): State<Arc<AppState>>, Json(b): Json<CloneIn>) -> 
         &ws,
         "",
         &format!("Clone {}", b.url.trim()),
-        "git clone",
     );
     let worker = act.clone();
     let url = b.url.trim().to_string();
@@ -1408,7 +1407,7 @@ pub async fn clone(State(app): State<Arc<AppState>>, Json(b): Json<CloneIn>) -> 
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        braid_git::remote::clone(&url, &into, name.as_deref(), live)
+        worker.watch(|| braid_git::remote::clone(&url, &into, name.as_deref(), live))
     })
     .await;
     let id = act.id();

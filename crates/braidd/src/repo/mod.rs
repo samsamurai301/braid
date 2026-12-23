@@ -389,6 +389,8 @@ pub fn friendly(stderr: &str) -> String {
 /// What a write is, for the activity panel and undo.
 pub struct Write {
     pub title: String,
+    /// The kind of command. The panel shows the commands that really ran
+    /// instead, and this only for a write Braid does itself (`edit …`).
     pub command: String,
     pub plan: undo::Plan,
 }
@@ -415,7 +417,7 @@ where
     let act = app
         .repos
         .activities
-        .start(&app.repos.events, &t.ws, &t.repo, &w.title, &w.command);
+        .start(&app.repos.events, &t.ws, &t.repo, &w.title);
     let worker = act.clone();
     let at = t.at.clone();
     let plan = w.plan.clone();
@@ -427,7 +429,7 @@ where
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        let out = f(&repo, live)?;
+        let out = worker.watch(|| f(&repo, live))?;
         let action = if out.ok {
             undo::after(&repo, &plan, before)
         } else {
@@ -440,6 +442,9 @@ where
     let id = act.id();
     match done {
         Ok(Ok((out, action))) => {
+            if w.command.starts_with("edit ") && act.snapshot().command.is_empty() {
+                act.ran(&w.command);
+            }
             act.finish(if out.ok { "ok" } else { "failed" }, Some(&out.output));
             let undo = action.map(|a| app.repos.undo.push(&t.at, &w.title, a));
             Json(WriteOut {

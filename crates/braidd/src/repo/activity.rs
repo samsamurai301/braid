@@ -19,6 +19,8 @@ const OUTPUT_MAX: usize = 16 * 1024;
 const KEEP: usize = 100;
 /// At most one frame per activity this often while it runs.
 const FRAME_EVERY: Duration = Duration::from_millis(200);
+/// Commands listed per activity.
+const COMMANDS_MAX: usize = 40;
 
 pub struct Act {
     pub cancel: AtomicBool,
@@ -36,8 +38,33 @@ impl Act {
         lock(&self.wire).clone()
     }
 
+    /// A command it is about to run.
+    pub fn ran(&self, command: &str) {
+        let w = {
+            let mut w = lock(&self.wire);
+            match w.command.lines().count() {
+                0 => w.command = command.to_string(),
+                n if n < COMMANDS_MAX => {
+                    w.command.push('\n');
+                    w.command.push_str(command);
+                }
+                COMMANDS_MAX => w.command.push_str("\n…"),
+                _ => return,
+            }
+            w.clone()
+        };
+        let _ = self.events.send(RepoEvent::Activity(w));
+    }
+
+    /// Runs `f` on this thread, listing the commands it runs.
+    pub fn watch<T>(self: &Arc<Self>, f: impl FnOnce() -> T) -> T {
+        let act = self.clone();
+        braid_git::run::watch_commands(move |c| act.ran(c), f)
+    }
+
     /// One line (or progress update) of output.
     pub fn line(&self, line: &str) {
+        let line = &braid_git::run::redact(line);
         let send = {
             let mut w = lock(&self.wire);
             if let Some(p) = progress(line) {
@@ -79,6 +106,7 @@ impl Act {
             if w.output.is_empty()
                 && let Some(o) = output
             {
+                let o = &braid_git::run::redact(o);
                 let start = o.len().saturating_sub(OUTPUT_MAX);
                 let mut start = start;
                 while !o.is_char_boundary(start) {
@@ -113,20 +141,43 @@ pub struct Activities {
 }
 
 impl Activities {
+    /// Starts one that cancel stops: its worker reads [`Act::cancel`].
     pub fn start(
         &self,
         events: &broadcast::Sender<RepoEvent>,
         ws: &str,
         repo: &str,
         title: &str,
-        command: &str,
+    ) -> Arc<Act> {
+        self.begin(events, ws, repo, title, true)
+    }
+
+    /// Starts one that runs to its end.
+    pub fn start_fixed(
+        &self,
+        events: &broadcast::Sender<RepoEvent>,
+        ws: &str,
+        repo: &str,
+        title: &str,
+    ) -> Arc<Act> {
+        self.begin(events, ws, repo, title, false)
+    }
+
+    fn begin(
+        &self,
+        events: &broadcast::Sender<RepoEvent>,
+        ws: &str,
+        repo: &str,
+        title: &str,
+        can_cancel: bool,
     ) -> Arc<Act> {
         let wire = WireActivity {
             id: ulid::Ulid::new().to_string(),
             ws: ws.to_string(),
             repo: repo.to_string(),
-            title: title.to_string(),
-            command: command.to_string(),
+            title: braid_git::run::redact(title),
+            command: String::new(),
+            can_cancel,
             state: "running".into(),
             started: crate::agents::now_ms(),
             ended: None,
@@ -164,7 +215,8 @@ impl Activities {
         let Some(a) = list.iter().find(|a| a.id() == id) else {
             return false;
         };
-        if a.snapshot().state != "running" {
+        let w = a.snapshot();
+        if w.state != "running" || !w.can_cancel {
             return false;
         }
         a.cancel.store(true, Ordering::Relaxed);
@@ -187,7 +239,7 @@ mod tests {
     fn output_keeps_the_tail_and_frames_are_throttled() {
         let (tx, mut rx) = broadcast::channel(16);
         let acts = Activities::default();
-        let a = acts.start(&tx, "w", "r", "Fetch", "git fetch");
+        let a = acts.start(&tx, "w", "r", "Fetch");
         assert!(rx.try_recv().is_ok(), "start sends a frame");
         for i in 0..2000 {
             a.line(&format!("line {i} {}", "x".repeat(20)));
@@ -203,6 +255,8 @@ mod tests {
             "an ended activity can't be cancelled"
         );
         assert_eq!(acts.list("w").len(), 1);
+        let fixed = acts.start_fixed(&tx, "w", "r", "Remove worktree");
+        assert!(!acts.cancel(&fixed.id()), "it runs to its end");
         assert!(acts.list("other").is_empty());
     }
 }

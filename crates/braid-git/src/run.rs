@@ -2,8 +2,10 @@
 //! the exit code as data, since a merge that stops on conflicts hasn't
 //! failed. Reads keep using the simpler runners in `lib.rs`.
 
+use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::process::Stdio;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -71,10 +73,113 @@ pub struct Exec<'a> {
     pub live: Live<'a>,
 }
 
+type Seen = Rc<dyn Fn(&str)>;
+
+thread_local! {
+    /// Who hears about the commands this thread runs.
+    static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
+}
+
+/// Runs `f`, telling `seen` each command that changes something just before
+/// it starts, written as a person would type it. Reads aren't told. A write
+/// runs its commands on one thread, so this needs no help from the
+/// functions in between.
+pub fn watch_commands<T>(seen: impl Fn(&str) + 'static, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Seen>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            SEEN.with(|s| *s.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(SEEN.with(|s| s.borrow_mut().replace(Rc::new(seen))));
+    f()
+}
+
+/// Tells whoever is watching that a command is about to run.
+pub(crate) fn note(program: &str, args: &[&str]) {
+    if let Some(seen) = SEEN.with(|s| s.borrow().clone()) {
+        seen(&command_line(program, args));
+    }
+}
+
+/// Longer arguments (a pull request's text) and lists of paths are cut.
+const ARG_MAX: usize = 200;
+const LINE_MAX: usize = 2000;
+
+fn command_line(program: &str, args: &[&str]) -> String {
+    let name = std::path::Path::new(program)
+        .file_name()
+        .map_or(program.into(), |n| n.to_string_lossy());
+    // `sh -c` is how Braid runs a command the person wrote: show theirs.
+    if let ("sh", ["-c", script]) = (name.as_ref(), args) {
+        return redact(script);
+    }
+    let mut out = name.into_owned();
+    for (i, a) in args.iter().enumerate() {
+        if out.len() > LINE_MAX {
+            out.push_str(&format!(" … and {} more", args.len() - i));
+            break;
+        }
+        out.push(' ');
+        out.push_str(&quoted(&redact(a)));
+    }
+    out
+}
+
+fn quoted(arg: &str) -> String {
+    let short = match arg.char_indices().nth(ARG_MAX) {
+        Some((cut, _)) => format!("{}…", &arg[..cut]),
+        None => arg.to_string(),
+    };
+    let plain = |c: char| c.is_alphanumeric() || "-_./:=@%+,^~{}…".contains(c);
+    if !short.is_empty() && short.chars().all(plain) {
+        short
+    } else {
+        format!("'{}'", short.replace('\'', "'\\''"))
+    }
+}
+
+/// `text` with the password of every `scheme://user:password@host` hidden.
+pub fn redact(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (before, after) = rest.split_at(i + 3);
+        out.push_str(before);
+        let end = after
+            .find(|c: char| c == '/' || c.is_whitespace() || c == '\'' || c == '"')
+            .unwrap_or(after.len());
+        rest = match after[..end].rfind('@') {
+            Some(at) => {
+                match after[..at].split_once(':') {
+                    Some((user, _)) => out.push_str(&format!("{user}:***")),
+                    // A lone token, as `https://<token>@host` takes one.
+                    None if before.ends_with("http://") || before.ends_with("https://") => {
+                        out.push_str("***");
+                    }
+                    None => out.push_str(&after[..at]),
+                }
+                &after[at..]
+            }
+            None => after,
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
 impl Repo {
+    /// A short write with nothing to say while it runs.
+    pub(crate) fn run_noted(&self, args: &[&str]) -> Result<Vec<u8>> {
+        note("git", args);
+        self.run(args)
+    }
+
     /// Runs git with live output and cancel. A non-zero exit is returned as
     /// data, not an error; use [`Output::check`] where it is one.
     pub fn exec(&self, args: &[&str], opts: Exec<'_>) -> Result<Output> {
+        note("git", args);
         exec_command(self.command(args), opts)
     }
 
@@ -101,6 +206,7 @@ pub fn run_program(
     dir: &std::path::Path,
     opts: Exec<'_>,
 ) -> Result<Output> {
+    note(program, args);
     let mut cmd = std::process::Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -282,6 +388,42 @@ mod tests {
         .unwrap();
         assert_eq!(out.code, 3);
         assert_eq!(out.out(), "hello world");
+    }
+
+    #[test]
+    fn commands_are_told_as_a_person_would_type_them() {
+        assert_eq!(
+            command_line("git", &["commit", "-m", "fix it", "--", "src/a b.ts"]),
+            "git commit -m 'fix it' -- 'src/a b.ts'"
+        );
+        assert_eq!(command_line("git", &["tag", "it's"]), "git tag 'it'\\''s'");
+        assert_eq!(command_line("/opt/bin/gh", &["pr", "list"]), "gh pr list");
+        assert_eq!(
+            command_line("sh", &["-c", "pnpm i && make"]),
+            "pnpm i && make"
+        );
+        let many: Vec<&str> = std::iter::repeat_n("src/some/long/file/name.ts", 500).collect();
+        let line = command_line("git", &many);
+        assert!(line.len() < LINE_MAX + 100, "{}", line.len());
+        assert!(line.ends_with(" more"), "{line}");
+    }
+
+    #[test]
+    fn passwords_in_urls_are_hidden() {
+        assert_eq!(
+            redact("clone https://sam:s3cret@x.dev/a.git into b"),
+            "clone https://sam:***@x.dev/a.git into b"
+        );
+        assert_eq!(
+            redact("https://ghp_abc@github.com/a"),
+            "https://***@github.com/a"
+        );
+        assert_eq!(redact("ssh://git@host/a"), "ssh://git@host/a");
+        assert_eq!(
+            redact("https://x.dev/@scope/a:b"),
+            "https://x.dev/@scope/a:b"
+        );
+        assert_eq!(redact("git@github.com:a/b.git"), "git@github.com:a/b.git");
     }
 
     #[test]

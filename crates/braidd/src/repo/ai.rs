@@ -129,32 +129,25 @@ async fn ask(
         );
     };
     let bin = bin.display().to_string();
-    let act = app.repos.activities.start(
-        &app.repos.events,
-        ws,
-        repo,
-        &title,
-        &format!("{agent} (prompt on stdin)"),
-    );
+    let act = app
+        .repos
+        .activities
+        .start(&app.repos.events, ws, repo, &title);
     let worker = act.clone();
     let done = tokio::task::spawn_blocking(move || {
         let line = |l: &str| worker.line(l);
         let env = [("BRAID_NO_CAPTURE", "1"), ("NO_COLOR", "1")];
         let attempt = |plain: bool| -> braid_git::Result<braid_git::run::Output> {
             let args = agent_args(&agent, plain).unwrap_or_default();
-            run_program(
-                &bin,
-                &args,
-                &at,
-                Exec {
-                    input: Some(prompt.as_bytes()),
-                    env: &env,
-                    live: Live {
-                        line: Some(&line),
-                        cancel: Some(&worker.cancel),
-                    },
+            let exec = Exec {
+                input: Some(prompt.as_bytes()),
+                env: &env,
+                live: Live {
+                    line: Some(&line),
+                    cancel: Some(&worker.cancel),
                 },
-            )
+            };
+            worker.watch(|| run_program(&bin, &args, &at, exec))
         };
         let mut out = attempt(false)?;
         let refused = |t: &str| {

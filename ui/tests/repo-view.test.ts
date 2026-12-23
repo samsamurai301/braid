@@ -8,7 +8,8 @@ import RepoView from '../src/lib/repo/RepoView.svelte';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import { Tabs } from '../src/lib/repo/tabs.svelte.ts';
 import { tabInfo } from '../src/lib/repo/text.ts';
-import type { DiffFile, DiffLine, RepoBrief } from '../src/lib/repo/types.ts';
+import ActivityPanel from '../src/lib/repo/components/ActivityPanel.svelte';
+import type { Activity, DiffFile, DiffLine, RepoBrief } from '../src/lib/repo/types.ts';
 
 const line = (k: DiffLine['k'], t: string, o: number | null, n: number | null): DiffLine => ({ k, t, o, n });
 
@@ -126,5 +127,22 @@ describe('repo tabs', () => {
     const tab = body.slice(body.indexOf('id="tab-api"'), body.indexOf('</button>', body.indexOf('id="tab-api"')));
     expect(text(tab)).toContain('feat/x , 3 uncommitted changes');
     expect(tab).toContain('title="3 uncommitted changes"');
+  });
+});
+
+describe('git activity', () => {
+  const activity = (over: Partial<Activity>): Activity => ({
+    id: 'a', ws: 'w', repo: 'web', title: 'Fetch', command: 'git fetch origin', can_cancel: true, state: 'running', started: 0, ended: null, progress: null, output: '', ...over,
+  });
+
+  it('lists the commands that ran, and cancels only what can stop', () => {
+    app.activities = [activity({})];
+    expect(text(render(ActivityPanel).body)).toContain('git fetch origin');
+    expect(render(ActivityPanel).body).toContain('Cancel</button>');
+    app.activities = [activity({ title: 'Remove worktree x', command: 'git worktree remove -- /x', can_cancel: false })];
+    expect(render(ActivityPanel).body).not.toContain('Cancel</button>');
+    app.activities = [activity({ state: 'failed', command: '' })];
+    expect(text(render(ActivityPanel).body)).toContain('No git command ran.');
+    app.activities = [];
   });
 });

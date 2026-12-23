@@ -1010,3 +1010,84 @@ async fn every_repo_of_the_workspace_reports_its_branch_and_changes() {
     let (status, _) = d.call("GET", "/v1/repos/nope", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// The activity panel's rows, oldest first: title, state and commands.
+async fn activities(d: &Daemon) -> Vec<(String, String, String)> {
+    let (_, acts) = d
+        .call("GET", &format!("/v1/activity?ws={}", d.ws), None)
+        .await;
+    acts.as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .map(|a| {
+            let s = |k: &str| a[k].as_str().unwrap().to_string();
+            (s("title"), s("state"), s("command"))
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn activities_show_the_commands_that_ran() {
+    let d = Daemon::start().await;
+    std::fs::write(d.web.join("src/cart.ts"), "a\nsomething else\nc\n").unwrap();
+    d.ok("stage", json!({ "paths": ["src/cart.ts"] })).await;
+    d.ok("commit", json!({ "message": "Say B" })).await;
+    d.ok(
+        "branch/create",
+        json!({ "name": "feat/x", "at": "HEAD", "checkout": true }),
+    )
+    .await;
+    let (status, _) = d.post("merge", json!({ "rev": "no such branch" })).await;
+    assert_ne!(status, StatusCode::OK);
+    d.ok("ignore", json!({ "pattern": "dist/" })).await;
+    let from = d.web.display().to_string();
+    let (status, v) = d
+        .call(
+            "POST",
+            "/v1/clone",
+            Some(json!({ "url": from, "into": d.web.parent().unwrap().display().to_string(), "name": "copy", "ws": d.ws })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let new = d.web.parent().unwrap().join("fresh");
+    let (status, v) = d
+        .call(
+            "POST",
+            "/v1/init",
+            Some(json!({ "path": new.display().to_string(), "ws": d.ws })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+
+    let seen = activities(&d).await;
+    let commands: Vec<&str> = seen.iter().map(|a| a.2.as_str()).collect();
+    assert_eq!(commands[0], "git add -A -- src/cart.ts");
+    assert!(commands[1].starts_with("git commit "), "{}", commands[1]);
+    assert_eq!(
+        commands[2],
+        format!("git switch --no-track -c feat/x {}", v_sha(&d))
+    );
+    assert_eq!(
+        (seen[3].1.as_str(), commands[3]),
+        ("failed", ""),
+        "nothing ran"
+    );
+    assert_eq!(commands[4], "edit .gitignore");
+    assert_eq!(commands[5], format!("git clone --progress -- {from} copy"));
+    assert_eq!(
+        seen[6].0,
+        format!("Create a repository in {}", new.display())
+    );
+    assert_eq!((seen[6].1.as_str(), commands[6]), ("ok", "git init -q"));
+}
+
+fn v_sha(d: &Daemon) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&d.web)
+        .args(["rev-parse", "feat/x"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}

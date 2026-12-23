@@ -621,7 +621,8 @@ interface Step { sha: string; action: StepAction; message?: string }
 // GET /v1/activity?ws=     and stream frame { t: 'activity', ws, activity }
 interface Activity {
   id: string; ws: string; repo: string; title: string;
-  command: string;                    // the git command line, for the activity panel
+  command: string;                    // the commands that ran, one a line, passwords in URLs hidden
+  can_cancel: boolean;                // removing a worktree runs to its end, a clone can be stopped
   state: 'running' | 'ok' | 'failed' | 'cancelled';
   started: number; ended: number | null;   // Unix ms
   progress: number | null;            // 0..1 from git's progress lines

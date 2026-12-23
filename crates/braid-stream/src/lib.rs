@@ -165,8 +165,12 @@ pub struct WireActivity {
     pub repo: String,
     /// What it does, in words: "Push main to origin".
     pub title: String,
-    /// The git command line.
+    /// The commands it ran, one a line, as a person would type them; empty
+    /// until the first one starts.
     pub command: String,
+    /// Whether cancel stops it: a clone can be, removing a worktree can't.
+    #[serde(default)]
+    pub can_cancel: bool,
     /// `running`, `ok`, `failed` or `cancelled`.
     pub state: String,
     /// Unix milliseconds.

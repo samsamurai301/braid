@@ -573,10 +573,19 @@ pub async fn init(State(app): State<Arc<AppState>>, Json(b): Json<InitIn>) -> Re
             "That folder is already a repository.",
         );
     }
-    let p = path.clone();
-    let made = tokio::task::spawn_blocking(move || braid_git::remote::init(&p)).await;
+    let act = app.repos.activities.start_fixed(
+        &app.repos.events,
+        b.ws.as_deref().unwrap_or_default(),
+        "",
+        &format!("Create a repository in {}", path.display()),
+    );
+    let (p, worker) = (path.clone(), act.clone());
+    let made =
+        tokio::task::spawn_blocking(move || worker.watch(|| braid_git::remote::init(&p))).await;
+    let id = act.id();
     match made {
         Ok(Ok(())) => {
+            act.finish("ok", None);
             let path = path.canonicalize().unwrap_or(path);
             let added = match b.ws {
                 Some(ws) => super::writes::add_to_workspace(&app, &ws, &path).await,
@@ -585,8 +594,14 @@ pub async fn init(State(app): State<Arc<AppState>>, Json(b): Json<InitIn>) -> Re
             Json(json!({ "ok": true, "path": path.display().to_string(), "added": added }))
                 .into_response()
         }
-        Ok(Err(e)) => git_err(e, None),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+        Ok(Err(e)) => {
+            act.finish("failed", Some(&e.to_string()));
+            git_err(e, Some(id))
+        }
+        Err(_) => {
+            act.finish("failed", None);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped.")
+        }
     }
 }
 
