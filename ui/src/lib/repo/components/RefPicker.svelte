@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Which branches, remotes and tags the graph shows. With "All", ticks
+  // Which branches, remotes and tags the graph shows, and the stashes. With "All", ticks
   // hide what's unticked and new branches appear by themselves; from "Only
   // the current branch" on, ticks pick what to show.
   import { repo } from '../store.svelte.ts';
@@ -12,6 +12,7 @@
     { kind: 'branch', label: 'Branches' },
     { kind: 'remote', label: 'Remote branches' },
     { kind: 'tag', label: 'Tags' },
+    { kind: 'stash', label: 'Saved work' },
   ];
 
   let filter = $state('');

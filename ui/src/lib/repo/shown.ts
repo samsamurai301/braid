@@ -16,7 +16,7 @@ export interface Shown {
 export interface KnownRef {
   full: string;
   name: string;
-  kind: 'branch' | 'remote' | 'tag';
+  kind: 'branch' | 'remote' | 'tag' | 'stash';
   current: boolean;
 }
 
@@ -24,6 +24,9 @@ export const localRef = (name: string): string => `refs/heads/${name}`;
 export const remoteRef = (full: string): string => `refs/remotes/${full}`;
 export const tagRef = (name: string): string => `refs/tags/${name}`;
 export const wholeRemote = (remote: string): string => `refs/remotes/${remote}/*`;
+
+/** Every stash, as one thing to show or hide. */
+export const STASHES = 'refs/stash';
 
 export const shownKey = (repo: string): string => `braid.shown.${repo}`;
 
@@ -39,17 +42,19 @@ export function parseShown(raw: string | null): Shown {
   }
 }
 
-/** Every branch, remote branch and tag. */
+/** Every branch, remote branch and tag, and the stashes if there are any. */
 export function knownRefs(refs: Refs): KnownRef[] {
   return [
     ...refs.branches.map((b) => ({ full: localRef(b.name), name: b.name, kind: 'branch' as const, current: b.current })),
     ...refs.remotes.flatMap((r) => r.branches.map((b) => ({ full: remoteRef(b.full), name: b.full, kind: 'remote' as const, current: false }))),
     ...refs.tags.map((t) => ({ full: tagRef(t.name), name: t.name, kind: 'tag' as const, current: false })),
+    ...(refs.stashes.length ? [{ full: STASHES, name: 'Stashes', kind: 'stash' as const, current: false }] : []),
   ];
 }
 
-/** `origin/main`, `v1`, or `everything on origin`. */
+/** `origin/main`, `v1`, `stashes`, or `everything on origin`. */
 export function refName(full: string): string {
+  if (full === STASHES) return 'stashes';
   const name = full.replace(/^refs\/(heads|remotes|tags)\//, '');
   return name.endsWith('/*') ? `everything on ${name.slice(0, -2)}` : name;
 }
@@ -87,6 +92,8 @@ export function setShown(s: Shown, ref: string, on: boolean, known: KnownRef[]):
 export function pruneShown(s: Shown, refs: Refs): Shown {
   const known = new Set(knownRefs(refs).map((k) => k.full));
   for (const r of refs.remotes) known.add(wholeRemote(r.name));
+  // Hidden stashes stay hidden while there are none.
+  known.add(STASHES);
   const keep = (list: string[]): string[] => (list.every((r) => known.has(r)) ? list : list.filter((r) => known.has(r)));
   const next = { ...s, refs: keep(s.refs), hide: keep(s.hide) };
   if (next.refs === s.refs && next.hide === s.hide) return s;

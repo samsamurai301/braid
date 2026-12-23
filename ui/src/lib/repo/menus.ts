@@ -4,7 +4,7 @@
 import * as act from './actions.ts';
 import { sideCount } from './collapse.ts';
 import * as ex from './extras.ts';
-import { isShown, localRef, remoteRef, tagRef, wholeRemote } from './shown.ts';
+import { isShown, localRef, remoteRef, STASHES, tagRef, wholeRemote } from './shown.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
 import { plural, short } from './text.ts';
 import type { Branch, CommandOn, FlowKind, LogCommit, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
@@ -92,6 +92,15 @@ export function branchMenu(b: Branch): MenuItem[] {
   items.push(...commandItems('branch', { branch: b.name, sha: b.sha }));
   items.push(sep, { label: 'Copy name', run: () => void copy(b.name, 'the branch name') });
   return items;
+}
+
+/** The Stashes section itself. */
+export function stashesMenu(): MenuItem[] {
+  const on = isShown(repo.shown, STASHES);
+  return [
+    { label: 'Stash changes…', run: () => act.stashPush() },
+    { label: on ? 'Hide stashes in the graph' : 'Show stashes in the graph', run: () => repo.showRef(STASHES, !on) },
+  ];
 }
 
 /** The Branches section itself. */
@@ -228,7 +237,9 @@ export function submoduleMenu(m: Submodule): MenuItem[] {
 }
 
 export function commitMenu(c: LogCommit): MenuItem[] {
-  const picked = repo.picked.length > 1 && repo.picked.includes(c.sha) ? repo.picked : [c.sha];
+  const stash = repo.refs?.stashes.find((s) => s.sha === c.sha);
+  if (stash) return stashMenu(stash);
+  const picked = repo.picked.length > 1 && repo.picked.includes(c.sha) ? repo.picked.filter((s) => repo.stashAt(s) === null) : [c.sha];
   const many = picked.length > 1;
   const bisecting = repo.state?.op?.kind === 'bisect';
   const items: MenuItem[] = [];

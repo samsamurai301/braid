@@ -191,16 +191,25 @@ impl Repo {
 
     /// Stash entries, newest first.
     pub fn stash_list(&self) -> Result<Vec<Stash>> {
-        let Some(out) =
-            self.run_ok(&["stash", "list", "-z", "--format=%H%x1f%gd%x1f%ct%x1f%gs"])?
-        else {
+        Ok(self
+            .stash_parents()?
+            .into_iter()
+            .map(|(stash, _)| stash)
+            .collect())
+    }
+
+    /// Stash entries with the parents of each one's commit: the commit it
+    /// was made on, then the index and the untracked files it saved.
+    pub(crate) fn stash_parents(&self) -> Result<Vec<(Stash, Vec<String>)>> {
+        let format = "--format=%H%x1f%P%x1f%gd%x1f%ct%x1f%gs";
+        let Some(out) = self.run_ok(&["stash", "list", "-z", format])? else {
             return Ok(Vec::new());
         };
         Ok(split_z(&out)
             .into_iter()
             .filter_map(|r| {
                 let f: Vec<&str> = r.trim_start_matches('\n').split(US).collect();
-                let [sha, sel, time, message] = f[..] else {
+                let [sha, parents, sel, time, message] = f[..] else {
                     return None;
                 };
                 let index = sel
@@ -208,12 +217,16 @@ impl Repo {
                     .strip_suffix('}')?
                     .parse()
                     .ok()?;
-                Some(Stash {
+                let stash = Stash {
                     index,
                     sha: sha.into(),
                     message: message.into(),
                     time: time.parse().unwrap_or(0),
-                })
+                };
+                Some((
+                    stash,
+                    parents.split_whitespace().map(str::to_string).collect(),
+                ))
             })
             .collect())
     }

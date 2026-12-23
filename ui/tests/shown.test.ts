@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import CommitList from '../src/lib/repo/components/CommitList.svelte';
 import RefPicker from '../src/lib/repo/components/RefPicker.svelte';
+import { commitMenu } from '../src/lib/repo/menus.ts';
 import { isShown, knownRefs, parseShown, pruneShown, refName, setShown, shownLabel, type Shown } from '../src/lib/repo/shown.ts';
 import { defaultQuery, repo } from '../src/lib/repo/store.svelte.ts';
 import type { Branch, Refs } from '../src/lib/repo/types.ts';
@@ -57,6 +58,25 @@ describe('refs in the graph', () => {
     expect(pruneShown(all, refs)).toBe(all);
     expect(parseShown('{"scope":"refs","refs":[1,"--all"]}')).toEqual(all);
     expect(parseShown(null)).toEqual(all);
+  });
+
+  it('treats the stashes as one thing to hide, even while there are none', () => {
+    const s = setShown(all, 'refs/stash', false, known);
+    expect(shownLabel(s)).toBe('All but 1');
+    expect(refName('refs/stash')).toBe('stashes');
+    expect(pruneShown(s, refs)).toBe(s);
+    expect(knownRefs(refs).some((k) => k.kind === 'stash')).toBe(false);
+  });
+
+  it('gives a stash in the graph its own actions and changes', () => {
+    const sha = 'd'.repeat(40);
+    repo.refs = { ...refs, stashes: [{ index: 1, sha, message: 'On main: idea', time: 0 }] };
+    const labels = commitMenu({ sha, parents: ['a'.repeat(40)], author: '', email: '', time: 0, subject: 'On main: idea', refs: [], ai: false }).map((i) => ('label' in i ? i.label : ''));
+    expect(labels).toContain('Pop (apply and drop)');
+    expect(labels.some((l) => l.startsWith('Cherry-pick'))).toBe(false);
+    expect(repo.stashAt(sha)).toBe(1);
+    expect(repo.stashAt('a'.repeat(40))).toBeNull();
+    repo.refs = null;
   });
 
   it('lists every ref to tick, and names the hidden ones over the list', () => {

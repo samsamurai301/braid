@@ -290,6 +290,8 @@ fn some(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
+const STASHES: &str = "refs/stash";
+
 /// Ref names separated by spaces.
 fn names(list: Option<&str>) -> Vec<String> {
     list.unwrap_or_default()
@@ -307,10 +309,20 @@ pub async fn log(
         Ok(t) => t,
         Err(r) => return r,
     };
-    let refs = match p.scope.as_deref() {
+    let mut refs = match p.scope.as_deref() {
         Some("head") => Some(Vec::new()),
         Some("refs") => Some(names(p.refs.as_deref())),
         _ => None,
+    };
+    let hide = names(p.hide.as_deref());
+    // Stashes are picked and hidden like a ref, as `refs/stash`.
+    let stashes = match &mut refs {
+        None => !hide.iter().any(|h| h == STASHES),
+        Some(picked) => {
+            let before = picked.len();
+            picked.retain(|r| r != STASHES);
+            picked.len() < before
+        }
     };
     let q = some(p.q.clone());
     let collapse = some(p.collapse.clone());
@@ -318,7 +330,8 @@ pub async fn log(
         limit: p.limit.unwrap_or(500).clamp(1, LOG_MAX),
         date_order: p.order.as_deref() == Some("date"),
         refs,
-        hide: names(p.hide.as_deref()),
+        hide,
+        stashes,
         first_parent: flag(&p.first_parent),
         reflog: flag(&p.reflog),
         grep: q.clone(),

@@ -399,6 +399,11 @@ class RepoStore {
     return this.selected ?? this.state?.head.sha ?? null;
   }
 
+  /** The number of the stash whose commit this is. */
+  stashAt(sha: string | null): number | null {
+    return this.refs?.stashes.find((s) => s.sha === sha)?.index ?? null;
+  }
+
   /** A short name for a commit: its branch or tag if it has one. */
   nameOf(sha: string): string {
     const c = this.log?.commits.find((x) => x.sha === sha);

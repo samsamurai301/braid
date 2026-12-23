@@ -22,6 +22,7 @@
     remoteBranchMenu,
     remoteMenu,
     showStash,
+    stashesMenu,
     stashMenu,
     submoduleMenu,
     tagMenu,
@@ -183,7 +184,7 @@
       case 'submodule':
         return submoduleMenu(d.submodule);
       case 'section':
-        return d.name === 'branches' ? branchesMenu() : d.name === 'lfs' ? lfsMenu() : d.name === 'flow' ? flowMenu() : null;
+        return d.name === 'branches' ? branchesMenu() : d.name === 'stashes' ? stashesMenu() : d.name === 'lfs' ? lfsMenu() : d.name === 'flow' ? flowMenu() : null;
       case 'lfs-pattern':
         return lfsPatternMenu(d.pattern);
       case 'lfs-file':

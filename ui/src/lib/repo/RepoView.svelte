@@ -94,6 +94,11 @@
     if (p.n && p.repo === app.repo) repo.pulse();
   });
 
+  /** The stash picked in the graph: its changes need its own view, as its
+   * untracked files are in no commit of the list. */
+  const stashed = $derived(repo.stashAt(repo.selected));
+  const movable = $derived(repo.picked.filter((s) => repo.stashAt(s) === null));
+
   const repoIds = $derived(repos.map((r) => r.id).join(' '));
 
   // Read them all when the view opens, when a repo joins or leaves, and
@@ -390,15 +395,17 @@
               {#key `${ordered.base}..${ordered.sha}`}<RangeView base={ordered.base} sha={ordered.sha} />{/key}
             {:else if repo.picked.length > 2}
               <div class="multi">
-                <h2>{plural(repo.picked.length, 'commit')} picked</h2>
+                <h2>{plural(movable.length, 'commit')} picked</h2>
                 <p>Cherry-pick or revert them together, oldest first.</p>
                 <div class="acts">
-                  <button class="bd-btn" onclick={() => act.cherryPick(repo.picked)}>
-                    Cherry-pick {plural(repo.picked.length, 'commit')} onto {st?.head.branch ?? 'HEAD'}
+                  <button class="bd-btn" onclick={() => act.cherryPick(movable)}>
+                    Cherry-pick {plural(movable.length, 'commit')} onto {st?.head.branch ?? 'HEAD'}
                   </button>
-                  <button class="bd-btn" onclick={() => act.revert(repo.picked)}>Revert {plural(repo.picked.length, 'commit')}</button>
+                  <button class="bd-btn" onclick={() => act.revert(movable)}>Revert {plural(movable.length, 'commit')}</button>
                 </div>
               </div>
+            {:else if stashed !== null}
+              {#key stashed}<RangeView stash={stashed} />{/key}
             {:else if repo.selected}
               {#key repo.selected}<CommitDetails sha={repo.selected} />{/key}
             {:else}

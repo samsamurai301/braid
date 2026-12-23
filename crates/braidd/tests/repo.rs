@@ -1171,3 +1171,69 @@ async fn the_graph_leaves_out_hidden_refs_and_shows_only_picked_ones() {
     let (status, v) = d.call("GET", &d.url("log?hide=--all"), None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stashes_are_rows_in_the_graph_without_their_inner_commits() {
+    let d = Daemon::start().await;
+    std::fs::write(d.web.join("src/cart.ts"), "a\nfirst\nc\n").unwrap();
+    d.ok("stash/push", json!({ "message": "First idea" })).await;
+    std::fs::write(d.web.join("src/cart.ts"), "a\nsecond\nc\n").unwrap();
+    std::fs::write(d.web.join("notes.txt"), "new\n").unwrap();
+    d.ok(
+        "stash/push",
+        json!({ "message": "Second idea", "untracked": true }),
+    )
+    .await;
+    let log = d.get("log").await;
+    let commits = log["commits"].as_array().unwrap();
+    let base = d.get("state").await["head"]["sha"].clone();
+    let rows: Vec<(String, Vec<&str>)> = commits
+        .iter()
+        .filter(|c| c["parents"] == json!([base]) && c["refs"][0]["kind"] == "stash")
+        .map(|c| {
+            let names = c["refs"].as_array().unwrap();
+            (
+                c["subject"].as_str().unwrap().to_string(),
+                names.iter().map(|r| r["name"].as_str().unwrap()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("On main: Second idea".to_string(), vec!["stash@{0}"]),
+            ("On main: First idea".to_string(), vec!["stash@{1}"]),
+        ]
+    );
+    let subject = |c: &Value| c["subject"].as_str().unwrap().to_string();
+    assert!(
+        !commits
+            .iter()
+            .map(subject)
+            .any(|s| s.starts_with("index on") || s.starts_with("untracked files on")),
+        "{commits:#?}"
+    );
+    assert_eq!(commits.len(), log["graph"].as_array().unwrap().len());
+    let plain = d.get("log?hide=refs/stash").await;
+    assert_eq!(
+        plain["commits"].as_array().unwrap().len(),
+        commits.len() - 2
+    );
+
+    // The page is as long as asked, inner commits or not.
+    let page = d.get("log?limit=2&order=date").await;
+    assert_eq!(page["commits"].as_array().unwrap().len(), 2);
+    assert_eq!(page["more"], commits.len() > 2);
+    // A search finds the stash, never the commits inside it.
+    let found = d.get("log?q=index%20on").await;
+    assert_eq!(found["commits"].as_array().unwrap().len(), 0);
+    let found = d.get("log?q=second%20idea").await;
+    assert_eq!(found["commits"][0]["refs"][0]["name"], "stash@{0}");
+    // Picked alone, or left out by picking a branch.
+    let only = d
+        .get("log?scope=refs&refs=refs/stash%20refs/heads/main")
+        .await;
+    assert_eq!(only["commits"].as_array().unwrap().len(), commits.len());
+    let main = d.get("log?scope=refs&refs=refs/heads/main").await;
+    assert_eq!(main["commits"].as_array().unwrap().len(), commits.len() - 2);
+}
