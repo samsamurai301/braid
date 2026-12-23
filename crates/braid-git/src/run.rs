@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use crate::{Error, Repo, Result};
@@ -221,6 +222,9 @@ pub fn run_program(
     exec_command(cmd, opts)
 }
 
+/// How often a running command is checked for a cancel.
+const CHECK: Duration = Duration::from_millis(25);
+
 fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output> {
     for (k, v) in opts.env {
         cmd.env(k, v);
@@ -249,7 +253,12 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
             })
         });
         let line = opts.live.line;
+        // Each reader hangs up when git closes its end, which it does when
+        // it's done: waiting for that is quicker than asking every so often.
+        let (still_open, closed) = std::sync::mpsc::channel::<()>();
+        let also_open = still_open.clone();
         let out_reader = s.spawn(move || {
+            let _open = still_open;
             let mut all = Vec::new();
             let mut text = String::new();
             if let Some(mut r) = stdout {
@@ -263,13 +272,19 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
             (all, text)
         });
         let err_reader = s.spawn(move || {
+            let _open = also_open;
             let mut text = String::new();
             if let Some(mut r) = stderr {
                 pump(&mut r, &mut |_| {}, line, &mut text);
             }
             text
         });
+        let mut pause = Duration::from_micros(200);
         loop {
+            if closed.recv_timeout(CHECK) == Err(RecvTimeoutError::Disconnected) {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(CHECK);
+            }
             match child.try_wait() {
                 Ok(Some(_)) | Err(_) => break,
                 Ok(None) => {}
@@ -281,7 +296,6 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
             if cancelled.is_some_and(|since| since.elapsed() > GRACE) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(25));
         }
         if cancelled.is_some() {
             // Whatever is left of it, git or something it started, holds the

@@ -2,6 +2,8 @@
 //! paths (`git status --porcelain=v2`), the branch and its upstream, and
 //! the operation in progress (merge, rebase, cherry-pick, revert, bisect).
 
+use std::time::SystemTime;
+
 use serde::Serialize;
 
 use crate::{Error, Repo, Result};
@@ -103,6 +105,34 @@ impl Repo {
             "--ignore-submodules=dirty",
         ])?;
         parse_status_v2(&out)
+    }
+
+    /// When git's index was last written, and its size: another pair means
+    /// another index.
+    pub fn index_stamp(&self) -> Option<(SystemTime, u64)> {
+        let m = std::fs::metadata(self.git_dir().ok()?.join("index")).ok()?;
+        Some((m.modified().ok()?, m.len()))
+    }
+
+    /// Lets git note which files are unchanged after all, as `git status`
+    /// in a terminal does. Right after a clone or a checkout git reads every
+    /// file again to be sure, and [`Repo::status`] never writes down what it
+    /// found, because that takes the lock other commands need.
+    pub fn refresh_index(&self) -> Result<()> {
+        let args = ["status", "--porcelain", "--untracked-files=no"];
+        let out = self
+            .command(&args)
+            .env("GIT_OPTIONAL_LOCKS", "1")
+            .output()
+            .map_err(Error::Spawn)?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(Error::Failed {
+            repo: self.root().to_path_buf(),
+            args: args.join(" "),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        })
     }
 
     /// The operation in progress, read from the git directory.

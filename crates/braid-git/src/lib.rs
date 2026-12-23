@@ -2,8 +2,9 @@
 //! client built on them (ADR-013).
 //!
 //! Every read uses `-z` output where git has it, so paths with spaces,
-//! quotes or newlines parse correctly, and `GIT_OPTIONAL_LOCKS=0`, so the
-//! daemon never takes the index lock from under a person or an agent.
+//! quotes or newlines parse correctly, and `GIT_OPTIONAL_LOCKS=0` with
+//! `diff.autoRefreshIndex` off, so the daemon never takes the index lock
+//! from under a person or an agent.
 //! Writes run through [`run::Live`] so their output can be shown as it
 //! arrives and they can be cancelled.
 
@@ -39,7 +40,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub use history::{
     AddedLines, BlameLine, CommitMeta, EMPTY_TREE, LiveCommit, NOT_COMMITTED, parse_added,
@@ -157,24 +159,31 @@ pub struct Commit {
     pub subject: String,
 }
 
+static COMMANDS: AtomicU64 = AtomicU64::new(0);
+
+/// How many git commands this process has run. Each is a process of its own,
+/// so what an answer takes is mostly how many it needs: the budgets watch it.
+pub fn commands_run() -> u64 {
+    COMMANDS.load(Ordering::Relaxed)
+}
+
 /// One git repository, read through the CLI.
 #[derive(Debug, Clone)]
 pub struct Repo {
     root: PathBuf,
+    /// Commits asked for by SHA before, and their parents: what a SHA names
+    /// doesn't change, and asking git takes a process each time.
+    known: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Repo {
     /// Opens the repo whose top level is `path`.
     pub fn open(path: &Path) -> Result<Self> {
-        let probe = Self {
-            root: path.to_path_buf(),
-        };
+        let probe = Self::at(path);
         match probe.run(&["rev-parse", "--show-toplevel"]) {
             Ok(out) => {
                 let top = String::from_utf8_lossy(&out).trim().to_string();
-                Ok(Self {
-                    root: PathBuf::from(top),
-                })
+                Ok(Self::at(Path::new(&top)))
             }
             Err(Error::Failed { .. }) => Err(Error::NotARepo(path.to_path_buf())),
             Err(e) => Err(e),
@@ -190,6 +199,7 @@ impl Repo {
     pub(crate) fn at(path: &Path) -> Self {
         Self {
             root: path.to_path_buf(),
+            known: Arc::default(),
         }
     }
 
@@ -215,6 +225,16 @@ impl Repo {
     }
 
     pub fn head(&self) -> Result<Head> {
+        // Both in one go, unless there's no commit yet.
+        if let Some(out) = self.run_ok(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])? {
+            let text = String::from_utf8_lossy(&out);
+            if let Some((sha, name)) = text.trim().split_once('\n') {
+                return Ok(Head {
+                    branch: name.strip_prefix("refs/heads/").map(str::to_string),
+                    sha: Some(sha.to_string()),
+                });
+            }
+        }
         let branch = self
             .run_ok(&["symbolic-ref", "-q", "--short", "HEAD"])?
             .map(|b| String::from_utf8_lossy(&b).trim().to_string())
@@ -335,18 +355,22 @@ impl Repo {
 
     /// A write: git as the person's shell starts it, for the hooks it runs.
     fn command(&self, args: &[&str]) -> Command {
-        self.command_of(Path::new("git"), args)
+        self.command_of(Path::new("git"), &[], args)
     }
 
-    /// A read, which runs no hooks.
+    /// A read, which runs no hooks. `git diff` writes the index whatever
+    /// `GIT_OPTIONAL_LOCKS` says, unless told not to; a write isn't told,
+    /// as its hooks would be too.
     fn read_command(&self, args: &[&str]) -> Command {
-        self.command_of(program(), args)
+        self.command_of(program(), &["-c", "diff.autoRefreshIndex=false"], args)
     }
 
-    fn command_of(&self, git: &Path, args: &[&str]) -> Command {
+    fn command_of(&self, git: &Path, config: &[&str], args: &[&str]) -> Command {
+        COMMANDS.fetch_add(1, Ordering::Relaxed);
         let mut cmd = Command::new(git);
         cmd.arg("-C")
             .arg(&self.root)
+            .args(config)
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -454,6 +478,14 @@ fn names_paths(args: &[&str]) -> bool {
             .iter()
             .any(|a| matches!(*a, "clone" | "lfs" | "submodule"))
         && !typed
+}
+
+/// `rev` when it is a whole SHA, or a parent of one: always the same commit.
+fn fixed(rev: &str) -> bool {
+    let hex = rev.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let rest = &rev.as_bytes()[hex..];
+    (hex == 40 || hex == 64)
+        && (rest.is_empty() || (rest[0] == b'^' && rest[1..].iter().all(u8::is_ascii_digit)))
 }
 
 fn split_z(bytes: &[u8]) -> Vec<String> {

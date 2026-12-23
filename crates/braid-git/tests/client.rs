@@ -93,6 +93,77 @@ fn index_text(dir: &Path, path: &str) -> String {
     git(dir, &["show", &format!(":{path}")])
 }
 
+/// `git diff` takes the index lock to note which files are the same after
+/// all, and a person or an agent who commits just then is told that
+/// `index.lock` exists.
+#[test]
+fn reading_leaves_the_index_alone() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    for f in ["same.txt", "spaced.txt", "changed.txt"] {
+        write(d, f, "one\ntwo\n");
+    }
+    let head = commit_all(d, "start");
+    write(d, "spaced.txt", "one\n  two\n");
+    write(d, "changed.txt", "one\n2\n");
+    write(d, "new.txt", "new\n");
+    // Saved again as it was: git has to read it to know.
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_500_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(d.join("same.txt"))
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let index = || std::fs::read(d.join(".git/index")).unwrap();
+    let before = index();
+    let alone = |what: &str| assert!(index() == before, "{what} wrote the index");
+
+    let base = DiffSpec::Tree { base: head.clone() };
+    let files = |spec: &DiffSpec, whitespace, path: Option<&str>| {
+        let opts = DiffOpts {
+            whitespace,
+            paths: path.map(str::to_string).into_iter().collect(),
+            ..DiffOpts::default()
+        };
+        let files = repo.diff(spec, &opts).unwrap();
+        // Some versions of git list a file with nothing to show, some don't.
+        let of = files.into_iter().map(|f| (f.path, f.hunks.len()));
+        of.filter(|(p, n)| p != "spaced.txt" || *n > 0)
+            .collect::<Vec<_>>()
+    };
+    let named = |of: &[(&str, usize)]| -> Vec<(String, usize)> {
+        of.iter().map(|(p, n)| (p.to_string(), *n)).collect()
+    };
+    // The file that is the same is never listed.
+    let (all, cut) = (Whitespace::None, Whitespace::All);
+    let real = [("changed.txt", 1), ("spaced.txt", 1)];
+    assert_eq!(files(&DiffSpec::Work, all, None), named(&real));
+    alone("the diff");
+    let shown = [("changed.txt", 1)];
+    assert_eq!(files(&DiffSpec::Work, cut, None), named(&shown));
+    assert_eq!(files(&DiffSpec::Work, all, Some("same.txt")), []);
+    let shown = [("changed.txt", 1), ("new.txt", 1)];
+    assert_eq!(files(&base, cut, None), named(&shown));
+    alone("the diff of some files");
+
+    let counts = repo.changes_since("2.days").unwrap();
+    assert!(counts.contains_key("changed.txt"));
+    alone("the Changes lens");
+    assert_eq!(repo.footprint(&head).unwrap().files.len(), 3);
+    alone("the overlap check");
+    assert_eq!(repo.changed_lines(&DiffSpec::Work).unwrap().len(), 3);
+    repo.patch(&DiffSpec::Work, &[]).unwrap();
+    alone("a patch");
+    repo.status().unwrap();
+    repo.blame(None, "changed.txt").unwrap();
+    alone("status or blame");
+
+    // As it is in a terminal, for contrast.
+    git(d, &["diff", "--stat"]);
+    assert!(index() != before);
+}
+
 #[test]
 fn status_reads_every_kind_of_change() {
     let (tmp, repo) = new_repo();
@@ -1235,7 +1306,10 @@ fn commit_details_files_children_and_patches() {
     assert!(files.iter().find(|f| f.path == "bin.dat").unwrap().binary);
     let root_files = repo.changed_files(&one, None).unwrap();
     assert_eq!(root_files.len(), 2);
-    assert_eq!(repo.children_of(&one, 1000).unwrap(), vec![two.clone()]);
+    assert_eq!(
+        repo.children_of(&one, info.commit_time, 1000).unwrap(),
+        vec![two.clone()]
+    );
     let sums = repo.summaries(&[one.clone(), two.clone()]).unwrap();
     assert_eq!(sums[&two].2, "Two");
 }
@@ -1907,12 +1981,13 @@ fn a_hunk_longer_than_the_limit_shows_its_start() {
     assert!(cut.truncated);
     assert_eq!(cut.hunks.len(), 1);
     assert_eq!(cut.hunks[0].lines.len(), braid_git::diff::MAX_LINES);
+    assert_eq!(cut.whole, Some((7_000, 0)));
     let full = DiffOpts {
         full: true,
         ..opts.clone()
     };
     let all = repo.diff(&DiffSpec::Work, &full).unwrap().remove(0);
-    assert!(!all.truncated);
+    assert!(!all.truncated && all.whole.is_none());
     assert_eq!(all.hunks[0].lines.len(), 7_000);
 
     // Lines picked in the cut diff still name the same lines.
@@ -2467,4 +2542,101 @@ fn a_diff_and_a_copy_for_undo_never_share_an_index() {
             }
         });
     });
+}
+
+#[test]
+fn the_commit_graph_is_written_unless_the_repo_says_no() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "one\n");
+    commit_all(d, "One");
+    let graph = d.join(".git/objects/info/commit-graph");
+    for key in ["core.commitGraph", "gc.writeCommitGraph"] {
+        git(d, &["config", key, "false"]);
+        assert!(!repo.write_commit_graph().unwrap());
+        assert!(!graph.exists());
+        git(d, &["config", "--unset", key]);
+    }
+    assert!(repo.write_commit_graph().unwrap());
+    assert!(graph.exists());
+}
+
+#[test]
+fn a_repo_kept_open_sees_refs_move() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "one\n");
+    let one = commit_all(d, "One");
+    assert_eq!(repo.commit_sha("HEAD").unwrap(), one);
+    assert_eq!(repo.commit_sha(&one).unwrap(), one);
+    write(d, "a.txt", "two\n");
+    let two = commit_all(d, "Two");
+    assert_eq!(repo.commit_sha("HEAD").unwrap(), two);
+    assert_eq!(repo.commit_sha("main").unwrap(), two);
+    assert_eq!(repo.commit_sha(&one[..10]).unwrap(), one);
+    assert_eq!(repo.head().unwrap().sha.as_deref(), Some(two.as_str()));
+    assert_eq!(
+        repo.resolve(&format!("{two}^1")).unwrap(),
+        Some(one.clone())
+    );
+    assert_eq!(repo.resolve(&format!("{one}^1")).unwrap(), None);
+    // The child of a commit made on a clock that ran an hour fast.
+    let late = repo.commit_info(&one, true).unwrap().commit_time + 3600;
+    assert_eq!(repo.children_of(&one, late, 1000).unwrap(), vec![two]);
+}
+
+/// An edit in the second its file was staged, of the same size: all git has
+/// to go by is that the file is as new as the index. Braid's copy of the
+/// index has to keep that.
+#[test]
+fn a_quick_edit_of_the_same_size_is_in_the_copy_for_undo_too() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    let at = |rel: &str| {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(d.join(rel))
+            .unwrap();
+        f.set_modified(then).unwrap();
+    };
+    // The time a file's entry changed can't be set, so git goes without.
+    git(d, &["config", "core.trustctime", "false"]);
+    write(d, "a.txt", "one\n");
+    write(d, "b.txt", "b\n");
+    at("a.txt");
+    commit_all(d, "One");
+    at(".git/index");
+    write(d, "a.txt", "two\n");
+    at("a.txt");
+
+    let kept = repo.work_trees().unwrap();
+    assert_eq!(git(d, &["show", &format!("{}:a.txt", kept.disk)]), "two");
+    // With a new file there, the patch is read through a copy as well.
+    write(d, "new.txt", "new\n");
+    let patch = repo.patch(&DiffSpec::Work, &[]).unwrap();
+    assert!(String::from_utf8(patch).unwrap().contains("+two"));
+}
+
+#[test]
+fn commits_from_the_seventies_have_children_too() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    let mut made = Vec::new();
+    for at in ["@1000 +0000", "@2000 +0000"] {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(["commit", "-q", "--allow-empty", "-m", at])
+            .env("GIT_AUTHOR_DATE", at)
+            .env("GIT_COMMITTER_DATE", at)
+            .status()
+            .unwrap();
+        assert!(out.success());
+        made.push(git(d, &["rev-parse", "HEAD"]));
+    }
+    assert_eq!(
+        repo.children_of(&made[0], 1000, 1000).unwrap(),
+        [made[1].clone()]
+    );
 }

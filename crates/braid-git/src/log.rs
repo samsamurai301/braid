@@ -102,7 +102,8 @@ impl Repo {
     /// Commits as the query asks, newest first. Asks for one more than
     /// `limit` so the caller knows whether there are more.
     pub fn log(&self, q: &LogQuery) -> Result<(Vec<LogCommit>, bool)> {
-        if self.head()?.sha.is_none() && q.refs.as_ref().is_none_or(|r| r.is_empty()) {
+        let born = self.head()?.sha.is_some();
+        if !born && q.refs.as_ref().is_none_or(|r| r.is_empty()) {
             // An unborn branch has nothing to list unless other refs do.
             let any = self.run(&["for-each-ref", "--count=1", "refs/heads", "refs/remotes"])?;
             if any.is_empty() {
@@ -131,7 +132,7 @@ impl Repo {
             FORMAT.into(),
             format!("--max-count={}", limit + 1 + inner.len()),
         ];
-        args.extend(self.walk_args(q, &stashes)?);
+        args.extend(self.walk_args(q, &stashes, born)?);
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.run(&argv)?;
         let mut commits = parse_log_records(&out);
@@ -199,7 +200,8 @@ impl Repo {
             Vec::new()
         };
         let mut args = vec!["rev-list".to_string()];
-        args.extend(self.walk_args(q, &stashes)?);
+        let born = self.head()?.sha.is_some();
+        args.extend(self.walk_args(q, &stashes, born)?);
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = self.run(&argv)?;
         let inner = inner_commits(&stashes);
@@ -210,8 +212,13 @@ impl Repo {
     }
 
     /// The order, filters and tips of a query, as `log` and `rev-list` take
-    /// them.
-    fn walk_args(&self, q: &LogQuery, stashes: &[(Stash, Vec<String>)]) -> Result<Vec<String>> {
+    /// them. `born`: whether HEAD has a commit.
+    fn walk_args(
+        &self,
+        q: &LogQuery,
+        stashes: &[(Stash, Vec<String>)],
+        born: bool,
+    ) -> Result<Vec<String>> {
         let mut args: Vec<String> = Vec::new();
         args.push(
             if q.date_order {
@@ -253,12 +260,12 @@ impl Repo {
                     }
                     args.push(format!("--glob={kind}*"));
                 }
-                if self.head()?.sha.is_some() {
+                if born {
                     args.push("HEAD".into());
                 }
             }
             Some(refs) if refs.is_empty() => {
-                if self.head()?.sha.is_some() {
+                if born {
                     args.push("HEAD".into());
                 }
             }
@@ -281,6 +288,21 @@ impl Repo {
             args.push(p.to_string());
         }
         Ok(args)
+    }
+
+    /// Writes git's own cache of who is whose parent (`git commit-graph`),
+    /// without which it reads every commit of the repo to order the list.
+    /// `git gc` keeps it up to date from then on. False when the repo's
+    /// settings turn it off.
+    pub fn write_commit_graph(&self) -> Result<bool> {
+        for key in ["core.commitGraph", "gc.writeCommitGraph"] {
+            let set = self.run_ok(&["config", "--type=bool", "--get", key])?;
+            if set.is_some_and(|v| v.starts_with(b"false")) {
+                return Ok(false);
+            }
+        }
+        self.run(&["commit-graph", "write", "--reachable", "--no-progress"])?;
+        Ok(true)
     }
 
     /// The commits HEAD has and its upstream doesn't (to push), and the

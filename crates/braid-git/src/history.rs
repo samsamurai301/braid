@@ -111,11 +111,28 @@ impl Repo {
 
     /// The commit a revision names, or None if it names none.
     pub fn resolve(&self, rev: &str) -> Result<Option<String>> {
+        let known = |r: &Repo| r.known.lock().ok()?.get(rev).cloned();
+        if let Some(sha) = known(self) {
+            return Ok(Some(sha));
+        }
         let spec = format!("{rev}^{{commit}}");
-        Ok(self
-            .run_ok(&["rev-parse", "-q", "--verify", &spec])?
+        let sha = self
+            .run_ok(&["rev-parse", "-q", "--verify", "--end-of-options", &spec])?
             .map(|o| String::from_utf8_lossy(&o).trim().to_string())
-            .filter(|s| !s.is_empty()))
+            .filter(|s| !s.is_empty());
+        if let Some(sha) = &sha
+            && crate::fixed(rev)
+        {
+            self.remember(rev, sha);
+        }
+        Ok(sha)
+    }
+
+    /// `rev`, a whole SHA or a parent of one, is the commit `sha`.
+    pub(crate) fn remember(&self, rev: &str, sha: &str) {
+        if let Ok(mut known) = self.known.lock() {
+            known.insert(rev.to_string(), sha.to_string());
+        }
     }
 
     pub fn commit_meta(&self, rev: &str) -> Result<CommitMeta> {

@@ -27,11 +27,28 @@ impl TempIndex {
     pub(crate) fn copy_of(path: &Path) -> Result<Self> {
         let index = Self::empty()?;
         if path.exists() {
-            std::fs::copy(path, index.dir.path().join("index"))
+            copy(path, &index.dir.path().join("index"))
                 .map_err(|e| Error::Invalid(format!("Braid couldn't copy the index: {e}")))?;
         }
         Ok(index)
     }
+}
+
+/// Copies the index at `from`, with the time it was written.
+///
+/// Git goes by a file's size and time to say it hasn't changed, except when
+/// the file is as new as the index: then it reads it, because an edit in the
+/// same second leaves both the same. In a copy with a later time no file is
+/// that new, and git would miss such an edit.
+pub(crate) fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Read first: should git replace the index meanwhile, a time too early
+    // only has it read more files.
+    let written = std::fs::metadata(from)?.modified()?;
+    std::fs::copy(from, to)?;
+    std::fs::File::options()
+        .write(true)
+        .open(to)?
+        .set_modified(written)
 }
 
 impl Repo {

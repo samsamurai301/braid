@@ -52,7 +52,7 @@
   const up = $derived(repo.state?.upstream ?? null);
   const pushed = $derived(draft.amend && !!up && up.ahead === 0 && !up.gone);
   const gap = $derived(messageGap(draft, help));
-  const canCommit = $derived(!gap && (index.length > 0 || draft.amend) && !committing && !repo.state?.counts.conflicted);
+  const canCommit = $derived(!gap && (index.length > 0 || draft.amend) && !repo.state?.counts.conflicted);
 
   const sideOf = (f: FileStatus, side: Side): FileStatus['work'] => (side === 'work' ? (f.index === '?' ? '?' : f.work) : f.index);
   const listOf = (side: Side): FileStatus[] => (side === 'work' ? work : index);
@@ -234,10 +234,14 @@
   }
 
   async function commit(andPush: boolean): Promise<void> {
-    if (!canCommit) return;
+    if (committing) return;
     committing = true;
-    const message = joinMessage(draft.subject, draft.body);
+    const api = repo.api;
     try {
+      // Asked for right after "Stage": what it stages is on its way.
+      if (!canCommit) await repo.idle();
+      if (!canCommit || repo.api !== api) return;
+      const message = joinMessage(draft.subject, draft.body);
       const r = await repo.write(
         draft.amend ? 'Amend' : 'Commit',
         'commit',
@@ -548,11 +552,11 @@
         {/if}
       </div>
       <div class="buttons">
-        <button type="submit" class="bd-btn bd-btn--primary" aria-disabled={canCommit ? undefined : 'true'}>
+        <button type="submit" class="bd-btn bd-btn--primary" aria-disabled={canCommit && !committing ? undefined : 'true'}>
           {committing ? 'Committing…' : draft.amend ? 'Amend last commit' : `Commit ${plural(index.length, 'file')}`}
           <kbd class="bd-kbd">⌘↵</kbd>
         </button>
-        <button type="button" class="bd-btn" aria-disabled={canCommit ? undefined : 'true'} onclick={() => void commit(true)}>
+        <button type="button" class="bd-btn" aria-disabled={canCommit && !committing ? undefined : 'true'} onclick={() => void commit(true)}>
           Commit and push
         </button>
       </div>

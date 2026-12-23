@@ -67,7 +67,7 @@ async function changes(page: Page): Promise<{ work: Locator; index: Locator; for
   await expect(form).toBeVisible();
   return {
     work: page.getByRole('listbox', { name: 'Unstaged files' }),
-    index: page.getByRole('listbox', { name: 'Staged files' }),
+    index: page.getByRole('listbox', { name: 'Staged files', exact: true }),
     form,
   };
 }
@@ -135,7 +135,8 @@ test('branch, commit there, and merge it back', async ({ page }) => {
 
   await page.getByRole('tree').getByRole('treeitem', { name: /^main\b/ }).dblclick();
   await expect.poll(() => lab.git('merging', 'branch', '--show-current')).toBe('main');
-  await page.getByRole('listbox', { name: 'Unstaged files' }).focus();
+  // Clicking a branch shows its commits.
+  await page.getByRole('listbox', { name: 'Commits', exact: true }).focus();
   await page.keyboard.press('m');
   const dialog = page.getByRole('dialog', { name: 'Merge into main' });
   await dialog.getByLabel('Merge', { exact: true }).fill('feature');
@@ -200,7 +201,8 @@ test('discarding asks first, and can be undone', async ({ page }) => {
   await page.keyboard.press('x');
   await expect(page.getByRole('dialog')).toContainText('Braid keeps a copy, so you can undo it.');
   await submit(page).click();
-  await expect.poll(() => lab.read('discarding/notes.txt')).toBe(notes());
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect(lab.read('discarding/notes.txt')).toBe(notes());
   await undo(page, work);
   await expect.poll(() => lab.read('discarding/notes.txt')).toBe(notes({ 3: 'third' }));
 });
@@ -213,6 +215,9 @@ test('stage one line, commit it, then amend with the rest', async ({ page }) => 
   // One hunk changes two lines: only the first change is picked.
   await diff.getByRole('checkbox', { name: 'Select removed line 2', exact: true }).click();
   await diff.getByRole('checkbox', { name: 'Select added line 2', exact: true }).click();
+  // An agent writes another file meanwhile: what is picked stays picked.
+  lab.write('lines/other.txt', 'from an agent\n');
+  await expect(work.getByRole('option', { name: /other\.txt/ })).toHaveCount(1, { timeout: 10_000 });
   await diff.getByRole('toolbar', { name: 'Selected lines' }).getByRole('button', { name: /^Stage 2 lines/ }).click();
   await expect(index.getByRole('option', { name: /notes\.txt/ })).toHaveCount(1);
   expect(lab.git('lines', 'show', ':notes.txt')).toBe(notes({ 2: 'second' }).trimEnd());
@@ -230,6 +235,28 @@ test('stage one line, commit it, then amend with the rest', async ({ page }) => 
   await expect.poll(() => lab.git('lines', 'log', '--format=%s').split('\n')).toEqual(['Second and fourth', 'Start']);
   expect(lab.git('lines', 'show', 'HEAD:notes.txt')).toBe(notes({ 2: 'second', 4: 'fourth' }).trimEnd());
   expect(lab.git('lines', 'status', '--porcelain')).toBe('');
+});
+
+test('going back to a repo reads it once', async ({ page }) => {
+  await open(page, 'conflict');
+  const tab = (name: string): Locator =>
+    page.getByRole('tablist', { name: 'Repos in this workspace' }).getByRole('tab', { name: new RegExp(`^${name}\\b`) });
+  // Something changes in the repo shown, so there is a frame to react to.
+  lab.git('conflict', 'branch', '-f', 'seen', 'main');
+  await expect(page.getByRole('tree').getByRole('treeitem', { name: /^seen\b/ })).toBeVisible({ timeout: 10_000 });
+  const logs: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/log?')) logs.push(r.url());
+  });
+  // A busy machine can bring a frame of its own now and then, not each time.
+  await expect(async () => {
+    await tab('sharing').click();
+    await page.waitForTimeout(600);
+    logs.length = 0;
+    await tab('conflict').click();
+    await page.waitForTimeout(600);
+    expect(logs).toHaveLength(1);
+  }).toPass({ timeout: 15_000 });
 });
 
 test('stash everything, then pop it', async ({ page }) => {

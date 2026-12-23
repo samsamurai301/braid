@@ -334,6 +334,8 @@ export interface DiffFile {
   hunks: Hunk[];
   /** Over 5,000 lines: ask again with full=1. */
   truncated: boolean;
+  /** Lines added and removed in all of it, when only the start is here. */
+  whole?: [number, number] | null;
   /** Hash of this file's diff text, for `lines`. */
   key: string;
 }

@@ -61,26 +61,37 @@
     };
   });
 
-  // The picked file's diff.
+  /** The commit read, and the picked file's old name in it. */
+  const have = $derived(detail?.sha ?? null);
+  const orig = $derived(detail?.files.find((f) => f.path === path)?.orig);
+  /** A diff that failed is tried again with the next refresh. */
+  let failed = $state(false);
+  const retry = $derived(failed ? repo.version : -1);
+
+  // The picked file's diff. A commit never changes, so the details being
+  // read again are no reason to read this again.
   $effect(() => {
     const api = repo.api;
     const p = path;
-    const d = detail;
-    const q = { ws: repo.ws, context: repo.context, parent: against, full };
-    void repo.version;
-    if (!api || !p || !d || d.sha !== sha) {
+    const q = { orig, ws: repo.ws, context: repo.context, parent: against, full };
+    void retry;
+    if (!api || !p || have !== sha) {
       shown = null;
       return;
     }
     let gone = false;
     diffError = null;
     api
-      .diff({ from: 'commit', sha: d.sha, path: p, orig: d.files.find((f) => f.path === p)?.orig, ...q })
+      .diff({ from: 'commit', sha, path: p, ...q })
       .then((r) => {
-        if (!gone) shown = { path: p, file: r.files.find((f) => f.path === p) ?? r.files[0] ?? null };
+        if (gone) return;
+        shown = { path: p, file: r.files.find((f) => f.path === p) ?? r.files[0] ?? null };
+        failed = false;
       })
       .catch((e: unknown) => {
-        if (!gone) diffError = failure(e).message;
+        if (gone) return;
+        diffError = failure(e).message;
+        failed = true;
       });
     return () => {
       gone = true;

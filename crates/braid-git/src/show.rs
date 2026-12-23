@@ -105,9 +105,15 @@ impl Repo {
             "E" => "error",
             _ => "none",
         };
+        let sha = sha.trim();
+        let parents: Vec<String> = parents.split_whitespace().map(str::to_string).collect();
+        for (i, p) in parents.iter().enumerate() {
+            self.remember(p, p);
+            self.remember(&format!("{sha}^{}", i + 1), p);
+        }
         Ok(CommitInfo {
-            sha: sha.trim().into(),
-            parents: parents.split_whitespace().map(str::to_string).collect(),
+            sha: sha.into(),
+            parents,
             author: author.into(),
             email: email.into(),
             time: time.parse().unwrap_or(0),
@@ -135,21 +141,22 @@ impl Repo {
                 .resolve(&format!("{sha}^1"))?
                 .unwrap_or_else(|| EMPTY_TREE.to_string()),
         };
-        let raw = self.run(&[
-            "-c",
-            "core.quotePath=false",
+        let out = self.run(&[
             "diff",
             "--raw",
+            "--numstat",
             "-z",
             "-M",
             "--no-ext-diff",
+            "--no-textconv",
             &base,
             &sha,
             "--",
         ])?;
-        let numstat = self.run(&["diff", "--numstat", "-z", "-M", &base, &sha, "--"])?;
+        // Every `:modes shas status` record, then every count.
+        let (raw, numstat) = out.split_at(raw_len(&out));
         let counts: HashMap<String, (Option<u64>, Option<u64>)> =
-            crate::parse::parse_numstat(&numstat)?
+            crate::parse::parse_numstat(numstat)?
                 .into_iter()
                 .map(|e| {
                     let c = e.change;
@@ -161,7 +168,7 @@ impl Repo {
                     (e.path, v)
                 })
                 .collect();
-        let fields = split_z(&raw);
+        let fields = split_z(raw);
         let mut out = Vec::new();
         let mut it = fields.into_iter();
         while let Some(head) = it.next() {
@@ -189,11 +196,15 @@ impl Repo {
     }
 
     /// Commits whose parent `sha` is, among those reachable from any ref
-    /// (at most `scan` commits back from the tips).
-    pub fn children_of(&self, sha: &str, scan: usize) -> Result<Vec<String>> {
+    /// (at most `scan` commits back from the tips). `since` is when `sha`
+    /// was committed: nothing older can be its child, give or take a clock
+    /// that was wrong by a day.
+    pub fn children_of(&self, sha: &str, since: i64, scan: usize) -> Result<Vec<String>> {
         let sha = self.commit_sha(sha)?;
         let max = format!("--max-count={scan}");
-        let out = self.run(&["rev-list", "--all", "--parents", &max, "--"])?;
+        // Not `--since`, which takes a small number for a day or a year.
+        let since = format!("--max-age={}", (since - 86_400).max(0));
+        let out = self.run(&["rev-list", "--all", "--parents", &since, &max, "--"])?;
         Ok(String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|l| {
@@ -391,4 +402,22 @@ impl Repo {
             .map(|o| String::from_utf8_lossy(&o).trim().to_string())
             .filter(|s| !s.is_empty()))
     }
+}
+
+/// How much of `git diff --raw --numstat -z` the raw records take.
+fn raw_len(out: &[u8]) -> usize {
+    let mut at = 0;
+    while out.get(at) == Some(&b':') {
+        let mut fields = out[at..].split(|b| *b == 0);
+        let head = fields.next().unwrap_or_default();
+        let two = head
+            .rsplit(|b| *b == b' ')
+            .next()
+            .is_some_and(|s| matches!(s.first(), Some(b'R' | b'C')));
+        at += head.len() + 1;
+        for path in fields.take(if two { 2 } else { 1 }) {
+            at += path.len() + 1;
+        }
+    }
+    at.min(out.len())
 }

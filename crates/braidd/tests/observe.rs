@@ -309,6 +309,63 @@ fn iso(ms: i64) -> String {
 
 const MODEL: &str = "claude-opus-5-6";
 
+/// An agent that writes and commits in one go: the commit comes while its
+/// events still wait their turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_right_after_the_write_is_still_the_agents() {
+    let lab = Lab::start().await;
+    lab.hook("one", "UserPromptSubmit", json!({})).await;
+    lab.id_of("one").await;
+    // The daemon has its hands full for a moment.
+    let app = lab.app.clone();
+    let (full, held) = std::sync::mpsc::channel();
+    let busy = std::thread::spawn(move || {
+        let _fleet = app.agents.fleet.lock().unwrap();
+        full.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+    });
+    held.recv().unwrap();
+    lab.write("one", "c1", "src/pay.ts", "one\ntwo\nthree\n")
+        .await;
+    let sha = lab.commit("Add pay").await;
+    busy.join().unwrap();
+    let c = lab
+        .get(&format!("/v1/repos/{}/{}/commit/{sha}", lab.ws, lab.repo))
+        .await;
+    assert_eq!(c["sessions"][0]["lines"], 3, "{c:#}");
+    assert_eq!(c["sessions"][0]["grade"], "A");
+}
+
+/// The same work, in a worktree git made and Braid didn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_in_a_linked_worktree_is_the_sessions_too() {
+    let lab = Lab::start().await;
+    let dir = lab.web.with_file_name("web.worktrees").join("express");
+    let to = dir.to_str().unwrap();
+    git(
+        &lab.web,
+        &["worktree", "add", "-q", "-b", "braid/express", to],
+    );
+    lab.hook_in(&dir, "one", "UserPromptSubmit", json!({}))
+        .await;
+    lab.write_in(&dir, "one", "c1", "src/pay.ts", "one\ntwo\n")
+        .await;
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "Add pay"]);
+    let body = json!({ "cwd": dir, "hook": "post-commit" });
+    let (status, v) = lab.call("POST", "/hooks/git", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    lab.write_in(&dir, "one", "c2", "src/cart.ts", "three\n")
+        .await;
+    let v = lab
+        .until("one", |v| {
+            v["files"].as_array().is_some_and(|f| f.len() == 2)
+        })
+        .await;
+    assert_eq!(v["outcome"]["committed"], 2, "{v:#}");
+    assert_eq!(v["commits"][0]["subject"], "Add pay");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_tells_what_it_did_used_and_committed() {
     let lab = Lab::start().await;

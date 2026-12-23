@@ -90,6 +90,8 @@ export function savePref(key: string, value: string): void {
 
 const PAGE = 500;
 const MAX = 5000;
+/** How long an action waits for a write that is nearly done, in ms. */
+const PATIENCE = 400;
 
 class RepoStore {
   api = $state<RepoApi | null>(null);
@@ -165,6 +167,11 @@ class RepoStore {
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private pulseTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The newest thing started, until the view shows what it did; null
+   * when the view is up to date with it. */
+  private going: Promise<unknown> | null = null;
+  /** The repo whose first load is done. */
+  private loaded = '';
   private seq = 0;
 
   get repoName(): string {
@@ -177,6 +184,7 @@ class RepoStore {
     const key = `${ws}/${repo}/${wt ?? ''}`;
     if (key === this.key) return;
     this.key = key;
+    this.loaded = '';
     this.api = new RepoApi(ws, repo, wt);
     this.state = null;
     this.files = [];
@@ -206,7 +214,7 @@ class RepoStore {
     this.commands = null;
     this.panel = null;
     this.collapse = parseCollapse(loadPref(collapseKey(this.collapseId)));
-    void this.refresh();
+    this.track(this.refresh());
     if (!this.agentsAsked) {
       this.agentsAsked = true;
       aiAgents()
@@ -250,12 +258,17 @@ class RepoStore {
       );
     if (parts.includes('log')) jobs.push(this.loadLog());
     if (this.compare) jobs.push(this.recompare(api, this.compare));
-    if (parts.includes('refs')) this.loadExtras(api, key);
     const results = await Promise.allSettled(jobs);
     const bad = results.find((r) => r.status === 'rejected');
     if (this.key !== key) return;
+    // After the parts that fill the view, which would wait for them: a
+    // browser asks one place six things at a time.
+    if (parts.includes('refs')) this.loadExtras(api, key);
     this.loadError = bad && bad.status === 'rejected' ? failure(bad.reason).message : null;
-    this.version++;
+    // What opened with the repo has just been read: only what comes after
+    // may have changed it.
+    if (this.loaded === key) this.version++;
+    else this.loaded = key;
   }
 
   /** The forge, LFS, Git Flow and commands. Each fails quietly: a daemon
@@ -408,7 +421,45 @@ class RepoStore {
 
   /** Runs something braidd does as an activity, under an ID `cancel` can
    * name; null when it failed or was cancelled. */
-  async run<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {
+  run<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {
+    return this.track(this.start(title, work));
+  }
+
+  private track<T>(going: Promise<T>): Promise<T> {
+    this.going = going;
+    const over = (): void => {
+      if (this.going === going) this.going = null;
+    };
+    void going.then(over, over);
+    return going;
+  }
+
+  /** Waits for what is running now, and for the view to show it. */
+  async idle(): Promise<void> {
+    while (this.going) await this.going;
+  }
+
+  /** Does something that says what git is about to do ("Push 2 commits to
+   * origin/main") once the view knows where the repo stands: at once, or
+   * after the first read, or after a write that is nearly done. One that
+   * takes longer, like a fetch, holds nothing up. */
+  when(then: () => void): void {
+    const known = (): boolean => !!this.state && !!this.refs;
+    if (!this.going && known()) {
+      then();
+      return;
+    }
+    const key = this.key;
+    const soon = known() ? [new Promise((r) => setTimeout(r, PATIENCE))] : [];
+    void Promise.race([this.idle(), ...soon]).then(() => {
+      // Not in another repo, nor over a question asked meanwhile.
+      if (this.key !== key || this.dialog) return;
+      if (known()) then();
+      else if (this.loadError) this.say(this.loadError);
+    });
+  }
+
+  private async start<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {
     const id = newActivity();
     this.busy = title;
     this.running = id;

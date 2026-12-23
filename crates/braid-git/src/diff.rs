@@ -6,7 +6,7 @@
 //! patches that follow are matched to them by path: a file can have none
 //! (only whitespace changed and it's ignored) or two (its type changed).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -56,6 +56,8 @@ pub struct DiffFile {
     pub submodule: Option<SubmoduleMove>,
     pub hunks: Vec<Hunk>,
     pub truncated: bool,
+    /// Lines added and removed in all of it, when only the start is here.
+    pub whole: Option<(usize, usize)>,
     /// A hash of this file's patch text, so a selection made on one
     /// version of the diff is never applied to another.
     pub key: String,
@@ -207,6 +209,14 @@ impl Repo {
             }
         }
         let on_disk = matches!(spec, DiffSpec::Work | DiffSpec::Tree { .. });
+        if on_disk && files.iter().any(maybe_unchanged) {
+            let real: HashSet<String> = self
+                .changed_lines_in(spec, &opts.paths)?
+                .into_iter()
+                .map(|e| e.path)
+                .collect();
+            files.retain(|f| !maybe_unchanged(f) || real.contains(&f.path));
+        }
         self.fill_sizes(&mut files, on_disk)?;
         for f in &mut files {
             f.submodule = self.submodule_move(f)?;
@@ -261,17 +271,8 @@ impl Repo {
         if rev.is_empty() || rev.starts_with('-') {
             return Err(Error::Invalid(format!("{rev} is not a commit")));
         }
-        let spec = format!("{rev}^{{commit}}");
-        self.run_ok(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &spec,
-        ])?
-        .map(|o| String::from_utf8_lossy(&o).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Invalid(format!("{rev} is not a commit")))
+        self.resolve(rev)?
+            .ok_or_else(|| Error::Invalid(format!("{rev} is not a commit")))
     }
 
     /// The `n`th parent of `sha` (1-based), or the empty tree for a root
@@ -339,9 +340,25 @@ impl Repo {
     }
 }
 
+/// Listed, with nothing to show for it: only its whitespace changed, which
+/// this diff leaves out, or it was saved again as it was. Git lists that
+/// one too, as it isn't let to note in the index that it looked.
+fn maybe_unchanged(f: &DiffFile) -> bool {
+    f.status == 'M'
+        && f.hunks.is_empty()
+        && !f.binary
+        && f.blobs[1].is_none()
+        && f.old_mode == f.new_mode
+}
+
 /// Cuts a file's diff to its first [`MAX_LINES`] lines, in the middle of a
 /// hunk when need be: a new file is one hunk however long it is.
 fn cut(f: &mut DiffFile) {
+    let all = |k: char| {
+        let lines = f.hunks.iter().flat_map(|h| &h.lines);
+        lines.filter(|l| l.k == k).count()
+    };
+    let whole = (all('+'), all('-'));
     let mut room = MAX_LINES;
     for i in 0..f.hunks.len() {
         let len = f.hunks[i].lines.len();
@@ -352,6 +369,7 @@ fn cut(f: &mut DiffFile) {
         f.hunks[i].lines.truncate(room);
         f.hunks.truncate(i + usize::from(room > 0));
         f.truncated = true;
+        f.whole = Some(whole);
         return;
     }
 }
@@ -535,6 +553,7 @@ fn parse_file(raw: Raw, chunks: &[&str]) -> DiffFile {
         submodule: None,
         hunks,
         truncated: false,
+        whole: None,
         header,
         blobs: raw.blobs,
     }
@@ -935,6 +954,7 @@ diff --git \"a/empty \\\"one\\\".txt\" \"b/empty \\\"one\\\".txt\"\nnew file mod
                 lines: ls,
             }],
             truncated: false,
+            whole: None,
             key: String::new(),
             header: vec![
                 "diff --git a/f.txt b/f.txt".into(),

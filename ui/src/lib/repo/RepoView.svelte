@@ -108,12 +108,6 @@
     app.repoCommit = null;
   });
 
-  // A `repo` frame for this repo: fetch again.
-  $effect(() => {
-    const p = app.repoPulse;
-    if (p.n && p.repo === app.repo) repo.pulse();
-  });
-
   /** The stash picked in the graph: its changes need its own view, as its
    * untracked files are in no commit of the list. */
   const stashed = $derived(repo.stashAt(repo.selected));
@@ -130,16 +124,23 @@
     untrack(() => repo.state && repo.pulse());
   });
 
+  const ready = <T extends { run(): void }>(list: T[]): T[] => list.map((a) => ({ ...a, run: () => repo.when(a.run) }));
+
   // The palette's git actions, kept current.
   $effect(() => {
-    app.repoActions = act.actionList();
+    app.repoActions = ready(act.actionList());
   });
 
   onMount(() => {
     void tick().then(() => document.querySelector<HTMLElement>('.commits [role="listbox"], .tree')?.focus());
-    const touched = (id: string): void => tabs.touch(id);
+    // Every frame, as it comes: going back to a repo reads it anyway, and
+    // is no reason to read it once more for a frame seen before.
+    const touched = (id: string): void => {
+      tabs.touch(id);
+      if (id === app.repo) repo.pulse();
+    };
     app.repoListeners.add(touched);
-    app.repoFind = { actions: findActions, things: findThings };
+    app.repoFind = { actions: (q) => ready(findActions(q)), things: findThings };
     return () => {
       app.repoListeners.delete(touched);
       tabs.stop();
@@ -175,7 +176,7 @@
     switch (k) {
       case 'undo':
         e.preventDefault();
-        void repo.undo();
+        repo.when(() => void repo.undo());
         return;
       case 'message':
         e.preventDefault();
@@ -183,31 +184,31 @@
         return;
       case 'branch':
         e.preventDefault();
-        act.newBranch();
+        repo.when(() => act.newBranch());
         return;
       case 'tag':
         e.preventDefault();
-        act.newTag();
+        repo.when(() => act.newTag());
         return;
       case 'merge':
         e.preventDefault();
-        act.merge();
+        repo.when(() => act.merge());
         return;
       case 'rebase':
         e.preventDefault();
-        act.rebaseOnto();
+        repo.when(() => act.rebaseOnto());
         return;
       case 'fetch':
         e.preventDefault();
-        act.fetch();
+        repo.when(() => act.fetch());
         return;
       case 'pull':
         e.preventDefault();
-        act.pull();
+        repo.when(() => act.pull());
         return;
       case 'push':
         e.preventDefault();
-        act.push();
+        repo.when(() => act.push());
         return;
       case 'search':
         e.preventDefault();
@@ -319,27 +320,27 @@
           Commits
         </button>
       </span>
-      <button class="bd-btn bd-btn--sm bd-btn--ghost" title="Fetch (F)" aria-keyshortcuts="f" onclick={() => act.fetch()}>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" title="Fetch (F)" aria-keyshortcuts="f" onclick={() => repo.when(() => act.fetch())}>
         <RefreshCw size={16} strokeWidth={1.5} aria-hidden="true" />
         Fetch
       </button>
-      <button class="bd-btn bd-btn--sm bd-btn--ghost" title={pullLabel(up?.behind ?? 0, up?.name ?? null)} aria-keyshortcuts="l" onclick={() => act.pull()}>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" title={pullLabel(up?.behind ?? 0, up?.name ?? null)} aria-keyshortcuts="l" onclick={() => repo.when(() => act.pull())}>
         <Download size={16} strokeWidth={1.5} aria-hidden="true" />
         Pull{#if up?.behind}<span class="count">{up.behind}</span>{/if}
       </button>
-      <button class="bd-btn bd-btn--sm bd-btn--ghost" title={pushLabel(up?.ahead ?? 0, up?.name ?? null)} aria-keyshortcuts="p" onclick={() => act.push()}>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" title={pushLabel(up?.ahead ?? 0, up?.name ?? null)} aria-keyshortcuts="p" onclick={() => repo.when(() => act.push())}>
         <Upload size={16} strokeWidth={1.5} aria-hidden="true" />
         Push{#if up?.ahead}<span class="count">{up.ahead}</span>{/if}
       </button>
-      <button class="bd-btn bd-btn--sm bd-btn--ghost" title="New branch (B)" aria-keyshortcuts="b" onclick={() => act.newBranch()}>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" title="New branch (B)" aria-keyshortcuts="b" onclick={() => repo.when(() => act.newBranch())}>
         <GitBranch size={16} strokeWidth={1.5} aria-hidden="true" />
         Branch
       </button>
-      <button class="bd-btn bd-btn--sm bd-btn--ghost" title="Stash changes" onclick={() => act.stashPush()}>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" title="Stash changes" onclick={() => repo.when(() => act.stashPush())}>
         <Archive size={16} strokeWidth={1.5} aria-hidden="true" />
         Stash
       </button>
-      <button class="bd-btn bd-btn--sm bd-btn--ghost" title="Undo the last git action (⌘Z)" aria-keyshortcuts="Meta+Z Control+Z" onclick={() => void repo.undo()}>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost" title="Undo the last git action (⌘Z)" aria-keyshortcuts="Meta+Z Control+Z" onclick={() => repo.when(() => void repo.undo())}>
         <Undo2 size={16} strokeWidth={1.5} aria-hidden="true" />
         Undo
       </button>
