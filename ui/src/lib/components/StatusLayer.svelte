@@ -46,6 +46,15 @@
   <p class="loading" aria-live="polite">Loading the map…</p>
 {/if}
 
+<div class="banners">
+{#if app.gitProblem && !offline}
+  <div class="banner" role="alert">
+    <span class="bd-badge bd-badge--warn">Git</span>
+    <span>{app.gitProblem}</span>
+    <button class="bd-btn bd-btn--sm" onclick={() => void app.checkGit()}>Check again</button>
+    <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => (app.gitProblem = null)}>Hide</button>
+  </div>
+{/if}
 {#if offline}
   <div class="banner" role="status">
     <span class="bd-badge bd-badge--warn">Offline</span>
@@ -61,6 +70,7 @@
     <span>{app.notice}</span>
   </div>
 {/if}
+</div>
 
 <style>
   .center {
@@ -103,13 +113,20 @@
     font: var(--body-sm);
     color: var(--ink-muted);
   }
-  .banner {
+  .banners {
     position: absolute;
     top: calc(var(--space-2) + var(--map-top, 0px));
     left: 50%;
     transform: translateX(-50%);
     z-index: 6;
+    width: max-content;
     max-width: calc(100% - 2 * var(--space-4));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .banner {
     display: flex;
     align-items: center;
     gap: var(--space-2);

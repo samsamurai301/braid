@@ -211,3 +211,25 @@ async fn a_repo_is_picked_from_the_forge_and_cloned() {
         "gh isn't signed in. Run `gh auth login`, then try again."
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_git_that_is_too_old_is_said_in_words() {
+    let test = "a_git_that_is_too_old_is_said_in_words";
+    let git = r#"
+if [ "$1" = --version ] && [ ! -f "$SAID/git.updated" ]; then echo "git version 2.34.1"; exit; fi
+PATH="${PATH#*:}" exec git "$@"
+"#;
+    if !with_programs(test, &[("git", git)]) {
+        return;
+    }
+    let d = Daemon::start().await;
+    let (status, v) = d.call("GET", "/v1/git", None).await;
+    assert_eq!((status, &v["version"]), (StatusCode::OK, &json!("2.34.1")));
+    let why = v["problem"].as_str().unwrap();
+    assert!(why.contains("needs git 2.38 or later"), "{why}");
+    assert!(why.contains("has 2.34.1, at "), "{why}");
+    // Updated while Braid runs.
+    std::fs::write(said_file("git", "updated"), "").unwrap();
+    let (_, v) = d.call("GET", "/v1/git", None).await;
+    assert_eq!(v["problem"], serde_json::Value::Null, "{v}");
+}

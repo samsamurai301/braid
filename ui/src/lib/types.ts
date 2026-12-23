@@ -244,6 +244,12 @@ export interface FolderPreview {
   repos: FoundRepo[];
 }
 
+/** The git on this machine, and why Braid can't work with it. */
+export interface GitCheck {
+  version: string | null;
+  problem: string | null;
+}
+
 export interface Hit {
   id: string;
   kind: Kind;

@@ -6,7 +6,7 @@ A live map of your repos and the agents working on them. Local-first: one daemon
 
 ## Try it
 
-Needs Rust 1.96, Node 24, pnpm 11 and git, on macOS or Linux.
+Needs Rust 1.96, Node 24, pnpm 11 and git 2.38 or later, on macOS or Linux.
 
 ```bash
 pnpm --dir ui install && pnpm --dir ui build

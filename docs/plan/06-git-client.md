@@ -310,7 +310,7 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `patch/save` | `{ from, sha?, base?, index?, parent?, paths, to }`: writes a new `.patch` or `.diff` file, never over one (G6) |
 | `patch/check`, `patch/apply` | `{ patch }`, or `{ base64 }` when it isn't UTF-8. The check answers `PatchCheck`; applying changes files on disk only and can be undone (G6) |
 
-Workspace level: `POST /v1/clone { url, into, name?, ws?, via?: 'gh'|'glab', host? }` (with `via`, `url` is `owner/name` and the CLI clones it) answers `{ ok, activity, path, added }`, `added` only when the clone is one of the workspace's repos, and `POST /v1/init { path }` (G4, G6); `GET /v1/forge/repos?cli=gh|glab&host=` lists what the person can clone, up to 500, `{ repos: { name, about, private, fork, archived }[], more }` (G7); `GET /v1/activity?ws=` and `POST /v1/activity/{id}/cancel`; `POST /v1/fetch { ws, prune? }` fetches every repo of a workspace, four at a time, as one activity, and answers `{ ok, activity, fetched: string[], failed: { repo, error }[], without_remotes: string[] }`; `GET` and `POST /v1/settings/git { fetch_every: number|null }`, the minutes between background fetches.
+Workspace level: `POST /v1/clone { url, into, name?, ws?, via?: 'gh'|'glab', host? }` (with `via`, `url` is `owner/name` and the CLI clones it) answers `{ ok, activity, path, added }`, `added` only when the clone is one of the workspace's repos, and `POST /v1/init { path }` (G4, G6); `GET /v1/git` answers `{ version, problem }`, why the git on this machine won't do, in words, or null; `GET /v1/forge/repos?cli=gh|glab&host=` lists what the person can clone, up to 500, `{ repos: { name, about, private, fork, archived }[], more }` (G7); `GET /v1/activity?ws=` and `POST /v1/activity/{id}/cancel`; `POST /v1/fetch { ws, prune? }` fetches every repo of a workspace, four at a time, as one activity, and answers `{ ok, activity, fetched: string[], failed: { repo, error }[], without_remotes: string[] }`; `GET` and `POST /v1/settings/git { fetch_every: number|null }`, the minutes between background fetches.
 
 ### Live updates
 
@@ -479,7 +479,7 @@ Status on 23 Dec 2026: the core of every milestone is built, but the matrix is *
 | Risk | Early sign | Response |
 | --- | --- | --- |
 | Parity takes over the roadmap | Map, fleet and review work stalls for git-client rows | G1 to G5 are the daily core; G6 and G7 rows wait behind MVP Musts if time runs short |
-| Git output changes between versions | A parser test fails on a new git in CI | Parsers use porcelain and `-z` formats, which git keeps stable; the minimum git version is checked at start |
+| Git output changes between versions | A parser test fails on a new git in CI | Parsers use porcelain and `-z` formats, which git keeps stable; the git version is checked at start, and below 2.38 (`braid_git::version::MINIMUM`, with the reasons) the app, `braid open` and `braidd`'s log say so |
 | Partial staging corrupts the index | A selection stages something unexpected | The daemon recomputes and checks the diff key before applying; tests compare with `git add -p` |
 | A write loses work | Undo can't restore something | Discards save blobs first; ref moves are logged; destructive actions are confirmed with numbers |
 | The UI grows past the budget | Budget check fails in CI | The Repository view is a lazy chunk; no editor or highlighter libraries |

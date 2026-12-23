@@ -39,7 +39,7 @@ Missing:
 - [x] **A26** Pick several steps in the interactive rebase and act on them together. (UI: "several commits of a plan at once" (6 tests), the plan itself runs as in `an_interactive_rebase_moves_other_branches_along`)
 - [x] **A27** Bisect labels (good, bad, skipped) on the graph's rows. (tests: `a_bisect_shows_its_marks_and_what_it_found`; UI: "says what a bisect found, or why it can’t tell")
 - [x] **A28** Clone from the person's GitHub or GitLab repos, through `gh` and `glab`; clone reachable from a button; "added to the workspace" only when it was; the running count includes clones. (tests: `a_repo_is_picked_from_the_forge_and_cloned` (with stand-ins for `gh` and `glab`; not tried against the live services), `a_clone_inside_the_workspace_joins_it`; UI: clone.test.ts (8 tests))
-- [ ] **A29** The git version is read at start; below the minimum, Braid says so in words.
+- [x] **A29** The git version is read at start; below the minimum, Braid says so in words. (tests: `a_git_that_is_too_old_is_said_in_words`, `a_git_that_is_too_old_is_said_on_the_way_in`, `an_old_git_is_named_with_what_is_needed`, `a_git_that_is_new_enough_is_fine`; UI: git-check.test.ts. The minimum, 2.38, goes by git’s release notes; Braid was not run on an older git)
 
 ## R · Reading and the working copy
 

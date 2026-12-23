@@ -8,7 +8,7 @@ import { Stream, type StreamStatus } from './stream.ts';
 import { Sequence } from './repo/keys.ts';
 import type { Activity } from './repo/types.ts';
 import { heatStep, loud, nextFade } from './observe.ts';
-import type { FolderPreview, FolderSuggestion, Heat, Hit, Overlap, ServerMsg, Session, WorkspaceInfo, Worktree } from './types.ts';
+import type { FolderPreview, FolderSuggestion, GitCheck, Heat, Hit, Overlap, ServerMsg, Session, WorkspaceInfo, Worktree } from './types.ts';
 
 export type Theme = 'system' | 'light' | 'dark';
 export type AgentsTab = 'inbox' | 'fleet' | 'usage' | 'worktrees';
@@ -55,6 +55,8 @@ class App {
   rev = $state(0);
   phase = $state<Phase>('starting');
   message = $state<string | null>(null);
+  /** Why the git on this machine won't do, until it's put away. */
+  gitProblem = $state<string | null>(null);
   status = $state<StreamStatus>('connecting');
   workspaces = $state<WorkspaceInfo[]>([]);
   ws = $state<string | null>(null);
@@ -152,12 +154,22 @@ class App {
       this.phase = status === 401 ? 'signin' : 'unreachable';
       return;
     }
+    void this.checkGit();
     const first = this.workspaces.find((w) => w.id === linkWs) ?? this.workspaces[0];
     if (!first) {
       this.phase = 'empty';
       return;
     }
     this.open(first.id);
+  }
+
+  /** Asks whether the git on this machine will do. */
+  async checkGit(): Promise<void> {
+    try {
+      this.gitProblem = (await api<GitCheck>('/v1/git')).problem;
+    } catch {
+      // braidd is gone, or older than this page: the other calls say so.
+    }
   }
 
   /** A sign-in or workspace link opened in a tab that already shows Braid:

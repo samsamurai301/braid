@@ -31,6 +31,7 @@ pub mod show;
 pub mod stash;
 pub mod status;
 pub mod submodule;
+pub mod version;
 pub mod work;
 mod worktree;
 

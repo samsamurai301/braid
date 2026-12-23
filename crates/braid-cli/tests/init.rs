@@ -61,3 +61,26 @@ fn init_without_repos_fails_with_a_plain_message() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.starts_with("braid: No git repos in"), "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_git_that_is_too_old_is_said_on_the_way_in() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, bin) = (tmp.path().join("home"), tmp.path().join("bin"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let git = bin.join("git");
+    std::fs::write(&git, "#!/bin/sh\necho 'git version 2.34.1'\n").unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", bin.display());
+    let said = |args: &[&str]| {
+        let mut cmd = braid(&home);
+        let out = cmd.args(args).env("PATH", &path).output().unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let folder = tmp.path().display().to_string();
+    let err = said(&["init", &folder]);
+    assert!(err.contains("Braid needs git 2.38 or later"), "{err}");
+    assert!(!said(&["stop"]).contains("needs git"));
+}
