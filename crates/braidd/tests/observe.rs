@@ -522,6 +522,24 @@ async fn two_agents_in_two_worktrees_are_told_before_they_collide() {
         .await;
     assert_eq!(list[0]["files"][1]["path"], "src/new.ts");
 
+    // Git fails in a third one: what's known of the others stands.
+    let (status, _) = lab
+        .call("POST", "/v1/overlaps/dismiss", Some(quiet(false)))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, v) = lab.call("POST", "/v1/worktrees", Some(new("three"))).await;
+    assert!(status.is_success(), "{v}");
+    let three = lab.web.with_file_name("web.worktrees").join("three");
+    std::fs::write(three.join(".git"), "gitdir: /nowhere\n").unwrap();
+    lab.write_in(one, "a", "a5", "src/cart.ts", &edited(2, "aa"))
+        .await;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(4) {
+        let list = lab.get(&format!("/v1/overlaps?ws={}", lab.ws)).await;
+        assert_eq!(list[0]["dismissed"], true, "{list:#}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
     // One side takes its change back: over.
     std::fs::remove_file(two.join("src/new.ts")).unwrap();
     lab.write_in(two, "b", "b4", "src/cart.ts", TWELVE).await;
@@ -548,6 +566,20 @@ async fn two_agents_in_one_folder_are_told_while_both_work() {
     lab.hook("a", "Stop", json!({})).await;
     lab.overlaps("one finished", <[Value]>::is_empty).await;
     assert_eq!(lab.session("b").await.unwrap()["session"]["overlaps"], 0);
+
+    // Put aside, it stays aside from one turn to the next.
+    lab.hook("a", "UserPromptSubmit", json!({})).await;
+    let list = lab.overlaps("both again", |l| l.len() == 1).await;
+    assert_eq!(list[0]["dismissed"], false);
+    let quiet = json!({ "ws": lab.ws, "id": list[0]["id"] });
+    let (status, _) = lab.call("POST", "/v1/overlaps/dismiss", Some(quiet)).await;
+    assert_eq!(status, StatusCode::OK);
+    lab.hook("a", "Stop", json!({})).await;
+    lab.overlaps("one finished again", <[Value]>::is_empty)
+        .await;
+    lab.hook("a", "UserPromptSubmit", json!({})).await;
+    let list = lab.overlaps("a new turn", |l| l.len() == 1).await;
+    assert_eq!(list[0]["dismissed"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]

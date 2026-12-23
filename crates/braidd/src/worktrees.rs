@@ -112,7 +112,17 @@ pub fn refresh(app: &AppState, handle: &WsHandle) {
         let list = match worktree::list(&repo.root) {
             Ok(list) => list,
             Err(e) => {
+                // They haven't gone because git couldn't list them.
                 tracing::debug!(repo = %repo.name, "can't list worktrees: {e}");
+                let id = repo.id.to_string();
+                for w in app.worktrees.list(&handle.id) {
+                    if w.repo == id {
+                        if !w.missing {
+                            paths.insert(canonical(Path::new(&w.path)));
+                        }
+                        out.push(w);
+                    }
+                }
                 continue;
             }
         };

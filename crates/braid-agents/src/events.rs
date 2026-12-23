@@ -22,6 +22,11 @@ pub const KEEP_SESSIONS: Duration = Duration::from_secs(7 * 24 * 3600);
 /// How long usage, and the sessions it belongs to, can be looked up.
 pub const KEEP_USAGE: Duration = Duration::from_secs(180 * 24 * 3600);
 
+/// What the ID of an overlap between two sessions in one folder starts
+/// with. It comes and goes with their turns, so a dismissal of one isn't
+/// dropped when it goes, but once its sessions are long over.
+pub const SAME_FOLDER: &str = "ovs_";
+
 /// What the log keeps of an event.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -235,6 +240,10 @@ impl EventLog {
         self.conn.execute(
             "DELETE FROM sessions WHERE updated < ?1",
             [now - KEEP_USAGE.as_millis() as i64],
+        )?;
+        self.conn.execute(
+            "DELETE FROM dismissed WHERE at < ?1 AND substr(id, 1, 4) = ?2",
+            params![now - KEEP_EVENTS.as_millis() as i64, SAME_FOLDER],
         )?;
         for table in ["usage", "usage_files"] {
             self.conn.execute(
@@ -674,6 +683,20 @@ mod tests {
         // Reading goes on where it stopped after a restart.
         let kept = EventLog::open_in(tmp.path()).unwrap().places().unwrap();
         assert_eq!(kept[Path::new("/t/a.jsonl")], place);
+    }
+
+    #[test]
+    fn only_dismissals_that_come_and_go_with_turns_get_old() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = EventLog::open_in(tmp.path()).unwrap();
+        let day = 24 * 3600 * 1000;
+        for (id, at) in [("ovs_old", 0), ("ovs_new", 30 * day), ("ovl_old", 0)] {
+            log.dismiss(id, &BTreeMap::new(), at).unwrap();
+        }
+        log.prune(31 * day).unwrap();
+        let mut left: Vec<String> = log.dismissed().unwrap().into_keys().collect();
+        left.sort();
+        assert_eq!(left, ["ovl_old", "ovs_new"]);
     }
 
     #[test]

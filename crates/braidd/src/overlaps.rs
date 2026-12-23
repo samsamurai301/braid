@@ -12,6 +12,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use braid_agents::events::SAME_FOLDER;
 use braid_agents::{State as Doing, WaitReason};
 use braid_git::Repo;
 use braid_git::overlap::{Footprint, Side, Span, Touched, shared, trial_merge};
@@ -32,6 +33,8 @@ const GAP: Duration = Duration::from_secs(2);
 const EASE: u32 = 5;
 /// Look at everything again now and then, in case a change was missed.
 const FALLBACK: Duration = Duration::from_secs(5 * 60);
+/// ...and sooner when git failed somewhere, twice as long each time.
+const RETRY: Duration = Duration::from_secs(5);
 /// Two sessions share a file when both wrote it this recently.
 const TOGETHER_MS: i64 = 60 * 60 * 1000;
 /// Checkouts of one repo that are compared.
@@ -53,6 +56,9 @@ fn loud(o: &WireOverlap) -> bool {
 
 pub struct Overlaps {
     lists: Mutex<HashMap<String, Vec<WireOverlap>>>,
+    /// Held from reading a list to putting its successor in place: a look
+    /// and a dismissal can come at the same time.
+    publishing: Mutex<()>,
     /// The ID of a workspace whose overlaps changed.
     pub changed: broadcast::Sender<String>,
 }
@@ -61,6 +67,7 @@ impl Default for Overlaps {
     fn default() -> Overlaps {
         Overlaps {
             lists: Mutex::default(),
+            publishing: Mutex::default(),
             changed: broadcast::channel(64).0,
         }
     }
@@ -102,6 +109,7 @@ impl Touches {
 pub fn start(app: Arc<AppState>, handle: Arc<WsHandle>) {
     tokio::spawn(async move {
         let mut look = Look::default();
+        let mut failed = 0;
         lock(&handle.touches).all = true;
         loop {
             if handle.is_closed() {
@@ -110,23 +118,32 @@ pub fn start(app: Arc<AppState>, handle: Arc<WsHandle>) {
             }
             let started = Instant::now();
             let (a, h) = (app.clone(), handle.clone());
-            look = match tokio::task::spawn_blocking(move || {
-                look.refresh(&a, &h);
-                look
+            let well;
+            (look, well) = match tokio::task::spawn_blocking(move || {
+                let well = look.refresh(&a, &h);
+                (look, well)
             })
             .await
             {
-                Ok(l) => l,
+                Ok(done) => done,
                 Err(e) => {
                     tracing::warn!("a look for overlaps panicked: {e}");
-                    lock(&handle.touches).all = true;
-                    Look::default()
+                    (Look::default(), false)
                 }
+            };
+            let again = if well {
+                failed = 0;
+                FALLBACK
+            } else {
+                // Whatever went wrong, look at all of it next time.
+                lock(&handle.touches).all = true;
+                failed = (failed + 1).min(8);
+                FALLBACK.min(RETRY * (1 << (failed - 1)))
             };
             let took = started.elapsed();
             tokio::select! {
                 _ = handle.overlaps_dirty.notified() => {}
-                _ = tokio::time::sleep(FALLBACK) => lock(&handle.touches).all = true,
+                _ = tokio::time::sleep(again) => lock(&handle.touches).all = true,
             }
             let rest = GAP.max(took * EASE).saturating_sub(started.elapsed());
             tokio::time::sleep(SETTLE.max(rest)).await;
@@ -182,12 +199,14 @@ struct Place {
     branch: Option<String>,
     main: bool,
     /// In the middle of a merge or rebase: its files aren't anyone's work
-    /// yet, so what was known of it stands.
+    /// yet. Or git failed in it. What was known of it stands.
     busy: bool,
 }
 
 impl Look {
-    fn refresh(&mut self, app: &AppState, handle: &WsHandle) {
+    /// Looks at everything that changed. Returns false when git failed
+    /// somewhere: what was known there stands until a look goes well.
+    fn refresh(&mut self, app: &AppState, handle: &WsHandle) -> bool {
         self.count += 1;
         let touches = std::mem::take(&mut *lock(&handle.touches));
         let repos: Vec<RepoInfo> = handle
@@ -199,24 +218,34 @@ impl Look {
             .collect();
         let mut found = Vec::new();
         let mut live = HashSet::new();
+        let mut well = true;
         for repo in &repos {
-            if let Err(e) = self.repo(app, handle, repo, &touches, &mut live, &mut found) {
-                tracing::debug!(repo = %repo.name, "can't look for overlaps: {e}");
-                // Whatever went wrong, look at all of it next time.
-                lock(&handle.touches).all = true;
+            match self.repo(app, handle, repo, &touches, &mut live, &mut found) {
+                Ok(all) => well &= all,
+                Err(e) => {
+                    tracing::debug!(repo = %repo.name, "can't look for overlaps: {e}");
+                    well = false;
+                    let id = repo.id.to_string();
+                    let known = app.overlaps.list(&handle.id).into_iter();
+                    found.extend(known.filter(|o| o.repo == id && o.level != "folder"));
+                }
             }
             together(app, handle, repo, &mut found);
         }
-        self.checkouts.retain(|p, _| live.contains(p));
-        self.pairs
-            .retain(|(a, b), _| live.contains(a) && live.contains(b));
+        if well {
+            self.checkouts.retain(|p, _| live.contains(p));
+            self.pairs
+                .retain(|(a, b), _| live.contains(a) && live.contains(b));
+        }
         if self.bases.len() > 4096 {
             self.bases.clear();
         }
         publish(app, handle, found);
+        well
     }
 
-    /// Compares every two checkouts of a repo.
+    /// Compares every two checkouts of a repo. Fails only when it can't say
+    /// which there are; false when git failed in one of them.
     fn repo(
         &mut self,
         app: &AppState,
@@ -225,7 +254,7 @@ impl Look {
         touches: &Touches,
         live: &mut HashSet<PathBuf>,
         found: &mut Vec<WireOverlap>,
-    ) -> braid_git::Result<()> {
+    ) -> braid_git::Result<bool> {
         let id = info.id.to_string();
         let parked: HashMap<PathBuf, bool> = app
             .worktrees
@@ -235,8 +264,9 @@ impl Look {
             .map(|w| (canonical(Path::new(&w.path)), w.parked))
             .collect();
         if parked.values().all(|p| *p) {
-            return Ok(());
+            return Ok(true);
         }
+        let mut well = true;
         let main_repo = Repo::open(&info.root)?;
         let mut places = Vec::new();
         for (i, e) in main_repo.worktrees()?.into_iter().enumerate() {
@@ -259,7 +289,17 @@ impl Look {
             } else {
                 folder(&path)
             };
-            let busy = self.meet(&path, head, touches)?;
+            let busy = match self.meet(&path, head, touches) {
+                Ok(busy) => busy,
+                Err(e) => {
+                    tracing::debug!(checkout = %path.display(), "can't read it: {e}");
+                    well = false;
+                    if !self.checkouts.contains_key(&path) {
+                        continue;
+                    }
+                    true
+                }
+            };
             live.insert(path.clone());
             places.push(Place {
                 path,
@@ -269,22 +309,29 @@ impl Look {
                 busy,
             });
         }
-        let bases = self.own_bases(&places)?;
+        let bases = self.own_bases(&mut places, &mut well);
         for (i, a) in places.iter().enumerate() {
             for b in &places[i + 1..] {
                 let key = (a.path.clone(), b.path.clone());
                 let seen = (self.seen(&a.path), self.seen(&b.path));
                 let known = self.pairs.get(&key).is_some_and(|p| p.seen == seen);
                 if !known && !a.busy && !b.busy {
-                    let hits = self.judge(a, b, &bases)?;
-                    self.pairs.insert(key.clone(), Pair { seen, hits });
+                    match self.judge(a, b, &bases) {
+                        Ok(hits) => {
+                            self.pairs.insert(key.clone(), Pair { seen, hits });
+                        }
+                        Err(e) => {
+                            tracing::debug!(a = %a.name, b = %b.name, "can't compare: {e}");
+                            well = false;
+                        }
+                    }
                 }
                 if let Some(p) = self.pairs.get(&key).filter(|p| !p.hits.is_empty()) {
                     found.push(wire(app, handle, info, a, b, &p.hits));
                 }
             }
         }
-        Ok(())
+        Ok(well)
     }
 
     /// Takes note of a checkout as it is now; says whether it's busy.
@@ -333,14 +380,22 @@ impl Look {
 
     /// Where each worktree parted from the main checkout, with what it did
     /// since read ahead, a few at a time.
-    fn own_bases(&mut self, places: &[Place]) -> braid_git::Result<HashMap<PathBuf, String>> {
+    fn own_bases(&mut self, places: &mut [Place], well: &mut bool) -> HashMap<PathBuf, String> {
         let mut out = HashMap::new();
         let Some(main) = places.iter().find(|p| p.main).map(|p| p.path.clone()) else {
-            return Ok(out);
+            return out;
         };
-        for p in places.iter().filter(|p| !p.main) {
-            if let Some(base) = self.base(&main, &p.path)? {
-                out.insert(p.path.clone(), base);
+        for p in places.iter_mut().filter(|p| !p.main) {
+            match self.base(&main, &p.path) {
+                Ok(Some(base)) => {
+                    out.insert(p.path.clone(), base);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::debug!(checkout = %p.name, "can't tell where it parted: {e}");
+                    *well = false;
+                    p.busy = true;
+                }
             }
         }
         let todo: Vec<(PathBuf, String, Repo)> = places
@@ -366,7 +421,7 @@ impl Look {
                 }
             }
         }
-        Ok(out)
+        out
     }
 
     fn base(&mut self, a: &Path, b: &Path) -> braid_git::Result<Option<String>> {
@@ -523,7 +578,7 @@ fn together(app: &AppState, handle: &WsHandle, info: &RepoInfo, found: &mut Vec<
             sessions: vec![session.to_string()],
         };
         found.push(WireOverlap {
-            id: name(&info.id, &a, &b),
+            id: name(SAME_FOLDER, &info.id, &a, &b),
             repo: info.id.to_string(),
             repo_name: info.name.clone(),
             level: "folder".into(),
@@ -572,6 +627,7 @@ fn wire(
     };
     WireOverlap {
         id: name(
+            "ovl_",
             &info.id,
             &a.path.display().to_string(),
             &b.path.display().to_string(),
@@ -633,8 +689,11 @@ fn target(handle: &WsHandle, repo: NodeId, path: &str) -> Vec<String> {
 }
 
 /// The same two always get the same ID, so a dismissal holds.
-fn name(repo: &NodeId, a: &str, b: &str) -> String {
-    format!("ovl_{}", braid_git::diff::fnv(&format!("{repo}\n{a}\n{b}")))
+fn name(kind: &str, repo: &NodeId, a: &str, b: &str) -> String {
+    format!(
+        "{kind}{}",
+        braid_git::diff::fnv(&format!("{repo}\n{a}\n{b}"))
+    )
 }
 
 fn folder(path: &Path) -> String {
@@ -661,11 +720,27 @@ fn still_covered(o: &WireOverlap, was: &BTreeMap<String, String>) -> bool {
         .all(|f| f.level == "file" || was.get(&f.path).is_some_and(|l| rank(&f.level) <= rank(l)))
 }
 
+/// Puts a look's findings in place.
+fn publish(app: &AppState, handle: &WsHandle, found: Vec<WireOverlap>) {
+    let _one = lock(&app.overlaps.publishing);
+    settle(app, handle, found);
+}
+
 /// Fills in what outlives a look (since when, dismissed) and tells clients
-/// if anything changed.
-fn publish(app: &AppState, handle: &WsHandle, mut found: Vec<WireOverlap>) {
+/// if anything changed. The caller holds `publishing`.
+fn settle(app: &AppState, handle: &WsHandle, mut found: Vec<WireOverlap>) {
     let now = now_ms();
     let before = app.overlaps.list(&handle.id);
+    let resting: HashSet<String> = {
+        let fleet = lock(&app.agents.fleet);
+        let alive = |id: &String| fleet.by_id(id).is_some_and(|s| s.state != Doing::Ended);
+        before
+            .iter()
+            .filter(|o| o.id.starts_with(SAME_FOLDER))
+            .filter(|o| o.a.sessions.iter().chain(&o.b.sessions).all(alive))
+            .map(|o| o.id.clone())
+            .collect()
+    };
     {
         let store = lock(&app.agents.store);
         let dismissed = store
@@ -681,12 +756,14 @@ fn publish(app: &AppState, handle: &WsHandle, mut found: Vec<WireOverlap>) {
                 .get(&o.id)
                 .is_some_and(|was| still_covered(o, was));
         }
-        // Over is over: if the same two meet again, that's news.
+        // Over is over: if the same two meet again, that's news. Two
+        // sessions in one folder are only between turns, though.
         if let Some(s) = store.as_ref() {
-            for gone in before
-                .iter()
-                .filter(|b| dismissed.contains_key(&b.id) && !found.iter().any(|o| o.id == b.id))
-            {
+            for gone in before.iter().filter(|b| {
+                dismissed.contains_key(&b.id)
+                    && !resting.contains(&b.id)
+                    && !found.iter().any(|o| o.id == b.id)
+            }) {
                 let _ = s.undismiss(&gone.id);
             }
         }
@@ -744,28 +821,31 @@ pub async fn dismiss(State(app): State<Arc<AppState>>, Json(d): Json<Dismiss>) -
     let Some(handle) = app.find(&d.ws).await else {
         return refuse(StatusCode::NOT_FOUND, "No such workspace.");
     };
-    let done = tokio::task::spawn_blocking(move || {
-        let list = app.overlaps.list(&d.ws);
-        let Some(o) = list.iter().find(|o| o.id == d.id) else {
-            return false;
-        };
-        let kept = match lock(&app.agents.store).as_ref() {
-            Some(s) if d.undo => s.undismiss(&d.id),
-            Some(s) => s.dismiss(&d.id, &covered(o), now_ms()),
-            None => Ok(()),
-        };
-        if let Err(e) = kept {
-            tracing::warn!("can't keep a dismissal: {e}");
-        }
-        publish(&app, &handle, list);
-        true
-    })
-    .await;
+    let done = tokio::task::spawn_blocking(move || put_aside(&app, &handle, &d.id, d.undo)).await;
     match done {
         Ok(true) => Json(json!({})).into_response(),
         Ok(false) => refuse(StatusCode::NOT_FOUND, "That overlap is over."),
         Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "Braid couldn't do that."),
     }
+}
+
+/// Dismisses an overlap, or takes that back. False when it's over.
+fn put_aside(app: &AppState, handle: &WsHandle, id: &str, undo: bool) -> bool {
+    let _one = lock(&app.overlaps.publishing);
+    let list = app.overlaps.list(&handle.id);
+    let Some(o) = list.iter().find(|o| o.id == id) else {
+        return false;
+    };
+    let kept = match lock(&app.agents.store).as_ref() {
+        Some(s) if undo => s.undismiss(id),
+        Some(s) => s.dismiss(id, &covered(o), now_ms()),
+        None => Ok(()),
+    };
+    if let Err(e) = kept {
+        tracing::warn!("can't keep a dismissal: {e}");
+    }
+    settle(app, handle, list);
+    true
 }
 
 fn refuse(status: StatusCode, message: &str) -> Response {
@@ -800,6 +880,54 @@ mod tests {
         assert!(!still_covered(&overlap(&[("a.ts", "conflict")]), &was));
         assert!(!still_covered(&overlap(&[("b.ts", "conflict")]), &was));
         assert!(!still_covered(&overlap(&[("c.ts", "lines")]), &was));
+    }
+
+    /// A look and a dismissal at the same moment: whichever comes last
+    /// starts from what the other left.
+    #[test]
+    fn dismissing_never_puts_back_an_older_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, root) = (tmp.path().join("home"), tmp.path().join("acme"));
+        std::fs::create_dir_all(root.join("web")).unwrap();
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(root.join("web"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        braid_ws::init_workspace(&root, 4, &home).unwrap();
+        let app = AppState::new(home.clone(), "t".into(), 1, false);
+        let handle =
+            WsHandle::idle(crate::state::WsInner::open(&root.join("braid.toml"), &home).unwrap());
+        let one = |id: &str| WireOverlap {
+            id: id.into(),
+            level: "conflict".into(),
+            ..WireOverlap::default()
+        };
+        // A little later each round, to land in every part of the look.
+        for round in 0..300 {
+            publish(&app, &handle, vec![one("ovl_a")]);
+            let go = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    go.wait();
+                    let started = Instant::now();
+                    while started.elapsed() < Duration::from_micros(round) {
+                        std::hint::spin_loop();
+                    }
+                    put_aside(&app, &handle, "ovl_a", false);
+                });
+                go.wait();
+                publish(&app, &handle, vec![one("ovl_a"), one("ovl_b")]);
+            });
+            let list = app.overlaps.list(&handle.id);
+            let ids: Vec<_> = list.iter().map(|o| (o.id.as_str(), o.dismissed)).collect();
+            assert!(
+                ids.contains(&("ovl_a", true)) && ids.contains(&("ovl_b", false)),
+                "round {round}: {ids:?}"
+            );
+            publish(&app, &handle, Vec::new());
+        }
     }
 
     #[test]

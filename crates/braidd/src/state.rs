@@ -133,18 +133,9 @@ impl AppState {
                         "indexed"
                     );
                     let handle = Arc::new(WsHandle {
-                        id: inner.ws.id.clone(),
-                        tx: broadcast::channel(64).0,
-                        inner: Mutex::new(inner),
-                        watcher: Mutex::new(None),
                         auth_jobs: Mutex::new(self.prov.sender()),
-                        worktrees_dirty: Notify::new(),
-                        wt_paths: Mutex::new(HashSet::new()),
-                        wt_watched: Mutex::new(HashSet::new()),
-                        overlaps_dirty: Notify::new(),
-                        touches: Mutex::default(),
                         repo_events: self.repos.events.clone(),
-                        closed: AtomicBool::new(false),
+                        ..WsHandle::idle(inner)
                     });
                     match crate::watch::start(handle.clone()) {
                         Ok(w) => *lock(&handle.watcher) = Some(w),
@@ -200,6 +191,24 @@ impl AppState {
 }
 
 impl WsHandle {
+    /// A workspace nothing watches or feeds yet.
+    pub(crate) fn idle(inner: WsInner) -> WsHandle {
+        WsHandle {
+            id: inner.ws.id.clone(),
+            tx: broadcast::channel(64).0,
+            inner: Mutex::new(inner),
+            watcher: Mutex::new(None),
+            auth_jobs: Mutex::new(None),
+            worktrees_dirty: Notify::new(),
+            wt_paths: Mutex::new(HashSet::new()),
+            wt_watched: Mutex::new(HashSet::new()),
+            overlaps_dirty: Notify::new(),
+            touches: Mutex::default(),
+            repo_events: broadcast::channel(1).0,
+            closed: AtomicBool::new(false),
+        }
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, WsInner> {
         lock(&self.inner)
     }
