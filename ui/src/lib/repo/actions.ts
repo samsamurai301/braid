@@ -689,6 +689,27 @@ export function discard(paths: string[], lines?: number): void {
   );
 }
 
+function discardAll(): void {
+  const paths = repo.files.filter((f) => !f.conflict && f.work !== '.').map((f) => f.path);
+  if (paths.length) discard(paths);
+  else repo.say('Nothing to discard: there are no unstaged changes.');
+}
+
+/** Compares any two revisions, asked by name. */
+export function compareTwo(): void {
+  repo.ask({
+    title: 'Compare',
+    fields: [
+      revField('from', 'From', repo.selected ? repo.nameOf(repo.selected) : ''),
+      revField('to', 'To', current(), 'The diff reads from the first to the second.'),
+    ],
+    submit: (v) => `Compare ${s(v, 'from').trim() || '…'} with ${s(v, 'to').trim() || '…'}`,
+    run: async (v) => {
+      await repo.compareBoth(s(v, 'from').trim(), s(v, 'to').trim());
+    },
+  });
+}
+
 /** Ignores by a pattern, starting from a file when there is one. */
 export function ignore(path: string | null = null): void {
   const picks = path === null ? [] : suggestions(path);
@@ -765,8 +786,8 @@ export interface RepoAction {
   run(): void;
 }
 
-/** Every action that makes sense now, for the palette. */
-export function actionList(): RepoAction[] {
+/** Every action that makes sense now and names nothing, for the palette. */
+export function fixedActions(): RepoAction[] {
   const st = repo.state;
   const up = st?.upstream;
   const list: RepoAction[] = [
@@ -781,7 +802,11 @@ export function actionList(): RepoAction[] {
     { id: 'g:tag', label: 'New tag', hint: 'T', run: () => newTag() },
     { id: 'g:merge', label: `Merge into ${current()}`, hint: 'M', run: () => merge() },
     { id: 'g:rebase', label: `Rebase ${current()} onto…`, hint: 'R', run: () => rebaseOnto() },
+    { id: 'g:stage-all', label: 'Stage every change', run: () => void repo.write('Stage all', 'stage', { paths: [], all: true }) },
+    { id: 'g:unstage-all', label: 'Unstage every change', run: () => void repo.write('Unstage all', 'unstage', { paths: [], all: true }) },
+    { id: 'g:discard-all', label: 'Discard every unstaged change', run: () => discardAll() },
     { id: 'g:stash', label: 'Stash changes', run: () => stashPush() },
+    { id: 'g:compare', label: 'Compare two branches, tags or commits', run: () => compareTwo() },
     { id: 'g:undo', label: 'Undo the last git action', hint: '⌘Z', run: () => void repo.undo() },
     { id: 'g:activity', label: 'Show git activity', run: () => (repo.activityOpen = true) },
     { id: 'g:reflog', label: 'Show the reflog', run: () => (repo.mode = 'reflog') },
@@ -826,6 +851,13 @@ export function actionList(): RepoAction[] {
     );
     if (st.op.kind !== 'merge') list.splice(1, 0, { id: 'g:skip', label: 'Skip this commit', run: () => op('skip') });
   }
+  return list;
+}
+
+/** What the palette lists before anything is typed: those, and every
+ * branch and tag to go to. */
+export function actionList(): RepoAction[] {
+  const list = fixedActions();
   for (const br of repo.refs?.branches ?? []) {
     if (br.current) continue;
     list.push({ id: `g:co:${br.name}`, label: `Check out ${br.name}`, detail: br.subject, run: () => checkoutBranch(br.name) });
@@ -888,10 +920,10 @@ function moreActions(): RepoAction[] {
   const l = repo.lfs;
   if (l?.installed) {
     out.push(
-      { id: 'g:lfs-track', label: 'Git LFS: track files', run: () => ex.lfsTrack() },
-      { id: 'g:lfs-pull', label: 'Git LFS: download files', run: () => ex.lfsPull() },
+      { id: 'g:lfs-track', label: 'Git LFS: track files with LFS', run: () => ex.lfsTrack() },
+      { id: 'g:lfs-pull', label: 'Git LFS: download LFS files', run: () => ex.lfsPull() },
       { id: 'g:lfs-locks', label: 'Git LFS: show locks', run: () => ex.lfsShowLocks() },
-      { id: 'g:lfs-prune', label: 'Git LFS: prune old files', run: () => ex.lfsPrune() },
+      { id: 'g:lfs-prune', label: 'Git LFS: prune old LFS files', run: () => ex.lfsPrune() },
     );
   } else if (l?.patterns.length) {
     out.push({ id: 'g:lfs-install', label: 'Set up Git LFS', run: () => ex.lfsInstall() });

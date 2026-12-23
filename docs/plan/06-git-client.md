@@ -796,6 +796,8 @@ Added 18 Dec 2026.
 interface LogCommit { /* … as before … */ collapsed: number }   // commits hidden behind this merge; 0 if none
 //   `parents` stays complete; only the graph leaves the hidden side out.
 
+// GET files?q=&limit=20 → { files: string[] }: the checkout's files, new ones too, whose path has every word of q; names before folders
+
 // Ignoring by a pattern: GET ignore/match?pattern= → what it matches at the top of the checkout
 interface IgnoreMatch {
   files: string[];                    // new files it hides, or shows again for a pattern with `!`: the first 50

@@ -1027,6 +1027,35 @@ pub async fn message(
 }
 
 #[derive(Deserialize)]
+pub struct FilesParams {
+    q: String,
+    #[serde(default = "a_few")]
+    limit: usize,
+    wt: Option<String>,
+}
+
+fn a_few() -> usize {
+    20
+}
+
+/// Files of the checkout by name, for the palette.
+pub async fn files(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<FilesParams>,
+) -> Response {
+    match target(&app, &ws, &repo, p.wt).await {
+        Ok(t) => {
+            read(&t, move |r| {
+                Ok(json!({ "files": r.find_files(&p.q, p.limit.min(200))? }))
+            })
+            .await
+        }
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
 pub struct IgnoreParams {
     pattern: String,
     wt: Option<String>,

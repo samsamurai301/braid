@@ -165,6 +165,12 @@ async fn reads_come_in_the_planned_shapes() {
     assert_eq!(found["graph"].as_array().unwrap().len(), 2);
     assert_eq!(found["found"], sha.as_str());
 
+    assert_eq!(
+        d.get("files?q=CART&limit=5").await,
+        json!({ "files": ["src/cart.ts"] })
+    );
+    assert_eq!(d.get("files?q=nope").await, json!({ "files": [] }));
+
     let help = d.get("message").await;
     assert_eq!(
         help,

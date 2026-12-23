@@ -23,6 +23,11 @@ export interface PaletteAction {
   run(): void;
 }
 
+export interface PaletteFind {
+  actions(q: string): PaletteAction[];
+  things(q: string): Promise<(PaletteAction & { kind: 'commit' | 'file' })[]>;
+}
+
 export interface MapControls {
   flyTo(id: string): void;
   /** Flies to a node only if it isn't in view. */
@@ -73,6 +78,9 @@ class App {
   activities = $state<Activity[]>([]);
   /** Set by the Repository view while it's open. */
   repoActions = $state<PaletteAction[]>([]);
+  /** What else it finds for a query: every action of every branch, tag and
+   * file at once, commits and files a moment later. */
+  repoFind = $state.raw<PaletteFind | null>(null);
   /** What the Repository view should show when it opens (`g c`, `g h`). */
   repoIntent = $state<'changes' | 'history' | null>(null);
   /** Agent sessions in this workspace, as the daemon last sent them. */

@@ -230,6 +230,10 @@ export class RepoApi {
     return this.get('undo');
   }
 
+  /** Files of the checkout whose path has every word of `q`. */
+  files(q: string, limit: number): Promise<{ files: string[] }> {
+    return this.get('files', { q, limit });
+  }
   message(): Promise<MessageHelp> {
     return this.get('message');
   }

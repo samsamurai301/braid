@@ -5,12 +5,40 @@ import { context, needs } from './agents.ts';
 import { app } from './app.svelte.ts';
 import type { Kind } from './types.ts';
 
+/** A query's words. */
+export const words = (q: string): string[] => q.toLowerCase().split(/\s+/).filter(Boolean);
+
+/** A label to compare by: no capitals, no dots at the end. */
+export const plain = (label: string): string => label.toLowerCase().replace(/…$/, '').trim();
+
+/** The items that have every word of the query, best first: the label
+ * itself, what starts with the query, what has it, then the rest. */
+export function matches<T extends { label: string; detail?: string }>(items: T[], query: string): T[] {
+  const ws = words(query);
+  const q = plain(ws.join(' '));
+  if (!ws.length) return items;
+  const rank = (x: T): number => {
+    const label = plain(x.label);
+    const all = `${label} ${x.detail?.toLowerCase() ?? ''}`;
+    if (!ws.every((w) => all.includes(w.replace(/…$/, '')))) return -1;
+    if (label === q) return 0;
+    if (label.startsWith(q)) return 1;
+    if (label.includes(q)) return 2;
+    return ws.every((w) => label.includes(w)) ? 3 : 4;
+  };
+  return items
+    .map((x, i) => ({ x, i, at: rank(x) }))
+    .filter((r) => r.at >= 0)
+    .sort((a, b) => a.at - b.at || a.i - b.i)
+    .map((r) => r.x);
+}
+
 export interface Item {
   id: string;
   label: string;
   detail?: string;
   hint?: string;
-  kind: Kind | 'action' | 'git';
+  kind: Kind | 'action' | 'git' | 'commit';
   run(): void;
 }
 

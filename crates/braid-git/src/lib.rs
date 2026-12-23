@@ -9,6 +9,7 @@
 
 pub mod diff;
 pub mod extra;
+mod find;
 pub mod flow;
 mod history;
 pub mod ignore;

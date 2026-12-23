@@ -469,6 +469,21 @@ class RepoStore {
     }
   }
 
+  /** Compares any two revisions, `from` first. */
+  async compareBoth(from: string, to: string): Promise<void> {
+    const api = this.api;
+    if (!api) return;
+    const key = this.key;
+    try {
+      const c = await api.compare(from, to);
+      if (this.key !== key) return;
+      this.mode = 'history';
+      this.compare = { from: { rev: from, name: from, sha: c.from }, to: { rev: to, name: to, sha: c.to }, onlyFrom: c.only_from, onlyTo: c.only_to };
+    } catch (e) {
+      if (this.key === key) this.problem = failure(e);
+    }
+  }
+
   swapCompare(): void {
     const c = this.compare;
     if (c?.to) this.compare = { from: c.to, to: c.from, onlyFrom: c.onlyTo, onlyTo: c.onlyFrom };

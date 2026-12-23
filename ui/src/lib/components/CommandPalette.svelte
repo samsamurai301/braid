@@ -2,17 +2,20 @@
   import File from '@lucide/svelte/icons/file';
   import Folder from '@lucide/svelte/icons/folder';
   import GitBranch from '@lucide/svelte/icons/git-branch';
+  import GitCommit from '@lucide/svelte/icons/git-commit-horizontal';
   import Layers from '@lucide/svelte/icons/layers';
   import Package from '@lucide/svelte/icons/package';
   import Search from '@lucide/svelte/icons/search';
   import Zap from '@lucide/svelte/icons/zap';
+  import { untrack } from 'svelte';
   import { api } from '../api.ts';
   import { app } from '../app.svelte.ts';
-  import { type Item, paletteActions } from '../palette.ts';
-  import type { Hit, Kind } from '../types.ts';
+  import { type Item, matches, paletteActions } from '../palette.ts';
+  import type { Hit } from '../types.ts';
 
-  const icons: Record<Kind | 'action' | 'git', typeof File> = {
+  const icons: Record<Item['kind'], typeof File> = {
     git: GitBranch,
+    commit: GitCommit,
     workspace: Layers,
     group: Layers,
     repo: GitBranch,
@@ -28,6 +31,8 @@
   let input = $state<HTMLInputElement | null>(null);
   let query = $state('');
   let hits = $state<Hit[]>([]);
+  /** Commits and files of the repo, in the Repository view. */
+  let things = $state.raw<Item[]>([]);
   let active = $state(0);
   let searching = $state(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -35,15 +40,22 @@
 
   const actions = $derived(paletteActions());
 
-  /** The Repository view's git actions, while it's open. */
-  const git = $derived<Item[]>(app.repoActions.map((a) => ({ ...a, kind: 'git' as const })));
+  /** The best actions come before commits and files, the rest after. */
+  const BEST = 8;
+  const MOST = 60;
+  const git = $derived.by((): Item[] => {
+    if (!app.palette || app.paletteMode !== 'repo') return [];
+    const found = query.trim() ? (app.repoFind?.actions(query) ?? matches(app.repoActions, query)) : app.repoActions;
+    return found.map((a) => ({ ...a, kind: 'git' as const }));
+  });
 
   const items = $derived.by((): Item[] => {
     const q = query.trim().toLowerCase();
     if (app.paletteMode === 'workspaces' && !q) return actions.filter((a) => a.kind === 'workspace');
     if (app.paletteMode === 'repo') {
-      const all = [...git, ...actions];
-      return q ? all.filter((a) => a.label.toLowerCase().includes(q) || a.detail?.toLowerCase().includes(q)) : git;
+      if (!q) return git;
+      const mine = [...git, ...matches(actions, query)];
+      return [...mine.slice(0, BEST), ...things, ...mine.slice(BEST, MOST)];
     }
     const matched = q ? actions.filter((a) => a.label.toLowerCase().includes(q)) : actions;
     const found: Item[] = hits.map((h) => ({
@@ -63,6 +75,7 @@
     if (app.palette && !dialog.open) {
       query = '';
       hits = [];
+      things = [];
       active = 0;
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       dialog.showModal();
@@ -111,7 +124,25 @@
     const q = query.trim();
     const ws = app.ws;
     active = 0;
+    // Whatever is on its way answers an older query.
+    seq += 1;
     if (timer) clearTimeout(timer);
+    const find = app.paletteMode === 'repo' ? app.repoFind : null;
+    if (app.palette && q.length > 1 && find) {
+      searching = true;
+      const mine = ++seq;
+      timer = setTimeout(async () => {
+        const found = await find.things(q).catch(() => []);
+        if (mine !== seq) return;
+        // They arrive above some rows: stay on the one picked.
+        const on = untrack(() => items[active]?.id);
+        things = found;
+        active = Math.max(0, untrack(() => items.findIndex((x) => x.id === on)));
+        searching = false;
+      }, 120);
+      return;
+    }
+    things = [];
     // Closed: no searches, so none lands after its workspace is gone.
     if (!app.palette || !q || !ws || app.paletteMode === 'repo') {
       hits = [];
@@ -193,7 +224,7 @@
         placeholder={app.paletteMode === 'workspaces'
           ? 'Open a workspace'
           : app.paletteMode === 'repo'
-            ? 'Run a git action or check out a branch'
+            ? 'Find an action, a branch, a commit or a file'
             : 'Fly to a file, folder or repo'}
         role="combobox"
         aria-expanded="true"
@@ -221,7 +252,7 @@
           <span class="icon"><Icon size={16} strokeWidth={1.5} aria-hidden="true" /></span>
           <span class="text">
             <span class="label">{item.label}</span>
-            {#if item.detail}<span class="detail" class:mono={item.kind !== 'action' && item.kind !== 'git'}>{item.detail}</span>{/if}
+            {#if item.detail}<span class="detail" class:mono={item.kind !== 'action' && item.kind !== 'git' && item.kind !== 'commit'}>{item.detail}</span>{/if}
           </span>
           {#if item.hint}<kbd class="bd-kbd">{item.hint}</kbd>{/if}
         </li>

@@ -15,6 +15,7 @@
   import { app } from '../app.svelte.ts';
   import * as act from './actions.ts';
   import { SPLIT } from './columns.ts';
+  import { findActions, findThings } from './find.ts';
   import { repoKey, typing } from './keys.ts';
   import { toolbarMore } from './menus.ts';
   import { repo } from './store.svelte.ts';
@@ -126,10 +127,12 @@
     void tick().then(() => document.querySelector<HTMLElement>('.commits [role="listbox"], .tree')?.focus());
     const touched = (id: string): void => tabs.touch(id);
     app.repoListeners.add(touched);
+    app.repoFind = { actions: findActions, things: findThings };
     return () => {
       app.repoListeners.delete(touched);
       tabs.stop();
       app.repoActions = [];
+      app.repoFind = null;
       repo.menu = null;
       repo.dialog = null;
     };

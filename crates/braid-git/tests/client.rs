@@ -2215,3 +2215,36 @@ fn picked_files_in_every_state_stash_and_come_back() {
         "nothing changed"
     );
 }
+
+#[test]
+fn files_are_found_by_name_new_ones_too() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    for f in [
+        "src/cart.ts",
+        "src/cart/list.ts",
+        "docs/shopping-cart.md",
+        "out/cart.js",
+    ] {
+        write(d, f, "1\n");
+    }
+    write(d, ".gitignore", "out/\n");
+    commit_all(d, "one");
+    write(d, "a/very/long/way/down/cart.ts", "new\n");
+    let found = repo.find_files("cart", 10).unwrap();
+    assert_eq!(
+        found,
+        [
+            "src/cart.ts",
+            "a/very/long/way/down/cart.ts",
+            "docs/shopping-cart.md",
+            "src/cart/list.ts"
+        ]
+    );
+    assert_eq!(
+        repo.find_files("CART down", 10).unwrap(),
+        ["a/very/long/way/down/cart.ts"]
+    );
+    assert_eq!(repo.find_files("cart", 1).unwrap().len(), 1);
+    assert!(repo.find_files("  ", 10).unwrap().is_empty());
+}
