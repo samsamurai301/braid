@@ -119,6 +119,10 @@ export function steps(rows: PlanRow[]): Step[] {
   });
 }
 
+/** Whether the rebase would do anything: the plan changes a commit, or the
+ * commits as they are would land somewhere new. */
+export const worthwhile = (rows: PlanRow[], original: PlanRow[], moves: boolean): boolean => rows.length > 0 && (moves || changed(rows, original));
+
 /** Whether the plan differs from replaying every commit as it is. */
 export function changed(rows: PlanRow[], original: PlanRow[]): boolean {
   if (rows.length !== original.length) return true;

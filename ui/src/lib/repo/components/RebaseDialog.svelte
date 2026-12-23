@@ -6,7 +6,7 @@
   import GripVertical from '@lucide/svelte/icons/grip-vertical';
   import { tick } from 'svelte';
   import { failure } from '../api.ts';
-  import { ACTIONS, actionForKey, changed, initialRows, move, preview, problems, setAction, setMessage, steps, type PlanRow } from '../rebase.ts';
+  import { ACTIONS, actionForKey, initialRows, move, preview, problems, setAction, setMessage, steps, worthwhile, type PlanRow } from '../rebase.ts';
   import { repo } from '../store.svelte.ts';
   import { plural, short } from '../text.ts';
 
@@ -16,6 +16,7 @@
   let rows = $state<PlanRow[]>([]);
   let original = $state<PlanRow[]>([]);
   let ontoSha = $state('');
+  let moves = $state(false);
   let error = $state<string | null>(null);
   let loading = $state(true);
   let at = $state(0);
@@ -29,6 +30,7 @@
   const issues = $derived(problems(rows));
   const result = $derived(preview(rows));
   const branch = $derived(repo.state?.head.branch ?? 'HEAD');
+  const ready = $derived(!issues.length && worthwhile(rows, original, moves));
   const others = $derived(rows.flatMap((r) => r.branches));
 
   $effect(() => {
@@ -48,6 +50,7 @@
         updateRefs = moveBranches;
         original = rows;
         ontoSha = p.onto;
+        moves = p.moves;
         at = Math.max(0, rows.length - 1);
         loading = false;
         void tick().then(() => focusRow(at));
@@ -106,7 +109,7 @@
   }
 
   async function run(): Promise<void> {
-    if (issues.length || running) return;
+    if (!ready || running) return;
     running = true;
     const what = plural(rows.length, 'commit');
     try {
@@ -231,7 +234,7 @@
       </button>
       <button
         class="bd-btn bd-btn--primary"
-        aria-disabled={issues.length || !rows.length || running || !changed(rows, original) ? 'true' : undefined}
+        aria-disabled={!ready || running ? 'true' : undefined}
         onclick={() => void run()}
       >
         {running ? 'Rebasing…' : `Rebase ${plural(rows.length, 'commit')}`}

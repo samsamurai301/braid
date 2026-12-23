@@ -325,16 +325,71 @@ impl Repo {
         }
     }
 
-    /// Gives a stash entry a new message. It becomes the newest entry.
+    /// Gives a stash entry a new message; it becomes the newest entry. The
+    /// renamed copy is stored before the old entry is dropped, so the stash
+    /// is in the list whatever fails.
     pub fn stash_rename(&self, index: u32, message: &str, live: Live<'_>) -> Result<Outcome> {
         let message = message.trim();
         if message.is_empty() || message.contains('\n') {
             return Err(Error::Invalid("Give the stash a one-line name.".into()));
         }
-        let entry = format!("stash@{{{index}}}");
-        let sha = self.commit_sha(&entry)?;
-        self.exec_checked(&["stash", "drop", "-q", &entry], live)?;
-        self.stash_store(&sha, message, live)
+        let old = self.commit_sha(&format!("stash@{{{index}}}"))?;
+        // A copy with the new message, since git records nothing when the
+        // newest entry is stored again as it is.
+        let mut copy = self.recommit(&old, &format!("{message}\n"))?;
+        if copy == old {
+            copy = self.recommit(&old, &format!("{message}\n\n"))?;
+        }
+        self.stash_store(&copy, message, live)?;
+        let was = format!("stash@{{{}}}", index + 1);
+        if self.commit_sha(&was)? != old {
+            return Err(Error::Invalid(
+                "The stashes changed meanwhile, so the old name is still in the list too.".into(),
+            ));
+        }
+        let out = self.exec_checked(&["stash", "drop", "-q", &was], live)?;
+        Ok(Outcome {
+            ok: true,
+            output: out.text,
+            conflicts: Vec::new(),
+            sha: self.head()?.sha,
+        })
+    }
+
+    /// A commit like `sha` (files, parents, people and dates) with another
+    /// message.
+    fn recommit(&self, sha: &str, message: &str) -> Result<String> {
+        let out = self.run(&[
+            "show",
+            "-s",
+            "--no-show-signature",
+            "--date=raw",
+            "--format=%T%n%P%n%an%n%ae%n%ad%n%cn%n%ce%n%cd",
+            sha,
+        ])?;
+        let text = String::from_utf8_lossy(&out);
+        let f: Vec<&str> = text.lines().collect();
+        let [tree, parents, an, ae, ad, cn, ce, cd, ..] = f[..] else {
+            return Err(Error::Unexpected(text.into_owned()));
+        };
+        let mut args = vec!["commit-tree", tree, "-F", "-"];
+        for p in parents.split(' ').filter(|p| !p.is_empty()) {
+            args.extend(["-p", p]);
+        }
+        let env = [
+            ("GIT_AUTHOR_NAME", an),
+            ("GIT_AUTHOR_EMAIL", ae),
+            ("GIT_AUTHOR_DATE", ad),
+            ("GIT_COMMITTER_NAME", cn),
+            ("GIT_COMMITTER_EMAIL", ce),
+            ("GIT_COMMITTER_DATE", cd),
+        ];
+        let opts = Exec {
+            input: Some(message.as_bytes()),
+            env: &env,
+            ..Exec::default()
+        };
+        Ok(self.exec(&args, opts)?.check(self, &args)?.out())
     }
 
     /// Refuses, with what to set, when git has no tool of this `kind`

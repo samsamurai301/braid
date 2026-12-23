@@ -605,10 +605,11 @@ interface Conflict {
   merged: string | null;              // the file on disk, with markers
   ours_label: string; theirs_label: string;
   binary: boolean;
+  has_ours: boolean; has_theirs: boolean;   // false: that side deleted the file
 }
 
 // GET rebase/plan?onto=
-interface RebasePlan { onto: string; commits: LogCommit[] }   // oldest first
+interface RebasePlan { onto: string; commits: LogCommit[]; moves: boolean }   // oldest first; moves: replaying them as they are still changes the branch
 type StepAction = 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop';
 interface Step { sha: string; action: StepAction; message?: string }
 

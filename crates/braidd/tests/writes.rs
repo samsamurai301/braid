@@ -585,3 +585,133 @@ async fn a_write_finishes_and_can_be_undone_when_its_page_is_closed() {
     d.undo("Check out slow").await;
     assert_eq!(d.branch(), "main");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_does_what_its_choice_says() {
+    let d = Daemon::start().await;
+    // As a person who never wants fast-forwards has it.
+    d.git(&["config", "merge.ff", "false"]);
+    let main = d.tip("main");
+    d.git(&["switch", "-qc", "feat"]);
+    let feat = d.commit("feat.txt", "feat\n", "feat");
+    d.git(&["switch", "-q", "main"]);
+    let body = |ff: &str, squash: bool, no_commit: bool| json!({ "rev": "feat", "ff": ff, "squash": squash, "no_commit": no_commit, "message": null });
+
+    d.ok("merge", body("auto", false, false)).await;
+    assert_eq!(d.tip("main"), feat, "fast-forwarded");
+    d.undo("Merge feat").await;
+    assert_eq!(d.tip("main"), main);
+
+    d.ok("merge", body("auto", true, false)).await;
+    assert_eq!(
+        (d.tip("main"), d.dirt()),
+        (main.clone(), "A  feat.txt".into())
+    );
+    d.git(&["reset", "-q", "--hard"]);
+
+    let (status, v) = d.post("merge", body("no", true, false)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+
+    // Stops before committing, where a fast-forward would have been possible.
+    d.ok("merge", body("no", false, true)).await;
+    assert_eq!(d.tip("main"), main);
+    assert_eq!(d.get("state").await["op"]["kind"], "merge");
+    let (status, v) = d.post("merge", body("only", false, true)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_rebase_onto_a_base_that_moved_is_offered() {
+    let d = Daemon::start().await;
+    d.git(&["switch", "-qc", "feat"]);
+    d.commit("feat.txt", "feat\n", "feat");
+    let plan = async |d: &Daemon, onto: &str| {
+        d.get(&format!("rebase/plan?onto={onto}")).await["moves"].clone()
+    };
+    assert_eq!(plan(&d, "main").await, false, "nothing would change");
+    d.git(&["switch", "-q", "main"]);
+    let main = d.commit("main.txt", "main\n", "main moves");
+    d.git(&["switch", "-q", "feat"]);
+    assert_eq!(plan(&d, "main").await, true);
+    let v = d.get("rebase/plan?onto=main").await;
+    let steps = json!([{ "sha": v["commits"][0]["sha"], "action": "pick" }]);
+    d.ok(
+        "rebase",
+        json!({ "onto": "main", "steps": steps, "autostash": true, "update_refs": false }),
+    )
+    .await;
+    assert_eq!(d.tip("feat~1"), main);
+
+    // Replaying a merged history as it is drops the merge.
+    let side = d.tip("feat");
+    d.git(&["switch", "-qc", "side", "main"]);
+    d.commit("side.txt", "side\n", "side");
+    d.git(&["switch", "-q", "feat"]);
+    d.git(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    assert_eq!(plan(&d, "main").await, true);
+    assert_eq!(plan(&d, "side").await, true);
+    assert_eq!(plan(&d, &side).await, true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stash_survives_a_rename_that_fails_anywhere() {
+    let d = Daemon::start().await;
+    for (i, name) in ["first", "second", "third"].into_iter().enumerate() {
+        d.write("src/cart.ts", &format!("stash {i}\n"));
+        d.git(&["stash", "push", "-q", "-m", name]);
+    }
+    let kept = |d: &Daemon| {
+        let list = d.git(&["stash", "list", "--format=%H"]);
+        let mut texts: Vec<String> = list
+            .lines()
+            .map(|sha| d.git(&["show", &format!("{sha}:src/cart.ts")]))
+            .collect();
+        texts.sort();
+        texts.dedup();
+        texts
+    };
+    let all = ["stash 0", "stash 1", "stash 2"];
+    // git asks this hook before each ref it changes; the nth time it says no.
+    let hook = d.web.join(".git/hooks/reference-transaction");
+    let calls = d.home.join("calls");
+    for index in [0, 1] {
+        for nth in 1..=8 {
+            let _ = std::fs::remove_file(&calls);
+            let script = format!(
+                "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\necho x >> '{0}'\n[ $(wc -l < '{0}') -ne {nth} ]\n",
+                calls.display()
+            );
+            std::fs::write(&hook, script).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            d.post(
+                "stash/rename",
+                json!({ "index": index, "message": format!("try {index} {nth}") }),
+            )
+            .await;
+            assert_eq!(kept(&d), all, "stash@{{{index}}}, call {nth}");
+        }
+    }
+    std::fs::remove_file(&hook).unwrap();
+    while d.git(&["stash", "list"]).lines().count() > 3 {
+        d.git(&["stash", "drop", "-q"]);
+    }
+
+    let when = d.git(&["log", "-1", "--format=%ct", "stash@{1}"]);
+    let text = d.git(&["show", "stash@{1}:src/cart.ts"]);
+    d.ok(
+        "stash/rename",
+        json!({ "index": 1, "message": "its new name" }),
+    )
+    .await;
+    assert_eq!(d.git(&["stash", "list"]).lines().count(), 3);
+    assert!(
+        d.git(&["stash", "list", "--format=%gs", "-1"])
+            .ends_with("its new name")
+    );
+    assert_eq!(d.git(&["show", "stash@{0}:src/cart.ts"]), text);
+    assert_eq!(d.git(&["log", "-1", "--format=%ct", "stash@{0}"]), when);
+}

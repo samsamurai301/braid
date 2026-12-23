@@ -755,12 +755,13 @@ pub async fn rebase_plan(
     let onto = some(p.onto.clone());
     let app2 = app.clone();
     read(&t, move |r| {
+        let moves = r.rebase_moves(onto.as_deref())?;
         let (onto, mut commits): (String, Vec<LogCommit>) = r.rebase_plan(onto.as_deref())?;
         let marks = app2.repos.ai_marks(r);
         for c in &mut commits {
             c.ai = marks.contains(&c.sha);
         }
-        Ok(json!({ "onto": onto, "commits": commits }))
+        Ok(json!({ "onto": onto, "commits": commits, "moves": moves }))
     })
     .await
 }

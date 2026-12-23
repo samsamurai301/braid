@@ -84,6 +84,19 @@ impl Repo {
         Ok((base, parse_log_records(&out)))
     }
 
+    /// Whether replaying the plan just as it is would change the branch:
+    /// `onto` isn't behind its commits already, or there are merges among
+    /// them, which a rebase leaves out.
+    pub fn rebase_moves(&self, onto: Option<&str>) -> Result<bool> {
+        let range = match onto {
+            Some(o) if !self.is_ancestor(o, "HEAD")? => return Ok(true),
+            Some(o) => format!("{}..HEAD", self.commit_sha(o)?),
+            None => "HEAD".to_string(),
+        };
+        let merges = self.run(&["rev-list", "--merges", "--max-count=1", &range, "--"])?;
+        Ok(!merges.is_empty())
+    }
+
     pub fn rebase(&self, opts: &RebaseOpts, live: Live<'_>) -> Result<Outcome> {
         if self.op_state()?.is_some() {
             return Err(Error::Invalid(

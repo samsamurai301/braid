@@ -720,6 +720,18 @@ impl Repo {
         message: Option<&str>,
         live: Live<'_>,
     ) -> Result<Outcome> {
+        // git refuses the first in words about its own options, and does the
+        // second without stopping.
+        if squash && ff == FastForward::Never {
+            return Err(Error::Invalid(
+                "Squashing makes no merge commit, so it can't also always make one.".into(),
+            ));
+        }
+        if no_commit && ff != FastForward::Never {
+            return Err(Error::Invalid(
+                "There is only a commit to stop before when a merge commit is always made.".into(),
+            ));
+        }
         let target = self.named(rev)?;
         let mut args = vec!["merge"];
         args.push(match ff {

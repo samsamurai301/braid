@@ -86,7 +86,7 @@ describe('a conflict in a file that can’t be merged by line', () => {
 });
 
 describe('other branches in an interactive rebase', () => {
-  const rows = initialRows({ onto: 'o', commits: [commit('a1'), commit('b2'), commit('c3')] }, [
+  const rows = initialRows({ moves: false, onto: 'o', commits: [commit('a1'), commit('b2'), commit('c3')] }, [
     branch('part', 'b2'),
     branch('feat', 'c3', { current: true }),
     branch('elsewhere', 'a1', { worktree: '/w/elsewhere' }),

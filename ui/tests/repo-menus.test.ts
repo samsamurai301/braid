@@ -98,3 +98,23 @@ describe('a write that takes a while', () => {
     expect(repo.notice).toBe('Push: cancelled.');
   });
 });
+
+describe('merge', () => {
+  it('sends each choice as git takes it, and says what’s left to do', async () => {
+    const feat = branch('feat', 'f00');
+    const sent = async (how: string): Promise<Record<string, unknown> | undefined> => {
+      client.show({ refs: { branches: [...refs().branches, feat] } });
+      client.pick(branchMenu(feat), 'Merge feat into main');
+      await client.submit({ how });
+      return client.sent[0]?.body;
+    };
+    expect(await sent('auto')).toEqual({ rev: 'feat', ff: 'auto', squash: false, no_commit: false, message: null });
+    expect(await sent('no')).toMatchObject({ ff: 'no', squash: false, no_commit: false });
+    expect(await sent('only')).toMatchObject({ ff: 'only', squash: false, no_commit: false });
+    expect(repo.notice).toBe('Merged feat into main.');
+    expect(await sent('stop')).toMatchObject({ ff: 'no', squash: false, no_commit: true });
+    expect(repo.mode).toBe('changes');
+    expect(await sent('squash')).toMatchObject({ ff: 'auto', squash: true, no_commit: false });
+    expect(repo.notice).toBe('The changes of feat are staged on main. Commit them to keep them.');
+  });
+});

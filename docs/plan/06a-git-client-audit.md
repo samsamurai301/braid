@@ -19,7 +19,7 @@ Faults first. A1 can lose work.
 - [x] **A9** Unstaging a rename leaves the old path's deletion staged. (test: `a_rename_is_unstaged_and_stashed_whole` in `crates/braidd/tests/writes.rs`)
 - [x] **A10** The external diff or merge tool holds the checkout's write lock until it is closed. (test: `an_open_diff_or_merge_tool_holds_nothing_up` in `crates/braidd/tests/writes.rs`)
 - [x] **A11** Cancel in a dialog closes it while git keeps running. (tests: `cancel_stops_git_and_leaves_no_lock_behind` in `crates/braidd/tests/writes.rs`; "is cancelled by its own ID, and says it was, not that it failed" in `ui/tests/repo-menus.test.ts`)
-- [ ] **A12** Smaller: the interactive rebase button is disabled for a valid plain rebase; the merge dialog offers squash with "never fast-forward", which git refuses; renaming a stash drops it before storing it again.
+- [x] **A12** Smaller: the interactive rebase button is disabled for a valid plain rebase; the merge dialog offers squash with "never fast-forward", which git refuses; renaming a stash drops it before storing it again. (tests: `a_plain_rebase_onto_a_base_that_moved_is_offered`, `a_merge_does_what_its_choice_says` and `a_stash_survives_a_rename_that_fails_anywhere` in `crates/braidd/tests/writes.rs`; "is worth running as it is when the base moved" in `ui/tests/repo-rebase.test.ts`; "sends each choice as git takes it" in `ui/tests/repo-menus.test.ts`)
 - [ ] **A13** Writes that record nothing to undo: stash push, apply, pop and rename, upstream changes, flow start and finish. Undo only offers the newest entry; show the history of what can be undone.
 
 Missing:

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionForKey, changed, initialRows, move, preview, problems, setAction, setMessage, steps } from '../src/lib/repo/rebase.ts';
+import { actionForKey, changed, initialRows, move, preview, problems, setAction, setMessage, steps, worthwhile } from '../src/lib/repo/rebase.ts';
 import type { LogCommit } from '../src/lib/repo/types.ts';
 
 const c = (sha: string, subject: string): LogCommit => ({
@@ -13,7 +13,7 @@ const c = (sha: string, subject: string): LogCommit => ({
   ai: false,
 });
 
-const plan = { onto: 'o', commits: [c('a1', 'Add cart'), c('b2', 'Fix typo'), c('c3', 'Add tests')] };
+const plan = { onto: 'o', moves: false, commits: [c('a1', 'Add cart'), c('b2', 'Fix typo'), c('c3', 'Add tests')] };
 
 describe('rebase plans', () => {
   const rows = initialRows(plan);
@@ -21,6 +21,13 @@ describe('rebase plans', () => {
   it('starts by picking every commit as it is', () => {
     expect(rows.map((r) => r.action)).toEqual(['pick', 'pick', 'pick']);
     expect(changed(rows, rows)).toBe(false);
+  });
+
+  it('is worth running as it is when the base moved', () => {
+    expect(worthwhile(rows, rows, false)).toBe(false);
+    expect(worthwhile(rows, rows, true)).toBe(true);
+    expect(worthwhile(setAction(rows, 1, 'drop'), rows, false)).toBe(true);
+    expect(worthwhile([], [], true)).toBe(false);
   });
 
   it('reorders and notices the change', () => {

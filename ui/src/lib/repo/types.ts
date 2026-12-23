@@ -318,6 +318,9 @@ export interface Conflict {
 export interface RebasePlan {
   onto: string;
   commits: LogCommit[];
+  /** Replaying them just as they are would still change the branch: the
+   * base moved, or there are merges to leave out. */
+  moves: boolean;
 }
 
 export type StepAction = 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop';

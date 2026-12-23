@@ -444,34 +444,41 @@ export function merge(rev?: string): void {
       revField('rev', 'Merge', rev ?? (repo.selected ? repo.nameOf(repo.selected) : '')),
       {
         kind: 'select',
-        id: 'ff',
-        label: 'Fast-forward',
+        id: 'how',
+        label: 'How',
         value: 'auto',
         options: [
-          { value: 'auto', label: 'When possible' },
-          { value: 'no', label: 'Never: always make a merge commit' },
-          { value: 'only', label: 'Only: refuse if a merge commit is needed' },
+          { value: 'auto', label: 'Fast-forward when possible, else make a merge commit' },
+          { value: 'no', label: 'Always make a merge commit' },
+          { value: 'only', label: 'Only fast-forward: refuse if a merge commit is needed' },
+          { value: 'stop', label: 'Merge, but stop before committing' },
+          { value: 'squash', label: 'Squash: stage its changes, without a merge' },
         ],
       },
-      { kind: 'check', id: 'squash', label: 'Squash into one set of staged changes', value: false },
-      { kind: 'check', id: 'no_commit', label: 'Stop before committing', value: false },
       { kind: 'textarea', id: 'message', label: 'Message', value: '', rows: 2, help: 'Leave empty for git’s own message.' },
       { kind: 'note', id: 'predict', text: (v) => predictor.note('merge', s(v, 'rev'), into), tone: () => predictor.tone },
     ],
     submit: (v) => `Merge ${s(v, 'rev') || '…'} into ${into}`,
     run: async (v) => {
-      await repo.write(
+      const rev = s(v, 'rev').trim();
+      const how = s(v, 'how');
+      const done: Record<string, string> = {
+        stop: `Merged ${rev} into ${into}. Look it over, then commit it.`,
+        squash: `The changes of ${rev} are staged on ${into}. Commit them to keep them.`,
+      };
+      const r = await repo.write(
         'Merge',
         'merge',
         {
-          rev: s(v, 'rev').trim(),
-          ff: s(v, 'ff') || 'auto',
-          squash: b(v, 'squash'),
-          no_commit: b(v, 'no_commit'),
+          rev,
+          ff: how === 'no' || how === 'stop' ? 'no' : how === 'only' ? 'only' : 'auto',
+          squash: how === 'squash',
+          no_commit: how === 'stop',
           message: s(v, 'message').trim() || null,
         },
-        `Merged ${s(v, 'rev')} into ${into}.`,
+        done[how] ?? `Merged ${rev} into ${into}.`,
       );
+      if (r?.ok && done[how]) repo.mode = 'changes';
     },
   });
 }
