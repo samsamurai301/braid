@@ -7,13 +7,10 @@
 //! (only whitespace changed and it's ignored) or two (its type changed).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
 use crate::history::{EMPTY_TREE, unquote_c};
-use crate::run::Exec;
 use crate::submodule::SubmoduleMove;
 use crate::{Error, Repo, Result};
 
@@ -306,29 +303,15 @@ impl Repo {
         if untracked.is_empty() {
             return self.run(&argv);
         }
-        let copy = IndexCopy::new(&self.git_dir()?.join("index"))?;
-        let index = copy.0.display().to_string();
-        let env = [("GIT_INDEX_FILE", index.as_str())];
+        let index = self.index_copy()?;
         let add = [
             "add",
             "--intent-to-add",
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
         ];
-        self.exec(
-            &add,
-            Exec {
-                input: Some(&untracked),
-                env: &env,
-                ..Exec::default()
-            },
-        )?
-        .check(self, &add)?;
-        let exec = Exec {
-            env: &env,
-            ..Exec::default()
-        };
-        Ok(self.exec(&argv, exec)?.check(self, &argv)?.stdout)
+        self.on_index(&index, &add, Some(&untracked))?;
+        Ok(self.on_index(&index, &argv, None)?.stdout)
     }
 
     fn diff_untracked(&self, args: &[String], path: &str) -> Result<Vec<DiffFile>> {
@@ -337,30 +320,6 @@ impl Repo {
         // Exit 1 means "they differ", which is the point.
         let out = self.run_with_input(&argv, &[], &[0, 1])?;
         parse_diff(&out)
-    }
-}
-
-/// A throwaway copy of an index file, outside the repo so that nothing
-/// watching the repo sees it.
-pub(crate) struct IndexCopy(pub(crate) PathBuf);
-
-impl IndexCopy {
-    pub(crate) fn new(index: &Path) -> Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let to = std::env::temp_dir().join(format!("braid-index-{}-{n}", std::process::id()));
-        // No index yet: git makes one.
-        if index.exists() {
-            std::fs::copy(index, &to)
-                .map_err(|e| Error::Invalid(format!("Braid couldn't copy the index: {e}")))?;
-        }
-        Ok(Self(to))
-    }
-}
-
-impl Drop for IndexCopy {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 

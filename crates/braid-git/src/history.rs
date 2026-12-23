@@ -48,18 +48,59 @@ pub struct BlameLine {
     pub text: String,
 }
 
+/// A commit that is still part of the repo's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveCommit {
+    pub sha: String,
+    /// Unix seconds, when it was committed.
+    pub time: i64,
+    pub subject: String,
+}
+
 impl Repo {
     /// The absolute `.git` directory of this checkout (a worktree has its own).
     pub fn git_dir(&self) -> Result<PathBuf> {
+        if let Some(dir) = self.git_dir_on_disk() {
+            return Ok(dir);
+        }
         let out = self.run(&["rev-parse", "--absolute-git-dir"])?;
         Ok(PathBuf::from(String::from_utf8_lossy(&out).trim()))
     }
 
     /// The directory shared by every worktree of the repo.
     pub fn common_dir(&self) -> Result<PathBuf> {
+        if let Some(dir) = self.git_dir_on_disk() {
+            match std::fs::read_to_string(dir.join("commondir")) {
+                Ok(rel) => {
+                    if let Ok(common) = dir.join(rel.trim_end_matches('\n')).canonicalize() {
+                        return Ok(common);
+                    }
+                }
+                Err(_) if dir.join("objects").is_dir() => return Ok(dir),
+                Err(_) => {}
+            }
+        }
         let out = self.run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
         let path = PathBuf::from(String::from_utf8_lossy(&out).trim());
         Ok(path.canonicalize().unwrap_or(path))
+    }
+
+    /// The git directory as `.git` in the checkout says (gitrepository-layout),
+    /// without starting git: a folder, or a file naming one. None for
+    /// anything else, or anything that doesn't look like one.
+    fn git_dir_on_disk(&self) -> Option<PathBuf> {
+        let dot = self.root().join(".git");
+        let dir = if dot.is_dir() {
+            dot
+        } else {
+            let text = std::fs::read_to_string(&dot).ok()?;
+            let target = text
+                .strip_prefix("gitdir: ")?
+                .trim_end_matches(['\r', '\n']);
+            self.root().join(target)
+        };
+        let dir = dir.canonicalize().ok()?;
+        dir.join("HEAD").is_file().then_some(dir)
     }
 
     /// Where git looks for hooks, honouring `core.hooksPath`.
@@ -331,30 +372,84 @@ impl Repo {
 
     /// Every commit that has a note under `notes_ref`.
     pub fn noted_commits(&self, notes_ref: &str) -> Result<Vec<String>> {
+        Ok(self
+            .note_list(notes_ref)?
+            .into_iter()
+            .map(|(_, commit)| commit)
+            .collect())
+    }
+
+    /// Every note under `notes_ref`: (the note's blob, the commit).
+    pub fn note_list(&self, notes_ref: &str) -> Result<Vec<(String, String)>> {
         let r = format!("--ref={notes_ref}");
         let Some(out) = self.run_ok(&["notes", &r, "list"])? else {
             return Ok(Vec::new());
         };
         Ok(String::from_utf8_lossy(&out)
             .lines()
-            .filter_map(|l| l.split_whitespace().nth(1).map(str::to_string))
+            .filter_map(|l| {
+                let mut p = l.split_whitespace();
+                Some((p.next()?.to_string(), p.next()?.to_string()))
+            })
             .collect())
+    }
+
+    /// Those of `shas` that some branch, tag or worktree still reaches,
+    /// newest first, with their commit time and subject. A stash, or what
+    /// Braid keeps to undo a write, sits on a commit without keeping it in
+    /// anyone's history. Ones this repo doesn't have are left out.
+    pub fn live_commits(&self, shas: &[String]) -> Result<Vec<LiveCommit>> {
+        let full = |s: &&String| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let mut out = Vec::new();
+        for some in shas.iter().filter(full).collect::<Vec<_>>().chunks(500) {
+            let mut args = vec!["rev-list", "--ignore-missing"];
+            args.extend(some.iter().map(|s| s.as_str()));
+            args.extend([
+                "--not",
+                "--exclude=refs/stash",
+                "--exclude=refs/braid/*",
+                "--all",
+            ]);
+            let gone = self.run(&args)?;
+            let gone: std::collections::HashSet<&str> = std::str::from_utf8(&gone)
+                .unwrap_or_default()
+                .lines()
+                .collect();
+            let left: Vec<&str> = some
+                .iter()
+                .map(|s| s.as_str())
+                .filter(|s| !gone.contains(s))
+                .collect();
+            if left.is_empty() {
+                continue;
+            }
+            let mut args = vec![
+                "log",
+                "--ignore-missing",
+                "--no-walk=unsorted",
+                "-z",
+                "--format=%H%x1f%ct%x1f%s",
+            ];
+            args.extend(&left);
+            args.push("--");
+            let log = self.run(&args)?;
+            out.extend(String::from_utf8_lossy(&log).split('\0').filter_map(|r| {
+                let mut f = r.trim_start_matches('\n').splitn(3, '\x1f');
+                Some(LiveCommit {
+                    sha: f.next().filter(|s| s.len() == 40)?.to_string(),
+                    time: f.next()?.parse().ok()?,
+                    subject: f.next().unwrap_or_default().to_string(),
+                })
+            }));
+        }
+        out.sort_by_key(|c| std::cmp::Reverse(c.time));
+        Ok(out)
     }
 
     /// Every note under `notes_ref` with its text, in one pass:
     /// (commit, text).
     pub fn all_notes(&self, notes_ref: &str) -> Result<Vec<(String, String)>> {
-        let r = format!("--ref={notes_ref}");
-        let Some(list) = self.run_ok(&["notes", &r, "list"])? else {
-            return Ok(Vec::new());
-        };
-        let pairs: Vec<(String, String)> = String::from_utf8_lossy(&list)
-            .lines()
-            .filter_map(|l| {
-                let mut p = l.split_whitespace();
-                Some((p.next()?.to_string(), p.next()?.to_string()))
-            })
-            .collect();
+        let pairs = self.note_list(notes_ref)?;
         if pairs.is_empty() {
             return Ok(Vec::new());
         }
@@ -549,7 +644,7 @@ pub fn parse_added(bytes: &[u8]) -> Vec<AddedLines> {
 }
 
 /// A path from a `---` or `+++` line; None for `/dev/null`.
-fn header_path(rest: &str, prefix: &str) -> Option<String> {
+pub(crate) fn header_path(rest: &str, prefix: &str) -> Option<String> {
     if rest == "/dev/null" {
         return None;
     }
@@ -561,6 +656,16 @@ fn header_path(rest: &str, prefix: &str) -> Option<String> {
         rest.to_string()
     };
     Some(raw.strip_prefix(prefix).unwrap_or(&raw).to_string())
+}
+
+/// `-a,b +c,d @@` → ((a, b), (c, d)).
+pub(crate) fn hunk_ranges(rest: &str) -> Option<((u32, u32), (u32, u32))> {
+    let range = |sign: char| {
+        let r = rest.split_whitespace().find_map(|p| p.strip_prefix(sign))?;
+        let (start, len) = r.split_once(',').unwrap_or((r, "1"));
+        Some((start.parse().ok()?, len.parse().ok()?))
+    };
+    Some((range('-')?, range('+')?))
 }
 
 /// `-a,b +c,d @@` → c.

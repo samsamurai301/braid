@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{Error, Repo, Result};
 
@@ -18,9 +18,13 @@ pub struct Live<'a> {
     /// Called with every line (or `\r`-terminated progress update) from
     /// stdout and stderr, as it arrives.
     pub line: Option<&'a (dyn Fn(&str) + Sync)>,
-    /// Set to stop the command; it is killed within about 25 ms.
+    /// Set to stop the command: it's asked to end, so git takes its locks
+    /// away, and killed when it hasn't after [`GRACE`].
     pub cancel: Option<&'a AtomicBool>,
 }
+
+/// How long a cancelled command has to clean up after itself.
+pub const GRACE: Duration = Duration::from_secs(3);
 
 impl Live<'_> {
     /// No output, no cancel.
@@ -240,7 +244,7 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let mut cancelled = false;
+    let mut cancelled: Option<Instant> = None;
     let (out, err_text, out_text) = std::thread::scope(|s| {
         let writer = stdin.map(|mut w| {
             let input = opts.input.unwrap_or_default();
@@ -285,12 +289,19 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
                 Ok(Some(_)) | Err(_) => break,
                 Ok(None) => {}
             }
-            if opts.live.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                cancelled = true;
-                kill_group(pid);
-                let _ = child.kill();
+            if cancelled.is_none() && opts.live.cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                cancelled = Some(Instant::now());
+                signal_group(pid, "TERM");
+            }
+            if cancelled.is_some_and(|since| since.elapsed() > GRACE) {
                 break;
             }
+        }
+        if cancelled.is_some() {
+            // Whatever is left of it, git or something it started, holds the
+            // pipes open.
+            signal_group(pid, "KILL");
+            let _ = child.kill();
         }
         if let Some(w) = writer {
             let _ = w.join();
@@ -311,22 +322,22 @@ fn exec_command(mut cmd: std::process::Command, opts: Exec<'_>) -> Result<Output
         code: status.code().unwrap_or(-1),
         stdout: out,
         text,
-        cancelled,
+        cancelled: cancelled.is_some(),
     })
 }
 
-/// Stops every process in the group led by `pid`.
-fn kill_group(pid: u32) {
+/// Sends a signal to every process in the group led by `pid`.
+fn signal_group(pid: u32, signal: &str) {
     #[cfg(unix)]
     {
         let _ = std::process::Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
+            .args([&format!("-{signal}"), "--", &format!("-{pid}")])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    let _ = (pid, signal);
 }
 
 /// Reads `r` to the end, handing raw bytes to `raw` and complete lines

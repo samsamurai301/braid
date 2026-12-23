@@ -123,7 +123,7 @@
       <h2>{info?.message || `stash@{${stash}}`}</h2>
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, false)}>Apply</button>
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, true)}>Pop</button>
-      <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => stashDrop([stash as number])}>Drop</button>
+      <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => info && stashDrop([info])}>Drop</button>
       {@render more()}
     {:else}
       <h2>

@@ -20,7 +20,7 @@ import type { MapNode } from '../src/lib/types.ts';
 const c = (v: number): RGBA => [v, v, v, 1];
 const palette: Palette = {
   surface: c(0), sunken: c(0), raised: c(1), regionA: c(0.9), regionB: c(0.8), line: c(0.5), lineStrong: c(0.4),
-  accent: c(0.3), warn: c(0.2), ink: c(0), lens: [c(0.1), c(0.2), c(0.3), c(0.4), c(0.5)],
+  accent: c(0.3), warn: c(0.2), crit: c(0.25), ink: c(0), lens: [c(0.1), c(0.2), c(0.3), c(0.4), c(0.5)],
   human: c(0), ai: c(0), mixed: c(0), unknown: c(0),
 };
 const node = (id: string, kind: MapNode['kind'], parent: string | null, changes: number, x: number): MapNode => ({

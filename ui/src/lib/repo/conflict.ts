@@ -1,6 +1,17 @@
 // Merge conflicts: parses a file's conflict markers into plain text and
 // conflict blocks, and writes the result back from the person's choices.
 
+import type { Conflict } from './types.ts';
+
+/** The whole versions a person can keep, named by branch: the sides that
+ * have the file. */
+export function versions(c: Conflict): { take: 'ours' | 'theirs'; name: string }[] {
+  const out: { take: 'ours' | 'theirs'; name: string }[] = [];
+  if (c.has_ours) out.push({ take: 'ours', name: c.ours_label || 'your branch' });
+  if (c.has_theirs) out.push({ take: 'theirs', name: c.theirs_label || 'the incoming commit' });
+  return out;
+}
+
 export interface TextPart {
   kind: 'text';
   lines: string[];

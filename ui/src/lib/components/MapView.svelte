@@ -2,15 +2,16 @@
   import { onMount } from 'svelte';
   import { app } from '../app.svelte.ts';
   import { Camera, clamp, easeOut, lerpView, type View } from '../map/camera.ts';
-  import { placeLabels, MIN_FILE_LABEL_W, MIN_LABEL_H, PLATE_PAD_X, type LabelCandidate } from '../map/labels.ts';
+  import { overlaps, placeLabels, MIN_FILE_LABEL_W, MIN_LABEL_H, PLATE_PAD_X, type LabelCandidate, type PlacedLabel } from '../map/labels.ts';
   import { pick } from '../map/pick.ts';
   import { changedIn } from '../map/mapped.ts';
   import { css, readPalette, type Palette } from '../map/palette.ts';
   import { Renderer } from '../map/renderer.ts';
   import { buildScene } from '../map/scene.ts';
-  import { isContainer, type MapNode, type Session } from '../types.ts';
+  import { isContainer, type MapNode, type Overlap, type Session } from '../types.ts';
   import { describe, facts } from '../format.ts';
   import { accessibleName, markerClass, markerHost } from '../agents.ts';
+  import { chipWords, heatWords, LEVEL, overlapRegions, overlapSentence, tone, worstFirst } from '../observe.ts';
 
   /** Containers this big on screen get their children loaded. */
   const OPEN_PX = 64;
@@ -61,6 +62,24 @@
    * region but isn't a move, so it doesn't glide).
    */
   const hosts = new Map<string, { host: string; file: string; at: number }>();
+  /** Overlaps on the map: a word beside the region's name, since a ring's
+   * colour alone says nothing to many people. */
+  interface Chip {
+    id: string;
+    x: number;
+    y: number;
+    text: string;
+    label: string;
+    tone: 'warn' | 'crit';
+    overlap: string;
+  }
+  let chips = $state<Chip[]>([]);
+  let chipKey = '';
+  /** The label plates drawn last, so a chip can sit beside one. */
+  let plates = new Map<string, PlacedLabel>();
+  /** Dot, gaps and padding of a badge, besides its text. */
+  const CHIP_EXTRA = 30;
+  const CHIP_H = 22;
   const MARKER = 28;
   const MARKER_GAP = 4;
   const MARKER_PAD = 6;
@@ -102,7 +121,18 @@
     }
     if (sceneDirty) {
       const built = buildScene(
-        { graph, palette, lens: app.lens, selected: app.selected, hovered: app.hovered, origin, mapped: app.shownChange },
+        {
+          graph,
+          palette,
+          lens: app.lens,
+          selected: app.selected,
+          hovered: app.hovered,
+          origin,
+          mapped: app.shownChange,
+          heat: app.heat,
+          now: app.heatNow,
+          overlaps: overlapRegions(graph, app.overlaps),
+        },
         scene,
       );
       scene = built.data;
@@ -113,9 +143,76 @@
     renderer.draw([cam.x - origin[0], cam.y - origin[1]], cam.scale, cam.width, cam.height, dpr, palette);
     drawLabels(dpr);
     placeMarkers();
+    placeChips();
   }
 
-  /** Puts each live session's marker on its region's top-right corner. */
+  /** The smallest region with room for a chip beside its name, for every
+   * overlap that calls for attention. `name` is how wide a region's name
+   * is, or null when it isn't showing. */
+  function chipHosts(name: (id: string) => number | null): Map<string, Overlap[]> {
+    const at = new Map<string, Overlap[]>();
+    for (const o of app.loudOverlaps) {
+      const text = LEVEL[o.level];
+      const seen = new Set<string>();
+      for (const f of o.files) {
+        if (!tone(f.level)) continue;
+        const host = f.target.findLast((id) => {
+          const n = app.graph.get(id);
+          const w = n ? name(id) : null;
+          return !!n && w !== null && w + chipWidth(text) + MARKER + 5 * MARKER_PAD <= n.rect[2] * cam.scale;
+        });
+        if (!host || seen.has(host)) continue;
+        seen.add(host);
+        const list = at.get(host);
+        if (list) list.push(o);
+        else at.set(host, [o]);
+      }
+    }
+    return at;
+  }
+
+  function placeChips(): void {
+    const out: Chip[] = [];
+    for (const [host, list] of chipHosts((id) => plates.get(id)?.w ?? null)) {
+      const plate = plates.get(host);
+      const worst = [...list].sort(worstFirst)[0];
+      if (!plate || !worst) continue;
+      const x = plate.x + plate.w + MARKER_PAD;
+      const y = plate.y + plate.h / 2 - CHIP_H / 2;
+      // Inside the map, like the markers: focusing one never scrolls it.
+      if (x < 0 || y < 0 || x + chipWidth(chipWords(list)) > cam.width || y + CHIP_H > cam.height) continue;
+      out.push({
+        id: host,
+        x,
+        y,
+        text: chipWords(list),
+        label: list.map((o) => overlapSentence(o, app.sessions)).join('. '),
+        tone: tone(worst.level) ?? 'warn',
+        overlap: worst.id,
+      });
+    }
+    const key = out.map((c) => `${c.id}:${Math.round(c.x)}:${Math.round(c.y)}:${c.label}`).join('|');
+    if (key !== chipKey) {
+      chipKey = key;
+      chips = out;
+    }
+  }
+
+  function chipWidth(text: string): number {
+    const key = `r${text}`;
+    let w = measured.get(key);
+    if (w === undefined) {
+      const ctx = labelCanvas.getContext('2d');
+      if (!ctx) return 0;
+      ctx.font = fonts().repo;
+      w = ctx.measureText(text).width;
+      measured.set(key, w);
+    }
+    return w + CHIP_EXTRA;
+  }
+
+  /** Puts each live session's marker on its region's top-right corner, or
+   * just under a name that's in the way. */
   function placeMarkers(): void {
     const graph = app.graph;
     const live = app.sessions.filter((s) => s.state !== 'ended' && s.target.length > 0);
@@ -124,6 +221,9 @@
       return n ? Math.min(n.rect[2], n.rect[3]) * cam.scale : 0;
     };
     const now = performance.now();
+    const clash = new Set(
+      app.loudOverlaps.filter((o) => o.level === 'conflict').flatMap((o) => [...o.a.sessions, ...o.b.sessions]),
+    );
     const groups = new Map<string, Session[]>();
     for (const s of live) {
       const host = markerHost(graph, s, side);
@@ -149,7 +249,14 @@
       if (sx > cam.width || sy > cam.height || sx + sw < 0 || sy + sh < 0) continue;
       // Corner of the part in view, so a marker stays on screen like a label.
       const right = Math.min(sx + sw, cam.width) - MARKER_PAD;
-      const top = Math.max(sy, 0) + MARKER_PAD;
+      let top = Math.max(sy, 0) + MARKER_PAD;
+      const across = Math.min(list.length, 3) * (MARKER + MARKER_GAP) - MARKER_GAP;
+      const under = Math.min(sy + sh, cam.height) - MARKER;
+      for (const p of plates.values()) {
+        if (overlaps(p, { x: right - across, y: top, w: across, h: MARKER }) && p.y + p.h + MARKER_GAP <= under) {
+          top = p.y + p.h + MARKER_GAP;
+        }
+      }
       // A marker must fit inside the map: one that sticks out past an edge
       // is invisible when focused, and focusing it would scroll the map.
       const fits = (x: number) => x >= 0 && top + MARKER <= cam.height;
@@ -164,8 +271,8 @@
           id: s.id,
           x,
           y: top,
-          label: accessibleName(s),
-          cls: markerClass(s),
+          label: accessibleName(s, clash.has(s.id)),
+          cls: markerClass(s, clash.has(s.id)),
           mono: s.monogram,
           session: s.id,
           glide,
@@ -201,9 +308,11 @@
   function pickMarker(m: Marker): void {
     // The session as it is now, not as it was when the marker was drawn.
     const s = m.session ? app.sessions.find((x) => x.id === m.session) : undefined;
-    if (s) {
+    if (s?.inbox) {
       app.showSession(s);
-      app.openAgents(s.inbox ? 'inbox' : 'fleet');
+      app.openAgents('inbox');
+    } else if (s) {
+      app.openSession(s.id);
     } else {
       app.openAgents(m.cls.includes('waiting') ? 'inbox' : 'fleet');
     }
@@ -262,6 +371,12 @@
       return lo >= 2 ? `${text.slice(0, lo)}…` : '';
     };
 
+    const named = (id: string): number | null => {
+      const n = graph.get(id);
+      if (!n || n.kind === 'workspace' || (n.kind === 'group' && hidden)) return null;
+      return measure(n.name, n.kind === 'repo' || n.kind === 'group') + 2 * PLATE_PAD_X;
+    };
+    const chipped = chipHosts(named);
     const candidates: LabelCandidate[] = [];
     for (const n of graph.nodes.values()) {
       if (n.kind === 'workspace' || (n.kind === 'group' && hidden)) continue;
@@ -281,6 +396,7 @@
         sy = ny;
       }
       const repo = n.kind === 'repo' || n.kind === 'group';
+      const chip = chipped.get(n.id);
       candidates.push({
         id: n.id,
         text: n.name,
@@ -289,11 +405,13 @@
         w: sw,
         h: sh,
         repo,
+        beside: chip ? MARKER_PAD + chipWidth(chipWords(chip)) : 0,
         priority:
           (repo ? 1e15 : 0) + Math.log2(1 + changedIn(n, app.shownChange).lines) * 1e9 + (file ? 0 : 1e8) + Math.min(sw * sh, 1e7),
       });
     }
     const labels = placeLabels(candidates, measure, fit);
+    plates = new Map(labels.map((l) => [l.id, l]));
     for (const l of labels) {
       ctx.fillStyle = css(palette.raised);
       ctx.beginPath();
@@ -333,10 +451,14 @@
     app.openContainers(want.slice(0, 300).map((w) => w[0]));
   }
 
+  /** How much of the map's left side the agents panel hides, when enough
+   * is left beside it to show anything. */
+  const covered = (): number => (app.agents && app.covered < cam.width * 0.6 ? app.covered : 0);
+
   function flyTo(id: string): void {
     const n = app.graph.get(id);
     if (!n) return;
-    const target = cam.framing(n.rect, n.kind === 'file' ? 0.3 : 0.06);
+    const target = cam.framing(n.rect, n.kind === 'file' ? 0.3 : 0.06, covered());
     if (reducedMotion()) {
       setView(target);
       return;
@@ -351,7 +473,7 @@
     const [x, y] = cam.toScreen(n.rect[0], n.rect[1]);
     const w = n.rect[2] * cam.scale;
     const h = n.rect[3] * cam.scale;
-    const inView = x >= 0 && y >= 0 && x + w <= cam.width && y + h <= cam.height;
+    const inView = x >= covered() && y >= 0 && x + w <= cam.width && y + h <= cam.height;
     if (!inView || Math.min(w, h) < 8) flyTo(id);
     else request();
   }
@@ -364,7 +486,7 @@
   function fit(): void {
     const root = app.graph.get(app.graph.root);
     if (!root) return;
-    const target = cam.framing(root.rect, FIT_MARGIN);
+    const target = cam.framing(root.rect, FIT_MARGIN, covered());
     if (reducedMotion()) setView(target);
     else {
       fly = { from: { x: cam.x, y: cam.y, scale: cam.scale }, to: target, start: performance.now() };
@@ -508,6 +630,21 @@
     request();
   });
 
+  // Two of them began to clash, or stopped: rings and chips.
+  $effect(() => {
+    void app.overlaps;
+    sceneDirty = true;
+    request();
+  });
+
+  // An agent wrote, or a colour is due to fade. Only one lens shows it.
+  $effect(() => {
+    void app.heatRev;
+    if (app.lens !== 'agents') return;
+    sceneDirty = true;
+    request();
+  });
+
   // Data, selection, hover or lens changed: rebuild instances.
   $effect(() => {
     void app.rev;
@@ -541,7 +678,14 @@
     void app.rev;
     return app.graph.get(app.selected) ?? null;
   });
-  const announcement = $derived(selectedNode ? describe(app.graph, selectedNode, app.shownChange) : '');
+  /** Under the Agents lens, what its colour says, in words. */
+  const heatOf = (id: string): string | null => {
+    void app.heatRev;
+    return app.lens === 'agents' ? heatWords(app.heat.get(id), app.heatNow) : null;
+  };
+  const announcement = $derived(
+    selectedNode ? [describe(app.graph, selectedNode, app.shownChange), heatOf(selectedNode.id)].filter(Boolean).join(' · ') : '',
+  );
   const label = $derived(
     `Map of ${app.workspace?.name ?? 'the workspace'}. Arrow keys move between regions, Enter zooms in, Escape goes up a level.`,
   );
@@ -579,6 +723,7 @@
     >
       <strong>{card.name}</strong>
       <span class="path">{app.graph.displayPath(card.id)}</span>
+      {#if heatOf(card.id)}<span>{heatOf(card.id)}</span>{/if}
       <span class="facts">{facts(card, app.shownChange)}</span>
     </div>
   {/if}
@@ -597,6 +742,22 @@
       >
     {/each}
   </div>
+
+  {#if chips.length}
+    <div class="markers" role="group" aria-label="Overlaps on the map">
+      {#each chips as c (c.id)}
+        <button
+          class="bd-badge bd-badge--{c.tone} marker chip"
+          style:transform="translate({c.x}px, {c.y}px)"
+          aria-label={c.label}
+          title={c.label}
+          onpointerdown={(e) => e.stopPropagation()}
+          ondblclick={(e) => e.stopPropagation()}
+          onclick={() => app.openOverlap(c.overlap)}>{c.text}</button
+        >
+      {/each}
+    </div>
+  {/if}
 
   <div class="sr-only" aria-live="polite">{announcement}</div>
 </div>
@@ -670,6 +831,12 @@
     border: 0;
     pointer-events: auto;
     cursor: pointer;
+  }
+  .chip {
+    height: 22px;
+    padding: 0 var(--space-2);
+    border: 1px solid;
+    white-space: nowrap;
   }
   .marker.glide {
     transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);

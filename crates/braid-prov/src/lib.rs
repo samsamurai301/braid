@@ -17,6 +17,7 @@ pub mod carry;
 pub mod gitai;
 pub mod hash;
 pub mod ledger;
+pub mod links;
 pub mod ranges;
 pub mod seal;
 

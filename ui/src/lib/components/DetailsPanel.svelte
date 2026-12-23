@@ -12,6 +12,7 @@
   import { ago, facts, formatCount, formatNumber } from '../format.ts';
   import { AUTHORSHIP, percent, unknownLines } from '../map/lens.ts';
   import { changedIn, type Changed } from '../map/mapped.ts';
+  import { LEVEL, loud, overlapSentence, since, tone, worstFirst } from '../observe.ts';
   import { isContainer, type Kind, type MapNode, type NodeDetails } from '../types.ts';
 
   const icons: Record<Kind, typeof File> = {
@@ -84,6 +85,16 @@
     };
     return AUTHORSHIP.map((a) => ({ ...a, lines: counts[a.kind] ?? 0 })).filter((a) => a.lines > 0);
   });
+
+  /** Who wrote here in the last day, most recent first. */
+  const lately = $derived.by(() => {
+    void app.heatRev;
+    return node ? app.heat.get(node.id) : undefined;
+  });
+  /** Overlaps in or below this node. */
+  const clashes = $derived(
+    node ? app.overlaps.filter((o) => loud(o) && o.files.some((f) => tone(f.level) && f.target.includes(node.id))).sort(worstFirst) : [],
+  );
 
   /** Sessions working in or below this node. */
   const here = $derived(node ? app.sessions.filter((s) => s.state !== 'ended' && s.target.includes(node.id)) : []);
@@ -161,13 +172,50 @@
       </section>
     {/if}
 
+    {#if clashes.length}
+      <section>
+        <h3>Overlaps</h3>
+        <ul class="rows">
+          {#each clashes.slice(0, 5) as o (o.id)}
+            <li>
+              <button class="row clash" aria-label={overlapSentence(o, app.sessions)} onclick={() => app.openOverlap(o.id)}>
+                <span class="bd-badge bd-badge--{tone(o.level) ?? 'warn'}">{LEVEL[o.level]}</span>
+                <span class="name">{o.a.name === o.b.name ? o.a.name : `${o.a.name} and ${o.b.name}`}</span>
+                {#if node.kind !== 'file'}<span class="num">{o.files[0]?.path.split('/').pop()}</span>{/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+
+    {#if lately}
+      <section>
+        <h3>Written by agents in 24 h</h3>
+        <p class="numbers">
+          <span class="bd-add">+{formatNumber(lately.added)}</span>
+          <span class="bd-del">−{formatNumber(lately.removed)}</span> by {formatCount(lately.sessions, 'session')}
+        </p>
+        <ul class="rows">
+          {#each lately.by as t (t.session)}
+            <li>
+              <button class="row" onclick={() => app.openSession(t.session)}>
+                <span class="name">{t.name} <span class="in">in {t.place}</span></span>
+                <span class="num">{since(t.at, Math.max(app.heatNow, t.at))}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
+
     {#if here.length}
       <section>
         <h3>Agents here</h3>
         <ul class="rows">
           {#each here as s (s.id)}
             <li>
-              <button class="row agent" aria-label={accessibleName(s)} onclick={() => app.showSession(s)}>
+              <button class="row agent" aria-label={accessibleName(s)} onclick={() => app.openSession(s.id)}>
                 <span class={markerClass(s)} aria-hidden="true">{s.monogram}</span>
                 <span class="name">{title(s)}</span>
                 <span class="num">{s.file ?? ''}</span>
@@ -348,6 +396,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .in {
+    color: var(--ink-muted);
+  }
   .num {
     font: var(--code-sm);
     color: var(--ink-muted);
@@ -363,6 +414,22 @@
   }
   .agent .num {
     margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .clash {
+    align-items: center;
+  }
+  .clash .bd-badge {
+    flex: none;
+  }
+  .clash .name {
+    flex: 1 1 auto;
+  }
+  .clash .num {
+    margin-left: auto;
+    min-width: 6ch;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

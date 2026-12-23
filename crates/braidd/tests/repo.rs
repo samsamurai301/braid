@@ -369,9 +369,10 @@ async fn branches_merge_conflicts_and_resolution() {
     let deleted = d.ok("branch/delete", json!({ "names": ["feat/x"] })).await;
     d.ok("undo", json!({ "id": deleted["undo"] })).await;
     assert!(git(&d.web, &["branch", "--list", "feat/x"]).contains("feat/x"));
-    // Only the newest entry can be undone.
-    let (status, _) = d.post("undo", json!({ "id": made["undo"] })).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    // feat/x has new commits: undoing its creation would lose them.
+    let (status, v) = d.post("undo", json!({ "id": made["undo"] })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v["error"].as_str().unwrap().contains("changed since"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

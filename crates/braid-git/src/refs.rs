@@ -2,7 +2,9 @@
 
 use serde::Serialize;
 
-use crate::{Repo, Result, split_z};
+use crate::run::Exec;
+use crate::show::Signature;
+use crate::{Error, Repo, Result, split_z};
 
 /// Field separator in `for-each-ref` and `log` formats.
 const US: char = '\u{1f}';
@@ -50,6 +52,25 @@ pub struct Tag {
     pub annotated: bool,
     pub message: Option<String>,
     pub time: i64,
+}
+
+/// One tag in full.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TagInfo {
+    pub name: String,
+    /// What it points at, peeled through annotated tags, and that commit's
+    /// subject. `kind` is `commit` but for a tag on a tree or a file.
+    pub sha: String,
+    pub kind: String,
+    pub subject: Option<String>,
+    /// The tag's own object; None for a lightweight one, which is a name
+    /// and nothing more.
+    pub object: Option<String>,
+    pub tagger: Option<String>,
+    pub email: Option<String>,
+    pub time: Option<i64>,
+    pub message: Option<String>,
+    pub signature: Signature,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -163,10 +184,23 @@ impl Repo {
         Ok(remotes)
     }
 
-    /// Tags, newest version first.
+    /// Tags, newest version first, a pre-release below its release.
     pub fn tags(&self) -> Result<Vec<Tag>> {
         let fmt = "--format=%(refname:short)%1f%(objectname)%1f%(objecttype)%1f%(*objectname)%1f%(contents:subject)%1f%(creatordate:unix)";
-        let out = self.run(&["for-each-ref", "--sort=-v:refname", fmt, "refs/tags"])?;
+        let out = self.run(&[
+            "-c",
+            "versionsort.suffix=-",
+            "-c",
+            "versionsort.suffix=alpha",
+            "-c",
+            "versionsort.suffix=beta",
+            "-c",
+            "versionsort.suffix=rc",
+            "for-each-ref",
+            "--sort=-v:refname",
+            fmt,
+            "refs/tags",
+        ])?;
         Ok(lines(&out)
             .filter_map(|l| {
                 let f: Vec<&str> = l.split(US).collect();
@@ -187,6 +221,74 @@ impl Repo {
                 })
             })
             .collect())
+    }
+
+    /// Who made a tag, when, what it says, and whether its signature holds,
+    /// which runs gpg or ssh-keygen.
+    pub fn tag_info(&self, name: &str) -> Result<TagInfo> {
+        let full = format!("refs/tags/{name}");
+        if self.run_ok(&["check-ref-format", &full])?.is_none() {
+            return Err(Error::Invalid(format!("{name} isn't a tag's name.")));
+        }
+        let fmt = "--format=%(objecttype)%1f%(objectname)%1f%(*objecttype)%1f%(*objectname)%1f%(*subject)%1f%(taggername)%1f%(taggeremail)%1f%(taggerdate:unix)%1f%(contents:subject)%1f%(contents:body)%1f%(contents:signature)";
+        let out = self.run(&["for-each-ref", "--count=1", fmt, &full])?;
+        let text = String::from_utf8_lossy(&out);
+        let gone = || Error::Invalid(format!("There is no tag {name}."));
+        let (rest, signature) = text.rsplit_once(US).ok_or_else(gone)?;
+        let f: Vec<&str> = rest.splitn(10, US).collect();
+        let [
+            kind,
+            object,
+            on,
+            sha,
+            on_subject,
+            tagger,
+            email,
+            time,
+            subject,
+            body,
+        ] = f[..]
+        else {
+            return Err(Error::Unexpected(format!("tag: {text}")));
+        };
+        let unsigned = Signature {
+            status: "none".into(),
+            signer: None,
+            key: None,
+        };
+        let some = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+        if kind != "tag" {
+            return Ok(TagInfo {
+                name: name.into(),
+                sha: object.into(),
+                kind: kind.into(),
+                subject: some(subject),
+                object: None,
+                tagger: None,
+                email: None,
+                time: None,
+                message: None,
+                signature: unsigned,
+            });
+        }
+        let signature = if signature.trim().is_empty() {
+            unsigned
+        } else {
+            let out = self.exec(&["verify-tag", "--raw", &full], Exec::default())?;
+            parse_signature(&out.text, out.code == 0)
+        };
+        Ok(TagInfo {
+            name: name.into(),
+            sha: sha.into(),
+            kind: on.into(),
+            subject: some(on_subject),
+            object: Some(object.into()),
+            tagger: some(tagger),
+            email: some(email.trim_matches(['<', '>'])),
+            time: time.parse().ok(),
+            message: some(&format!("{subject}\n\n{body}")),
+            signature,
+        })
     }
 
     /// Stash entries, newest first.
@@ -266,6 +368,59 @@ fn parse_track(track: &str) -> (u64, u64, bool) {
     (ahead, behind, false)
 }
 
+/// What `git verify-tag --raw` says: gpg's status lines, or what
+/// `ssh-keygen` prints. The words are those `git log` has for commits.
+fn parse_signature(text: &str, ok: bool) -> Signature {
+    let gpg = |word: &str| {
+        text.lines()
+            .filter_map(|l| l.trim().strip_prefix("[GNUPG:] "))
+            .find_map(|l| {
+                let rest = l.strip_prefix(word)?.strip_prefix(' ')?;
+                let (key, who) = rest.split_once(' ').unwrap_or((rest, ""));
+                Some((key.to_string(), who.to_string()))
+            })
+    };
+    let made = |status: &str, key: Option<String>, signer: Option<String>| Signature {
+        status: status.into(),
+        signer: signer.filter(|s| !s.is_empty()),
+        key: key.filter(|k| !k.is_empty()),
+    };
+    if text.contains("[GNUPG:] ") {
+        for (word, status) in [
+            ("BADSIG", "bad"),
+            ("REVKEYSIG", "revoked"),
+            ("EXPSIG", "expired"),
+            ("EXPKEYSIG", "expired"),
+        ] {
+            if let Some((key, who)) = gpg(word) {
+                return made(status, Some(key), Some(who));
+            }
+        }
+        return match gpg("GOODSIG") {
+            Some((key, who)) => {
+                let trusted = !text.contains("TRUST_UNDEFINED") && !text.contains("TRUST_NEVER");
+                let status = if trusted { "good" } else { "unknown" };
+                made(status, Some(key), Some(who))
+            }
+            None => made("error", gpg("ERRSIG").map(|(key, _)| key), None),
+        };
+    }
+    let good = text
+        .lines()
+        .find_map(|l| l.strip_prefix("Good \"git\" signature "));
+    if let Some(l) = good {
+        let (who, key) = l.rsplit_once("with ").unwrap_or(("", l));
+        let who = who.trim().strip_prefix("for ").map(str::to_string);
+        let status = if ok { "good" } else { "unknown" };
+        return made(status, Some(key.trim().into()), who);
+    }
+    if text.contains("incorrect signature") || text.contains("Could not verify signature") {
+        return made("bad", None, None);
+    }
+    // No list of who may sign, or no program to check with.
+    made("error", None, None)
+}
+
 /// ` <sha> path (describe)`, `+<sha> …`, `-<sha> …`, `U<sha> …`.
 fn parse_submodule_line(line: &str) -> Option<Submodule> {
     let state = match line.chars().next()? {
@@ -298,6 +453,47 @@ mod tests {
         assert_eq!(parse_track("behind 4"), (0, 4, false));
         assert_eq!(parse_track("gone"), (0, 0, true));
         assert_eq!(parse_track(""), (0, 0, false));
+    }
+
+    #[test]
+    fn signatures_read_as_git_reads_them() {
+        let gpg = |lines: &str, ok| {
+            let s = parse_signature(lines, ok);
+            (s.status, s.signer, s.key)
+        };
+        let who = Some("Ada <ada@x>".to_string());
+        let key = Some("4AEE18F83AFDEB23".to_string());
+        assert_eq!(
+            gpg(
+                "[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG 4AEE18F83AFDEB23 Ada <ada@x>\n[GNUPG:] TRUST_ULTIMATE 0 pgp\n",
+                true
+            ),
+            ("good".into(), who.clone(), key.clone())
+        );
+        assert_eq!(
+            gpg(
+                "[GNUPG:] GOODSIG 4AEE18F83AFDEB23 Ada <ada@x>\n[GNUPG:] TRUST_UNDEFINED 0 pgp\n",
+                true
+            )
+            .0,
+            "unknown"
+        );
+        assert_eq!(
+            gpg("[GNUPG:] BADSIG 4AEE18F83AFDEB23 Ada <ada@x>\n", false),
+            ("bad".into(), who, key.clone())
+        );
+        assert_eq!(
+            gpg("[GNUPG:] EXPKEYSIG 4AEE18F83AFDEB23 Ada\n", false).0,
+            "expired"
+        );
+        assert_eq!(
+            gpg(
+                "[GNUPG:] ERRSIG 4AEE18F83AFDEB23 1 8 00 1 9\n[GNUPG:] NO_PUBKEY 4AEE\n",
+                false
+            ),
+            ("error".into(), None, key)
+        );
+        assert_eq!(gpg("error: cannot run gpg", false).0, "error");
     }
 
     #[test]

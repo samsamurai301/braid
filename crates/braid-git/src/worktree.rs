@@ -46,6 +46,22 @@ impl Repo {
         Ok(())
     }
 
+    /// Adds a checkout at `path` of the local branch `branch`.
+    pub fn add_worktree_on(&self, path: &Path, branch: &str) -> Result<()> {
+        self.run(&["worktree", "add", "--quiet", "--", utf8(path)?, branch])?;
+        Ok(())
+    }
+
+    /// Adds a checkout at `path` on a new branch that tracks `remote`
+    /// (`origin/feat`).
+    pub fn add_worktree_tracking(&self, path: &Path, branch: &str, remote: &str) -> Result<()> {
+        let path = utf8(path)?;
+        self.run(&[
+            "worktree", "add", "--quiet", "--track", "-b", branch, "--", path, remote,
+        ])?;
+        Ok(())
+    }
+
     /// Removes the checkout at `path`. Without `force` git refuses a
     /// checkout with changes; with it, changes and a lock are overridden.
     pub fn remove_worktree(&self, path: &Path, force: bool) -> Result<()> {

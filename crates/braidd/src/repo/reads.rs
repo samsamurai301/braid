@@ -86,6 +86,7 @@ pub async fn state(
         let mut op = r.op_state()?;
         if let Some(o) = op.as_mut()
             && o.label.is_none()
+            && o.kind != "rebase"
         {
             o.label = o.head_name.clone();
         }
@@ -549,6 +550,7 @@ pub async fn commit(
         Ok(t) => t,
         Err(r) => return r,
     };
+    let app2 = app.clone();
     let nth = p.parent.unwrap_or(1).max(1);
     read(&t, move |r| {
         let info = r.commit_info(&sha, true)?;
@@ -558,7 +560,7 @@ pub async fn commit(
                 "{sha} has no parent {nth}."
             )));
         }
-        let (files, share, children) = std::thread::scope(|s| {
+        let (files, share, sessions, children) = std::thread::scope(|s| {
             let children = s.spawn(|| r.children_of(&info.sha, info.commit_time, 20_000));
             let share = s.spawn(|| {
                 let parent = info.parents.first().map(String::as_str);
@@ -566,9 +568,11 @@ pub async fn commit(
                     .ok()
                     .flatten()
             });
+            let sessions = s.spawn(|| crate::sessions::in_commit(&app2, r, &info.sha));
             (
                 r.changed_files(&info.sha, base),
                 share.join().ok().flatten(),
+                sessions.join().unwrap_or_default(),
                 children.join().unwrap_or_else(|_| Ok(Vec::new())),
             )
         });
@@ -590,6 +594,7 @@ pub async fn commit(
             "files": files,
             "signature": info.signature,
             "authorship": authorship,
+            "sessions": sessions,
         }))
     })
     .await
@@ -890,25 +895,14 @@ pub async fn history(
             }
         }
     };
+    // Where the lines were counted; `WORK` and `INDEX` for local changes.
+    let rev = some(p.rev.clone()).unwrap_or_else(|| "HEAD".into());
     let app2 = app.clone();
     read(&t, move |r| {
-        if let Some((start, end)) = lines {
-            let marks = app2.repos.ai_marks(r);
-            let commits: Vec<serde_json::Value> = r
-                .line_history(&path, start, end, limit)?
-                .into_iter()
-                .map(|mut c| {
-                    c.ai = marks.contains(&c.sha);
-                    let mut v = serde_json::to_value(c).unwrap_or_default();
-                    if let Some(o) = v.as_object_mut() {
-                        o.insert("path".into(), serde_json::Value::String(path.clone()));
-                    }
-                    v
-                })
-                .collect();
-            return Ok(json!({ "commits": commits }));
-        }
-        let mut commits = r.file_history(&path, limit)?;
+        let mut commits = match lines {
+            Some(range) => r.line_history(&path, range, &rev, limit)?,
+            None => r.file_history(&path, limit)?,
+        };
         let marks = app2.repos.ai_marks(r);
         for c in &mut commits {
             c.commit.ai = marks.contains(&c.commit.sha);
@@ -967,7 +961,7 @@ fn conflict_labels(r: &Repo) -> (String, String) {
                 .onto
                 .as_deref()
                 .map(|s| branch_at(s).unwrap_or_else(|| short(s)))
-                .unwrap_or_else(|| "upstream".into());
+                .unwrap_or_else(|| "the commits before".into());
             (onto, o.head_name.unwrap_or_else(|| "your commit".into()))
         }
         Some(o) if o.kind == "merge" => (
@@ -1009,6 +1003,8 @@ pub async fn conflict(
             "ours": sides.ours,
             "theirs": sides.theirs,
             "merged": sides.merged,
+            "has_ours": sides.has_ours,
+            "has_theirs": sides.has_theirs,
             "ours_label": ours,
             "theirs_label": theirs,
             "binary": sides.binary,
@@ -1035,12 +1031,13 @@ pub async fn rebase_plan(
     let onto = some(p.onto.clone());
     let app2 = app.clone();
     read(&t, move |r| {
+        let moves = r.rebase_moves(onto.as_deref())?;
         let (onto, mut commits): (String, Vec<LogCommit>) = r.rebase_plan(onto.as_deref())?;
         let marks = app2.repos.ai_marks(r);
         for c in &mut commits {
             c.ai = marks.contains(&c.sha);
         }
-        Ok(json!({ "onto": onto, "commits": commits }))
+        Ok(json!({ "onto": onto, "commits": commits, "moves": moves }))
     })
     .await
 }
@@ -1114,15 +1111,18 @@ pub async fn undo_list(
     };
     let entries = app.repos.undo.list(&t.at);
     read(&t, move |r| {
+        let now = super::undo::Now::new(r);
         Ok(entries
             .into_iter()
-            .enumerate()
-            .map(|(i, e)| super::undo::WireEntry {
-                // Only the newest can be undone, and only if nothing moved.
-                available: i == 0 && super::undo::available(r, &e.action),
-                id: e.id,
-                title: e.title,
-                time: e.time,
+            .map(|e| {
+                let why = now.blocked(&e.action);
+                super::undo::WireEntry {
+                    available: why.is_none(),
+                    why,
+                    id: e.id,
+                    title: e.title,
+                    time: e.time,
+                }
             })
             .collect::<Vec<_>>())
     })

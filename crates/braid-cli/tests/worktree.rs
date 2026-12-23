@@ -187,6 +187,26 @@ fn create_list_park_and_remove_from_the_cli() {
 }
 
 #[test]
+fn an_existing_branch_is_checked_out_from_the_cli() {
+    let ws = Ws::new();
+    let web = ws.root.join("web");
+    git(&web, &["branch", "feat/login"]);
+    let o = ws.braid(
+        &web,
+        &["wt", "new", "login", "--branch", "feat/login", "--no-setup"],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        out(&o).starts_with("Checked out feat/login in web.worktrees/login.\n"),
+        "{}",
+        out(&o)
+    );
+    let o = ws.braid(&web, &["wt", "rm", "login"]);
+    assert!(o.status.success(), "{}", err(&o));
+    git(&web, &["rev-parse", "feat/login"]);
+}
+
+#[test]
 fn a_failed_setup_keeps_the_worktree_and_says_how_to_retry() {
     let ws = Ws::new();
     let o = ws.braid(&ws.root, &["wt", "new", "probe", "--repo", "api"]);

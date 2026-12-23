@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 
 use braid_git::Repo;
 use braid_prov::carry::{self, GitHook};
+use braid_prov::links::{Links, in_commit, live};
 use braid_prov::{
     AI_REF, AgentId, AuthorshipLog, BRAID_REF, Blamer, BraidNote, Capture, Grade, Kind, Ledger,
     SessionInfo, blame, counts, inserted_lines, session_key,
@@ -338,6 +339,90 @@ fn amend_keeps_attribution_and_drops_the_old_note() {
         assert!(lab.note(&old).is_none());
         assert!(lab.repo.note(BRAID_REF, &old).unwrap().is_none());
         assert!(lab.note(&new).is_some());
+    });
+}
+
+/// A commit links to every session that wrote it, and each session back to
+/// the commits that still hold its lines, whatever a rewrite does to them.
+#[test]
+fn commits_and_sessions_link_both_ways_through_rewrites() {
+    each_tool(|lab| {
+        let other = SessionInfo {
+            key: session_key("codex", "thr_other"),
+            agent: AgentId::new("codex", "thr_other", "gpt-5.6-luna"),
+            braid_session: Some("01JOTHER".into()),
+        };
+        let as_other = |path: &str, text: &str| {
+            lab.human_write(path, text);
+            lab.ledger
+                .record(&Capture {
+                    session: other.clone(),
+                    worktree: lab.dir.clone(),
+                    path: path.into(),
+                    inserted: text.lines().map(str::to_string).collect(),
+                    removed: Vec::new(),
+                })
+                .unwrap();
+        };
+        let mut links = Links::default();
+        let mut written = |key: &str| -> Vec<(String, u64, u64)> {
+            links.refresh(&lab.repo).unwrap();
+            live(&lab.repo, links.of_session(key))
+                .unwrap()
+                .into_iter()
+                .map(|(w, c)| (c.subject, w.lines, w.mixed))
+                .collect()
+        };
+
+        lab.git(&["checkout", "-qb", "feat"]);
+        lab.agent_write("src/cart.ts", CART);
+        lab.human_write("src/cart.ts", &CART.replace("item.price", "item.cost"));
+        as_other("src/pay.ts", "export const pay = 1;\n");
+        let sha = lab.commit("both");
+        let shares = in_commit(&lab.repo, &sha).unwrap();
+        assert_eq!(shares.len(), 2);
+        assert_eq!(shares[0].key, lab.session.key);
+        assert_eq!((shares[0].lines, shares[0].mixed), (2, 1));
+        assert_eq!(shares[1].agent, other.agent);
+        assert_eq!(shares[1].session.as_deref(), Some("01JOTHER"));
+        assert_eq!((shares[1].lines, shares[1].grade), (1, Grade::A));
+        assert_eq!(written(&lab.session.key), [("both".into(), 2, 1)]);
+        assert_eq!(written(&other.key), [("both".into(), 1, 0)]);
+
+        lab.git(&["commit", "-q", "--amend", "-m", "both, amended"]);
+        assert_eq!(written(&other.key), [("both, amended".into(), 1, 0)]);
+        // Pushed, so a remote branch keeps this version from here on.
+        lab.git(&["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+
+        lab.git(&["checkout", "-q", "main"]);
+        lab.human_write("LICENSE", "MIT\n");
+        lab.commit("license");
+        lab.git(&["checkout", "-q", "feat"]);
+        lab.git(&["rebase", "-q", "main"]);
+        assert_eq!(in_commit(&lab.repo, &lab.head()).unwrap().len(), 2);
+        assert_eq!(written(&lab.session.key), [("both, amended".into(), 2, 1)]);
+        assert_eq!(written(&other.key), [("both, amended".into(), 1, 0)]);
+
+        // It knows both it was made from, the first one's note long gone.
+        let last = lab.head();
+        let note = lab.git(&["notes", "--ref=refs/notes/braid", "show", "HEAD"]);
+        assert_eq!(BraidNote::parse(&note).unwrap().replaces.len(), 2);
+
+        // Back to what was pushed: that is what counts again, whatever a
+        // stash or Braid's undo still sits on.
+        lab.git(&["update-ref", "refs/braid/undo/1", &last]);
+        std::fs::write(lab.dir.join("LICENSE"), "changed\n").unwrap();
+        lab.git(&["stash", "-q"]);
+        lab.git(&["reset", "-q", "--hard", "origin/feat"]);
+        assert_eq!(written(&other.key), [("both, amended".into(), 1, 0)]);
+        lab.git(&["reset", "-q", "--hard", &last]);
+        assert_eq!(written(&other.key), [("both, amended".into(), 1, 0)]);
+        lab.git(&["update-ref", "-d", "refs/remotes/origin/feat"]);
+
+        // Thrown away: no branch reaches it any more.
+        lab.git(&["checkout", "-q", "main"]);
+        lab.git(&["branch", "-qD", "feat"]);
+        assert!(written(&other.key).is_empty());
     });
 }
 

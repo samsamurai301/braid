@@ -53,7 +53,7 @@ Braid's place: open source (Apache-2.0), on Linux as well as macOS, a full clien
 1. **Knows who wrote each line.** The commit list marks commits with sealed AI authorship; blame shows human, AI, mixed and unknown lines with evidence grades; commit details name the agent and session. Fork's blame only knows the committer.
 2. **Agents and worktrees are first-class.** Fork can create a worktree; Braid gives every task its own worktree with setup scripts, parking, and the agent working in it on the map and in the inbox.
 3. **Many repos as one workspace.** One window, every repo of the workspace in tabs, status and fetch across all of them, and the map shows where a commit lands.
-4. **Undo.** Every write records the refs it moved; the last commit, reset, merge, rebase, cherry-pick, branch deletion or discard can be undone, and discarded changes are kept as git objects first, so they come back.
+4. **Undo.** Every write records what it moved: branches and tags, files and what's staged, the stash list, what a branch tracks. Commits, resets, merges, rebases, cherry-picks, stashes, Git Flow steps, branch deletions and discards can be undone, and what they take away is kept as git objects first, so it comes back. The last 30 are listed, each undoable by itself as long as nothing it moved has moved since.
 5. **Review as a picture.** A commit, a branch or a compare opens on the map's Changes lens, then in the change story, before the diff.
 6. **Open, scriptable, everywhere.** Apache-2.0; the same HTTP API the UI uses is there for scripts; the same UI runs in the desktop app, a browser tab and later VS Code.
 7. **Neutral AI steps.** Commit messages and branch reviews run through whichever agent the person already uses (Claude Code, Codex), as Fork now does, but without favouring one vendor and with the result shown before anything is committed.
@@ -280,6 +280,8 @@ interface WriteResult {
 }
 ```
 
+A page may pick the activity's ID and send it as the `x-braid-activity` header (letters, digits and dashes, 4 to 64), so it can cancel a write before that has answered; a cancelled write answers 409 with `cancelled: true`.
+
 Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with `{ error }`; git failures answer 500 with `{ error, output, activity }`. Names are checked with `git check-ref-format`, revisions are resolved to SHAs before use, and paths always follow `--`, so nothing a person types can become a git option.
 
 | Route | Body |
@@ -288,17 +290,18 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `lines` | `{ path, from: 'work'|'index', action: 'stage'|'unstage'|'discard', key, lines: [hunk, line][] }` |
 | `commit` | `{ message, amend?, signoff?, sign?: bool|null, no_verify?, allow_empty? }` |
 | `checkout` | `{ rev, create?: string, track?: bool }` |
-| `branch/create`, `branch/rename`, `branch/delete`, `branch/upstream`, `branch/ff` | `{ name, at, checkout? }`, `{ from, to }`, `{ names, force? }`, `{ branch, upstream: string|null }`, `{ branch, to? }` |
-| `tag/create`, `tag/delete` | `{ name, at, message?, sign? }`, `{ names }` |
+| `branch/create`, `branch/rename`, `branch/delete`, `branch/upstream`, `branch/ff` | `{ name, at, checkout? }`, `{ from, to, on_remote?: "origin/feat" }`, `{ names, force?, on_remotes?: ["origin/feat"] }` (with the branches they track on remotes, refused when one changed since the last fetch or another branch tracks it; all of them or none; 409 with `unmerged: { name, commits }[]` when some have commits no other branch has), `{ branch, upstream: string|null }`, `{ branch, to? }` or `{ branches }` (each to its upstream, all or none) |
+| `tag/create`, `tag/delete`, `tag/push` | `{ name, at, message?, sign? }`, `{ names, remote? }` (on the remote first), `{ remote, names }` |
 | `merge` | `{ rev, ff: 'auto'|'no'|'only', squash?, no_commit?, message? }` |
 | `rebase` | `{ onto, steps?: Step[], autostash?, update_refs?, autosquash? }` |
 | `cherry-pick`, `revert` | `{ shas, x?, mainline?, no_commit? }` |
 | `reset`, `reset-file` | `{ to, mode: 'soft'|'mixed'|'hard' }`, `{ path, rev }` |
-| `stash/push`, `stash/apply`, `stash/drop` | `{ message?, paths?, untracked?, keep_index? }` (with `paths`, those files' changes only, new files included), `{ index, pop?, reinstate_index? }`, `{ indexes }` |
+| `stash/push`, `stash/apply`, `stash/drop` | `{ message?, paths?, untracked?, keep_index? }` (with `paths`, those files' changes only, new files included), `{ index, pop?, reinstate_index? }`, `{ indexes, shas? }` (with `shas`, refused when an index names another stash by now) |
 | `op` | `{ action: 'continue'|'skip'|'abort', message? }` |
 | `resolve` | `{ path, take?: 'ours'|'theirs', content?: string, delete?: bool }` |
-| `remote/add`, `remote/edit`, `remote/remove` | `{ name, url }`, `{ name, new_name?, url?, push_url? }`, `{ name }` |
+| `remote/add`, `remote/edit`, `remote/remove`, `remote/delete-branch` | `{ name, url }`, `{ name, new_name?, url?, push_url? }`, `{ name }`, `{ remote, names }` (all or none, refused when one changed since the last fetch) |
 | `fetch`, `pull`, `push` | `{ remote?, prune?, tags? }`, `{ remote?, branch?, rebase?, autostash? }`, `{ remote, branch, to?, force: 'no'|'lease'|'force', tags?, set_upstream? }` |
+| `push/branches` | `{ branches: { branch, remote, to, track? }[] }` (never forced; when a remote refuses one, the error names it and those that went) |
 | `bisect` | `{ action: 'start'|'good'|'bad'|'skip'|'reset', rev? }` |
 | `ignore` | `{ pattern, where: 'gitignore'|'exclude' }` |
 | `undo` | `{ id }` |
@@ -359,7 +362,7 @@ Network commands run only when the person asks, or on the opt-in background fetc
 ### Safety
 
 - **Confirmations** for anything that loses work: discard, hard reset, force push, branch deletion of unmerged work, dropping stashes, aborting an operation. The confirmation says what will be lost in numbers ("Discard 14 changed lines in `cart.ts`?").
-- **Undo log**: before a write that moves refs or discards changes, the daemon records the old values (and blobs for discarded content) under `~/.braid/undo/`. Undo puts them back if nothing has moved since; otherwise it says what changed and does nothing.
+- **Undo log**: before a write that moves refs or discards changes, the daemon records the old values (and blobs for discarded content) under `~/.braid/undo/`. Undo puts them back if nothing has moved since; otherwise it says what changed and does nothing. A write that changes files without moving a branch (a stash, a squash merge, a patch) records the whole working copy as trees: the files, the index and new files. Staging, remotes and anything that happens on a remote record nothing.
 - **One writer per repo**: writes wait for the repo's lock, so two clicks can't race git's own index lock.
 - **No surprise network**: listed above.
 
@@ -531,7 +534,9 @@ interface Branch {
 }
 interface RemoteBranch { remote: string; name: string; full: string; sha: string; time: number }
 interface Remote { name: string; fetch_url: string; push_url: string; branches: RemoteBranch[] }
-interface Tag { name: string; sha: string; annotated: boolean; message: string | null; time: number }
+interface Tag { name: string; sha: string; annotated: boolean; message: string | null; time: number }  // newest version first, a pre-release below its release
+// GET tag?name=  → TagInfo: { name, sha, kind: 'commit' | 'tree' | 'blob', subject, object, tagger, email, time, message, signature }
+//   object to message are null for a lightweight tag; signature as in CommitDetail
 interface Stash { index: number; sha: string; message: string; time: number }
 interface WorktreeRef { path: string; branch: string | null; sha: string | null; main: boolean; current: boolean; locked: boolean; prunable: boolean }
 interface Submodule { path: string; sha: string | null; state: 'ok' | 'modified' | 'uninitialized' | 'conflict' }
@@ -632,10 +637,11 @@ interface Conflict {
   merged: string | null;              // the file on disk, with markers
   ours_label: string; theirs_label: string;
   binary: boolean;
+  has_ours: boolean; has_theirs: boolean;   // false: that side deleted the file
 }
 
 // GET rebase/plan?onto=
-interface RebasePlan { onto: string; commits: LogCommit[] }   // oldest first
+interface RebasePlan { onto: string; commits: LogCommit[]; moves: boolean }   // oldest first; moves: replaying them as they are still changes the branch
 type StepAction = 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop';
 interface Step { sha: string; action: StepAction; message?: string }
 
@@ -665,7 +671,11 @@ interface RepoBrief {
 }
 
 // GET /v1/repos/{ws}/{repo}/undo → the latest entries, newest first
-interface UndoEntry { id: string; title: string; time: number; available: boolean }
+interface UndoEntry {
+  id: string; title: string; time: number;
+  available: boolean;     // each entry by itself, not only the newest
+  why: string | null;     // why it can't be undone now
+}
 ```
 
 ## Appendix: G6 and G7 wire types
@@ -755,11 +765,17 @@ interface PatchCheck {
 interface EditorUse { id: string | null; name: string; why: 'setting' | 'core.editor' | 'VISUAL' | 'installed' }
 interface Editors { setting: string | null; uses: EditorUse | null; automatic: EditorUse | null; problem: string | null; file: string; editors: { id: string; name: string; installed: boolean }[] }
 // POST external { kind: 'diff' | 'merge', path, from?: 'work' | 'index' | 'commit', sha? }
+//   Answers once the tool is open; its activity runs until it's closed, and holds no lock.
 //   git difftool / mergetool with the tool git config names; 422 when none is set.
-// GET history?path=&lines=<start>,<end>   → History: the commits that changed those lines
+// GET history?path=&lines=<start>,<end>&rev=   → History: the commits that changed those
+//   lines, counted in the file at rev (a commit, WORK, INDEX; default HEAD)
 // GET branches/stale?into=<branch>        → { into: string; merged: string[]; gone: string[] }
-// GET predict?op=merge|cherry-pick|revert&rev=<rev>
-//   → { supported: boolean; clean: boolean; conflicts: string[] }   (git merge-tree, no changes made)
+// GET predict?op=merge|rebase|cherry-pick|revert&rev=<rev>&revs=<sha>,<sha>&mainline=<n>
+//   rev: what's merged, picked or reverted, or what a rebase lands on (none: from the first
+//   commit). revs: several commits, or the ones a rebase plan keeps, in its order.
+//   → { supported, clean, conflicts: string[], at: { sha, subject, step } | null, total, checked }
+//   git merge-tree, one commit on the result of the one before, up to the first that conflicts
+//   (at) or 100 commits (checked < total). No ref, index or file changes.
 // POST stash/rename { index, message }
 // POST /v1/init { path, ws? } → { ok, path, added }
 
@@ -787,8 +803,9 @@ interface PullRequest {
 // GET /v1/ai/agents → { agents: { id: 'claude' | 'codex'; name: string; installed: boolean }[] }
 // POST ai/message { agent, amend?: bool } → { message: string; activity: string }
 //   Reads the staged diff (or the last commit's, to amend); never commits.
-// POST ai/review { agent, base? } → { review: string; activity: string }
-//   Reviews HEAD against base (default: where it forked from the default branch).
+// POST ai/review { agent, base?, branch? } → { review: string; activity: string }
+//   Reviews branch (default: the one checked out) against where it forked from
+//   base (default: the default branch).
 // The agent runs with tools off (Claude Code) or a read-only sandbox (Codex), and
 // BRAID_NO_CAPTURE=1, so Braid's own hooks don't record it as a session.
 ```

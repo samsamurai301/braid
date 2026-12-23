@@ -22,8 +22,8 @@ describe('labels', () => {
     id, text, x, y, w, h, priority, repo: false,
   });
 
-  it('keeps the higher-priority label where two would overlap', () => {
-    const placed = placeLabels([c('low', 0, 0, 200, 100, 1), c('high', 2, 2, 200, 100, 9)], measure, fit);
+  it('keeps the higher-priority label where only one has room', () => {
+    const placed = placeLabels([c('low', 0, 0, 200, 30, 1), c('high', 2, 2, 200, 100, 9)], measure, fit);
     expect(placed.map((p) => p.id)).toEqual(['high']);
   });
 
@@ -36,6 +36,22 @@ describe('labels', () => {
     expect(placed).toHaveLength(1);
     expect(placed[0]?.text.endsWith('…')).toBe(true);
     expect(placed[0]?.w).toBeLessThanOrEqual(80 - 8);
+  });
+
+  it('slides a name down past its folder’s when the header is thin', () => {
+    const placed = placeLabels([c('checkout', 0, 0, 110, 450, 9), c('express.ts', 3, 4, 100, 440, 1)], measure, fit);
+    expect(placed.map((p) => p.id)).toEqual(['checkout', 'express.ts']);
+    const [folder, file] = placed;
+    expect(file?.y).toBeGreaterThanOrEqual((folder?.y ?? 0) + (folder?.h ?? 0));
+    // Never out of its own region, though.
+    expect(placeLabels([c('a', 0, 0, 110, 30, 9), c('b', 3, 4, 100, 24, 1)], measure, fit)).toHaveLength(1);
+  });
+
+  it('keeps the room beside a name free for its chip', () => {
+    const near = c('currency.ts', 90, 2, 100, 22, 1);
+    const cart = c('cart', 0, 0, 200, 200, 9);
+    expect(placeLabels([cart, near], measure, fit)).toHaveLength(2);
+    expect(placeLabels([{ ...cart, beside: 80 }, near], measure, fit).map((p) => p.id)).toEqual(['cart']);
   });
 });
 
@@ -68,6 +84,17 @@ describe('the camera', () => {
     const after = cam.toWorld(300, 200);
     expect(after[0]).toBeCloseTo(before[0]);
     expect(after[1]).toBeCloseTo(before[1]);
+  });
+
+  it('frames a region clear of what covers the left edge', () => {
+    const cam = new Camera();
+    cam.width = 1000;
+    cam.height = 500;
+    cam.set(cam.framing([0, 0, 100, 100], 0.1, 400));
+    const [left] = cam.toScreen(0, 0);
+    const [right] = cam.toScreen(100, 0);
+    expect(left).toBeGreaterThanOrEqual(400);
+    expect((left + right) / 2).toBeCloseTo(700);
   });
 
   it('interpolates zoom in log space', () => {

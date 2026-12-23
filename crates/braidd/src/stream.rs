@@ -63,11 +63,29 @@ fn sessions_msg(app: &AppState, ws: &str) -> ServerMsg {
     }
 }
 
+fn overlaps_msg(app: &AppState, ws: &str) -> ServerMsg {
+    ServerMsg::Overlaps {
+        ws: ws.to_string(),
+        overlaps: app.overlaps.list(ws),
+    }
+}
+
+fn heat_msg(app: &AppState, handle: &WsHandle) -> ServerMsg {
+    let nodes = app.agents.edits.heat(handle, crate::agents::now_ms());
+    ServerMsg::Heat {
+        ws: handle.id.clone(),
+        all: true,
+        nodes: nodes.into_values().collect(),
+    }
+}
+
 async fn run(mut socket: WebSocket, app: Arc<AppState>) {
     let mut sub: Option<Sub> = None;
     let mut fleet = app.agents.changed.subscribe();
     let mut worktrees = app.worktrees.changed.subscribe();
     let mut repos = app.repos.events.subscribe();
+    let mut overlaps = app.overlaps.changed.subscribe();
+    let mut heat = app.agents.edits.changed.subscribe();
     loop {
         tokio::select! {
             event = repos.recv() => {
@@ -80,6 +98,32 @@ async fn run(mut socket: WebSocket, app: Arc<AppState>) {
                         ServerMsg::Activity { ws: activity.ws.clone(), activity }
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
+                    _ => continue,
+                };
+                if send(&mut socket, &msg).await.is_err() {
+                    break;
+                }
+            }
+            changed = overlaps.recv() => {
+                let Some(s) = sub.as_ref() else { continue };
+                let relevant = match changed {
+                    Ok(ws) => ws == s.handle.id,
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => false,
+                };
+                if relevant && send(&mut socket, &overlaps_msg(&app, &s.handle.id)).await.is_err() {
+                    break;
+                }
+            }
+            changed = heat.recv() => {
+                let Some(s) = sub.as_ref() else { continue };
+                let msg = match changed {
+                    Ok(c) if c.ws == s.handle.id => ServerMsg::Heat {
+                        ws: c.ws,
+                        all: false,
+                        nodes: c.nodes.to_vec(),
+                    },
+                    Err(broadcast::error::RecvError::Lagged(_)) => heat_msg(&app, &s.handle),
                     _ => continue,
                 };
                 if send(&mut socket, &msg).await.is_err() {
@@ -151,14 +195,24 @@ async fn run(mut socket: WebSocket, app: Arc<AppState>) {
                 {
                     break;
                 }
-                // Every (re)subscription also gets the fleet and the
-                // worktrees as they are now.
-                if subscribed
-                    && let Some(s) = sub.as_ref()
-                    && (send(&mut socket, &sessions_msg(&app, &s.handle.id)).await.is_err()
-                        || send(&mut socket, &worktrees_msg(&app, &s.handle.id)).await.is_err())
-                {
-                    break;
+                // Every (re)subscription also gets the rest as it is now.
+                if subscribed && let Some(s) = sub.as_ref() {
+                    let rest = [
+                        sessions_msg(&app, &s.handle.id),
+                        worktrees_msg(&app, &s.handle.id),
+                        overlaps_msg(&app, &s.handle.id),
+                        heat_msg(&app, &s.handle),
+                    ];
+                    let mut sent = Ok(());
+                    for msg in &rest {
+                        sent = send(&mut socket, msg).await;
+                        if sent.is_err() {
+                            break;
+                        }
+                    }
+                    if sent.is_err() {
+                        break;
+                    }
                 }
             }
             update = next_update(&mut sub) => {

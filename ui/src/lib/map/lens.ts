@@ -5,8 +5,6 @@ export type LensId = 'changes' | 'ai' | 'agents';
 export interface Lens {
   id: LensId;
   label: string;
-  /** Why it can't be used yet, if it can't. */
-  unavailable?: string;
   legend: string;
   measured: string;
 }
@@ -29,9 +27,9 @@ export const LENSES: Lens[] = [
   {
     id: 'agents',
     label: 'Agents',
-    unavailable: 'Arrives with the activity stream',
-    legend: 'agent activity',
-    measured: 'Needs the activity stream, which comes next. Agents already show as markers on the map.',
+    legend: 'since an agent last wrote there',
+    measured:
+      'How long ago an agent last wrote in each file, from its own hooks. Reading doesn’t count. Work in a worktree shows on the repo’s own files. Folders and repos take their most recent file. Plain regions had none in 24 hours.',
   },
 ];
 

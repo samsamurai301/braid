@@ -8,12 +8,13 @@ import {
   pushLabel,
   refName,
   renamedFrom,
+  signatureWords,
   staged,
   statusLetter,
   unstaged,
 } from '../src/lib/repo/text.ts';
 import { joinMessage, splitMessage } from '../src/lib/repo/message.ts';
-import type { FileStatus, RepoState } from '../src/lib/repo/types.ts';
+import type { FileStatus, RepoState, Signature } from '../src/lib/repo/types.ts';
 
 function state(over: Partial<RepoState> = {}): RepoState {
   return {
@@ -53,7 +54,19 @@ describe('words', () => {
       op: { kind: 'rebase', step: 3, total: 7, head_name: 'feat/x', onto: 'abc1234', label: 'main', message: null },
     });
     expect(opSentence(rebasing)).toBe('Rebasing feat/x onto main, step 3 of 7.');
+    const root = state({
+      op: { kind: 'rebase', step: 1, total: 7, head_name: 'main', onto: null, label: null, message: null },
+    });
+    expect(opSentence(root)).toBe('Rebasing main from the first commit, step 1 of 7.');
     expect(opSentence(state())).toBe('');
+  });
+
+  it('says what a signature is worth, and nothing when there is none', () => {
+    const s = (status: Signature['status'], signer: string | null = null) => signatureWords({ status, signer, key: null });
+    expect(s('good', 'ada@x')).toEqual({ tone: 'ok', text: 'Signed by ada@x' });
+    expect(s('bad')).toEqual({ tone: 'crit', text: 'Bad signature' });
+    expect(s('error')).toEqual({ tone: 'warn', text: 'Signature can’t be checked' });
+    expect(s('none')).toBeNull();
   });
 
   it('checks branch names before braidd does', () => {

@@ -524,7 +524,7 @@ pub async fn checkout(
     let write = Write {
         title,
         command: "gh pr checkout".into(),
-        plan: Plan::Checkout { made: None },
+        plan: Plan::Repo,
     };
     run_write(app, t, write, move |r, live| {
         let (f, bin) = cli_for(r)?;

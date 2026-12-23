@@ -108,7 +108,12 @@ pub struct ConflictSides {
     pub theirs: Option<String>,
     /// The file on disk, with conflict markers.
     pub merged: Option<String>,
+    /// Not text Braid can merge by line (binary, or not UTF-8): the texts
+    /// above are left out, and one side is kept whole.
     pub binary: bool,
+    /// Whether each side has the file at all; the other one deleted it.
+    pub has_ours: bool,
+    pub has_theirs: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -141,6 +146,21 @@ impl Repo {
 
     fn write_checked(&self, args: &[&str], input: Option<&[u8]>, live: Live<'_>) -> Result<Output> {
         self.write(args, input, live)?.check(self, args)
+    }
+
+    /// Runs `args` on these paths, which are names and never patterns (see
+    /// [`Repo::command`]).
+    fn on_paths(
+        &self,
+        args: &[&str],
+        paths: impl IntoIterator<Item = impl AsRef<str>>,
+        live: Live<'_>,
+    ) -> Result<Output> {
+        let paths: Vec<_> = paths.into_iter().collect();
+        let mut argv = args.to_vec();
+        argv.push("--");
+        argv.extend(paths.iter().map(AsRef::as_ref));
+        self.write_checked(&argv, None, live)
     }
 
     /// Turns the end of a command that may stop on conflicts into an
@@ -188,11 +208,7 @@ impl Repo {
         if paths.is_empty() && !all {
             return Err(Error::Invalid("Nothing to stage.".into()));
         }
-        let mut args = vec!["add", "-A", "--"];
-        if !all {
-            args.extend(paths.iter().map(String::as_str));
-        }
-        let out = self.write_checked(&args, None, live)?;
+        let out = self.on_paths(&["add", "-A"], if all { &[] } else { paths }, live)?;
         self.done(out)
     }
 
@@ -202,18 +218,33 @@ impl Repo {
             return Err(Error::Invalid("Nothing to unstage.".into()));
         }
         let born = self.head()?.sha.is_some();
-        let mut args: Vec<&str> = if born {
-            vec!["restore", "--staged", "--"]
+        let args: &[&str] = if born {
+            &["restore", "--staged"]
         } else {
-            vec!["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"]
+            &["rm", "--cached", "-r", "-q", "--ignore-unmatch"]
         };
-        if all {
-            args.push(".");
+        let out = if all {
+            self.on_paths(args, ["."], live)?
         } else {
-            args.extend(paths.iter().map(String::as_str));
-        }
-        let out = self.write_checked(&args, None, live)?;
+            self.on_paths(args, self.old_names(paths)?.iter().chain(paths), live)?
+        };
         self.done(out)
+    }
+
+    /// The old names of the staged renames among `paths`. To git a rename is
+    /// two changes, a deletion and a new file, so what's done to one path is
+    /// done to both.
+    fn old_names(&self, paths: &[String]) -> Result<Vec<String>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .status()?
+            .files
+            .into_iter()
+            .filter(|f| f.index == 'R' && paths.contains(&f.path))
+            .filter_map(|f| f.orig)
+            .collect())
     }
 
     /// Saves the working-tree content of `paths` as blobs, so a discard
@@ -221,10 +252,21 @@ impl Repo {
     pub fn save_blobs(&self, paths: &[String]) -> Result<Vec<(String, String)>> {
         let files: Vec<&String> = paths
             .iter()
-            .filter(|p| self.root().join(p).is_file())
+            // A link's own content is where it points, not what's there.
+            .filter(|p| self.is_plain_file(p))
             .collect();
         if files.is_empty() {
             return Ok(Vec::new());
+        }
+        if files.iter().any(|p| p.contains('\n')) {
+            // git reads the list line by line.
+            return files
+                .into_iter()
+                .map(|p| {
+                    let out = self.run(&["hash-object", "-w", "--no-filters", "--", p])?;
+                    Ok((p.clone(), String::from_utf8_lossy(&out).trim().to_string()))
+                })
+                .collect();
         }
         let mut input = String::new();
         for p in &files {
@@ -271,9 +313,9 @@ impl Repo {
         }
         let mut text = String::new();
         if !tracked.is_empty() {
-            let mut args = vec!["restore", "--worktree", "--"];
-            args.extend(tracked);
-            text = self.write_checked(&args, None, live)?.text;
+            text = self
+                .on_paths(&["restore", "--worktree"], tracked, live)?
+                .text;
         }
         Ok(Outcome {
             ok: true,
@@ -480,28 +522,122 @@ impl Repo {
     }
 
     pub fn branch_rename(&self, from: &str, to: &str, live: Live<'_>) -> Result<Outcome> {
+        self.can_rename(from, to)?;
+        let out = self.write_checked(&["branch", "-m", from, to], None, live)?;
+        self.done(out)
+    }
+
+    pub(crate) fn can_rename(&self, from: &str, to: &str) -> Result<()> {
         self.check_branch_name(from)?;
         self.check_branch_name(to)?;
         if !self.local_branch_exists(from)? {
             return Err(Error::Invalid(format!("There is no branch {from}.")));
         }
-        let out = self.write_checked(&["branch", "-m", from, to], None, live)?;
-        self.done(out)
+        // Another case of the same letters is the same branch on some disks.
+        if !from.eq_ignore_ascii_case(to) && self.local_branch_exists(to)? {
+            return Err(Error::Invalid(format!("There is a branch {to} already.")));
+        }
+        Ok(())
     }
 
-    /// Deletes local branches. Without `force`, git refuses branches with
-    /// commits no other branch has.
+    /// Deletes local branches: all of them, or none when one can't go.
+    /// Without `force` that includes any with commits no other branch, here
+    /// or on a remote, has. (git's own `branch -d` asks something else: whether
+    /// the upstream or the checked-out branch has them.)
     pub fn branch_delete(&self, names: &[String], force: bool, live: Live<'_>) -> Result<Outcome> {
+        self.can_delete(names, &[], force)?;
+        self.delete_branches(names, live)
+    }
+
+    /// Whether these branches can go, with the copies on remotes that go
+    /// too (`origin/feat`).
+    pub(crate) fn can_delete(
+        &self,
+        names: &[String],
+        copies: &[String],
+        force: bool,
+    ) -> Result<()> {
         if names.is_empty() {
             return Err(Error::Invalid("No branch named.".into()));
         }
+        let branches = self.branches()?;
         for n in names {
             self.check_branch_name(n)?;
+            let Some(b) = branches.iter().find(|b| b.name == *n) else {
+                return Err(Error::Invalid(format!("There is no branch {n}.")));
+            };
+            if b.current || b.worktree.is_some() {
+                return Err(Error::Invalid(format!(
+                    "{n} is checked out{}. Check out another branch there first.",
+                    b.worktree
+                        .as_ref()
+                        .map_or(String::new(), |w| format!(" in {w}"))
+                )));
+            }
         }
-        let mut args = vec!["branch", if force { "-D" } else { "-d" }];
+        if !force {
+            let lost = self.unmerged(names, copies)?;
+            if !lost.is_empty() {
+                return Err(Error::Unmerged(lost));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn delete_branches(&self, names: &[String], live: Live<'_>) -> Result<Outcome> {
+        let mut args = vec!["branch", "-D"];
         args.extend(names.iter().map(String::as_str));
-        let out = self.write_checked(&args, None, live)?;
-        self.done(out)
+        let out = self.write_checked(&args, None, live);
+        if let Err(Error::Failed { stderr, .. }) = &out {
+            let (kept, gone): (Vec<&String>, Vec<&String>) = names
+                .iter()
+                .partition(|n| self.local_branch_exists(n).unwrap_or(true));
+            if !gone.is_empty() {
+                let list =
+                    |v: &[&String]| v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+                let why = stderr
+                    .lines()
+                    .find_map(|l| l.strip_prefix("error: "))
+                    .unwrap_or("it didn't say why");
+                return Err(Error::Invalid(format!(
+                    "Deleted {}, but git kept {}: {}.",
+                    list(&gone),
+                    list(&kept),
+                    why.trim_end_matches('.')
+                )));
+            }
+        }
+        self.done(out?)
+    }
+
+    /// The branches with commits that nothing which stays has, and how many.
+    /// `copies` go too, and their commits count for the branch tracking them.
+    fn unmerged(&self, names: &[String], copies: &[String]) -> Result<Vec<(String, usize)>> {
+        let mut stays = vec!["--not".to_string(), "HEAD".into()];
+        stays.extend(names.iter().map(|n| format!("--exclude={n}")));
+        stays.push("--branches".into());
+        stays.extend(copies.iter().map(|c| format!("--exclude={c}")));
+        stays.push("--remotes".into());
+        let branches = self.branches()?;
+        let mut lost = Vec::new();
+        for n in names {
+            let local = format!("refs/heads/{n}");
+            let copy = branches
+                .iter()
+                .find(|b| b.name == *n)
+                .and_then(|b| b.upstream.as_ref())
+                .filter(|u| copies.contains(u))
+                .map(|u| format!("refs/remotes/{u}"));
+            let mut args = vec!["rev-list", "--count", &local];
+            args.extend(copy.as_deref());
+            args.extend(stays.iter().map(String::as_str));
+            let out = self.run(&args)?;
+            let count: usize = String::from_utf8_lossy(&out).trim().parse().unwrap_or(0);
+            if count > 0 {
+                lost.push((n.clone(), count));
+            }
+        }
+        Ok(lost)
     }
 
     /// Sets or removes a branch's upstream.
@@ -533,37 +669,63 @@ impl Repo {
         to: Option<&str>,
         live: Live<'_>,
     ) -> Result<Outcome> {
-        self.check_branch_name(branch)?;
+        self.fast_forward(&[(branch, to)], live)
+    }
+
+    /// Moves branches forward to their upstreams: all of them, or none when
+    /// one can't.
+    pub fn fast_forward_all(&self, names: &[String], live: Live<'_>) -> Result<Outcome> {
+        let moves: Vec<_> = names.iter().map(|n| (n.as_str(), None)).collect();
+        self.fast_forward(&moves, live)
+    }
+
+    fn fast_forward(&self, moves: &[(&str, Option<&str>)], live: Live<'_>) -> Result<Outcome> {
         let branches = self.branches()?;
-        let Some(b) = branches.iter().find(|b| b.name == branch) else {
-            return Err(Error::Invalid(format!("There is no branch {branch}.")));
-        };
-        let target = match to {
-            Some(t) => t.to_string(),
-            None => b
-                .upstream
-                .clone()
-                .ok_or_else(|| Error::Invalid(format!("{branch} has no upstream.")))?,
-        };
-        let sha = self.commit_sha(&target)?;
-        if !self.is_ancestor(&b.sha, &sha)? {
-            return Err(Error::Invalid(format!(
-                "{branch} can't fast-forward to {target}: they have diverged."
-            )));
+        let (mut refs, mut here) = (Vec::new(), None);
+        for (branch, to) in moves {
+            self.check_branch_name(branch)?;
+            let Some(b) = branches.iter().find(|b| b.name == *branch) else {
+                return Err(Error::Invalid(format!("There is no branch {branch}.")));
+            };
+            let target = to
+                .map(str::to_string)
+                .or_else(|| b.upstream.clone())
+                .ok_or_else(|| Error::Invalid(format!("{branch} has no upstream.")))?;
+            let sha = self.commit_sha(&target)?;
+            if !self.is_ancestor(&b.sha, &sha)? {
+                return Err(Error::Invalid(format!(
+                    "{branch} can't fast-forward to {target}: they have diverged."
+                )));
+            }
+            if b.worktree.is_some() {
+                return Err(Error::Invalid(format!(
+                    "{branch} is checked out in another worktree; update it there."
+                )));
+            }
+            if b.current {
+                here = Some(sha);
+            } else {
+                refs.push((
+                    format!("refs/heads/{branch}"),
+                    Some(sha),
+                    Some(b.sha.clone()),
+                ));
+            }
         }
-        if b.worktree.is_some() {
-            return Err(Error::Invalid(format!(
-                "{branch} is checked out in another worktree; update it there."
-            )));
+        // The one checked out first: local changes can stop it.
+        let mut text = String::new();
+        if let Some(sha) = here {
+            text = self
+                .write_checked(&["merge", "--ff-only", &sha], None, live)?
+                .text;
         }
-        let out = if b.current {
-            self.write_checked(&["merge", "--ff-only", &sha], None, live)?
-        } else {
-            let r = format!("refs/heads/{branch}");
-            let msg = format!("fast-forward to {target}");
-            self.write_checked(&["update-ref", "-m", &msg, &r, &sha, &b.sha], None, live)?
-        };
-        self.done(out)
+        self.update_refs(&refs, "fast-forward")?;
+        Ok(Outcome {
+            ok: true,
+            output: text,
+            conflicts: Vec::new(),
+            sha: self.head()?.sha,
+        })
     }
 
     // Tags -------------------------------------------------------------
@@ -629,6 +791,18 @@ impl Repo {
         message: Option<&str>,
         live: Live<'_>,
     ) -> Result<Outcome> {
+        // git refuses the first in words about its own options, and does the
+        // second without stopping.
+        if squash && ff == FastForward::Never {
+            return Err(Error::Invalid(
+                "Squashing makes no merge commit, so it can't also always make one.".into(),
+            ));
+        }
+        if no_commit && ff != FastForward::Never {
+            return Err(Error::Invalid(
+                "There is only a commit to stop before when a merge commit is always made.".into(),
+            ));
+        }
         let target = self.named(rev)?;
         let mut args = vec!["merge"];
         args.push(match ff {
@@ -655,7 +829,7 @@ impl Repo {
 
     /// Sorts commits so every ancestor comes before its descendants, by
     /// date where they aren't related; `newest_first` reverses it.
-    fn in_order(&self, shas: &[String], newest_first: bool) -> Result<Vec<String>> {
+    pub(crate) fn in_order(&self, shas: &[String], newest_first: bool) -> Result<Vec<String>> {
         const MAX: usize = 200;
         if shas.len() > MAX {
             return Err(Error::Invalid(format!(
@@ -768,17 +942,13 @@ impl Repo {
         let sha = self.commit_sha(rev)?;
         let out = if self.exists_at(&sha, path)? {
             let source = format!("--source={sha}");
-            self.write_checked(
-                &["restore", &source, "--staged", "--worktree", "--", path],
-                None,
+            self.on_paths(
+                &["restore", &source, "--staged", "--worktree"],
+                [path],
                 live,
             )?
         } else {
-            self.write_checked(
-                &["rm", "-q", "-f", "--ignore-unmatch", "--", path],
-                None,
-                live,
-            )?
+            self.on_paths(&["rm", "-q", "-f", "--ignore-unmatch"], [path], live)?
         };
         self.done(out)
     }
@@ -833,7 +1003,10 @@ impl Repo {
             let out = out.check(self, &args)?;
             return self.done(out);
         }
-        self.settle(out, &args)
+        // Git exits 0 when it stops at the next `edit` step: not done yet.
+        let mut end = self.settle(out, &args)?;
+        end.ok = end.ok && self.op_state()?.is_none();
+        Ok(end)
     }
 
     // Conflicts ----------------------------------------------------------
@@ -856,11 +1029,14 @@ impl Repo {
         let merged = std::fs::read(self.root().join(path)).ok();
         let binary = [&base, &ours, &theirs, &merged]
             .iter()
-            .any(|b| b.as_ref().is_some_and(|b| looks_binary(b)));
-        let text = |b: Option<Vec<u8>>| b.map(|b| String::from_utf8_lossy(&b).into_owned());
+            .filter_map(|b| b.as_ref())
+            .any(|b| looks_binary(b) || std::str::from_utf8(b).is_err());
+        let text = |b: Option<Vec<u8>>| b.and_then(|b| String::from_utf8(b).ok());
         Ok(ConflictSides {
             path: path.to_string(),
             kind: f.conflict.clone().unwrap_or_default(),
+            has_ours: ours.is_some(),
+            has_theirs: theirs.is_some(),
             base: if binary { None } else { text(base) },
             ours: if binary { None } else { text(ours) },
             theirs: if binary { None } else { text(theirs) },
@@ -888,7 +1064,7 @@ impl Repo {
             return Err(Error::Invalid(format!("{path} has no conflict.")));
         }
         if delete {
-            let out = self.write_checked(&["rm", "-q", "--", path], None, live)?;
+            let out = self.on_paths(&["rm", "-q"], [path], live)?;
             return self.done(out);
         }
         if let Some(take) = take {
@@ -896,7 +1072,7 @@ impl Repo {
                 Take::Ours => "--ours",
                 Take::Theirs => "--theirs",
             };
-            self.write_checked(&["checkout", side, "--", path], None, live)?;
+            self.on_paths(&["checkout", side], [path], live)?;
         } else if let Some(content) = content {
             let full = self.root().join(path);
             std::fs::write(&full, content)
@@ -904,7 +1080,7 @@ impl Repo {
         } else {
             return Err(Error::Invalid("Choose a side or give the result.".into()));
         }
-        let out = self.write_checked(&["add", "--", path], None, live)?;
+        let out = self.on_paths(&["add"], [path], live)?;
         self.done(out)
     }
 

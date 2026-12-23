@@ -35,7 +35,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await expect(page.getByRole('group', { name: 'Lens' })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Changes' })).toHaveAttribute('aria-pressed', 'true');
       await expect(page.getByRole('button', { name: 'AI share' })).toBeEnabled();
-      await expect(page.getByRole('group', { name: 'Lens' }).getByRole('button', { name: 'Agents' })).toBeDisabled();
+      await expect(page.getByRole('group', { name: 'Lens' }).getByRole('button', { name: 'Agents' })).toBeEnabled();
     });
   }
 }

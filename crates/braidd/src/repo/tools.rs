@@ -11,12 +11,13 @@ use axum::response::{IntoResponse, Response};
 use braid_git::Repo;
 use braid_git::flow::FlowSetup;
 use braid_git::ops::Outcome;
+use braid_git::predict::Ask;
 use serde::Deserialize;
 use serde_json::json;
 
 use super::editor;
 use super::undo::Plan;
-use super::{At, Target, Write, err, git_err, read, run_write, target};
+use super::{At, Target, Write, err, git_err, read, run_beside, run_write, target};
 use crate::state::AppState;
 
 type Ids = UrlPath<(String, String)>;
@@ -90,7 +91,11 @@ pub async fn lfs_write(
         "pull" => "Download Git LFS files".to_string(),
         other => format!("Git LFS: {other}"),
     };
-    run_write(app, t, w(title, "git lfs", Plan::None), move |r, live| {
+    let plan = match b.action.as_str() {
+        "track" | "untrack" => Plan::Files(vec![".gitattributes".into()]),
+        _ => Plan::None,
+    };
+    run_write(app, t, w(title, "git lfs", plan), move |r, live| {
         r.lfs(
             &b.action,
             b.pattern.as_deref(),
@@ -148,11 +153,10 @@ pub async fn flow_init(
         hotfix: b.hotfix.trim().into(),
         version_tag: b.version_tag.trim().into(),
     };
-    let plan = Plan::Refs(vec![format!("refs/heads/{}", setup.develop)]);
     run_write(
         app,
         t,
-        w("Set up Git Flow", "git config gitflow.*", plan),
+        w("Set up Git Flow", "git config gitflow.*", Plan::Repo),
         move |r, live| r.flow_init(&setup, live),
     )
     .await
@@ -177,7 +181,7 @@ pub async fn flow_start(
     run_write(
         app,
         t,
-        w(title, "git switch -c", Plan::None),
+        w(title, "git switch -c", Plan::Repo),
         move |r, live| r.flow_start(&b.kind, &b.name, b.base.as_deref(), live),
     )
     .await
@@ -204,7 +208,7 @@ pub async fn flow_finish(
     run_write(
         app,
         t,
-        w(title, "git merge --no-ff", Plan::None),
+        w(title, "git merge --no-ff", Plan::Repo),
         move |r, live| {
             r.flow_finish(
                 &b.kind,
@@ -270,7 +274,11 @@ pub async fn stale(
 pub struct PredictIn {
     wt: Option<String>,
     op: String,
-    rev: String,
+    /// None for several commits, and for a rebase from the first one.
+    rev: Option<String>,
+    /// SHAs with commas between them.
+    revs: Option<String>,
+    mainline: Option<u32>,
 }
 
 pub async fn predict(
@@ -279,7 +287,23 @@ pub async fn predict(
     Query(p): Query<PredictIn>,
 ) -> Response {
     let t = resolve!(app, ids, p.wt);
-    read(&t, move |r| r.predict(&p.op, &p.rev)).await
+    let revs: Vec<String> = p
+        .revs
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let rev = p.rev.filter(|r| !r.trim().is_empty());
+    read(&t, move |r| {
+        r.predict(&Ask {
+            op: &p.op,
+            rev: rev.as_deref(),
+            revs: &revs,
+            mainline: p.mainline,
+        })
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -299,7 +323,7 @@ pub async fn stash_rename(
     run_write(
         app,
         t,
-        w(title, "git stash store", Plan::None),
+        w(title, "git stash store", Plan::StashList),
         move |r, live| r.stash_rename(b.index, &b.message, live),
     )
     .await
@@ -333,7 +357,15 @@ pub async fn external(
     let kind = if b.kind == "merge" { "merge" } else { "diff" };
     let title = format!("Open {} in the {kind} tool", b.path);
     let command = format!("git {kind}tool");
-    run_write(app, t, w(title, command, Plan::None), move |r, live| {
+    // Said at once, not from an activity that ends straight away.
+    let at = t.at.clone();
+    let set = tokio::task::spawn_blocking(move || Repo::open(&at)?.external_tool_set(kind)).await;
+    match set {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return git_err(e, None),
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+    }
+    run_beside(app, t, w(title, command, Plan::None), move |r, live| {
         r.external_tool(
             kind,
             &b.path,
@@ -433,14 +465,20 @@ pub async fn open(
     Json(b): Json<OpenIn>,
 ) -> Response {
     let t = resolve!(app, ids, at.wt);
-    let rel = b.path.clone().filter(|p| !p.is_empty());
-    if rel.as_deref().is_some_and(|p| !super::reads::safe_rel(p)) {
-        return err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "That path isn't inside the repo.",
-        );
-    }
-    let target = rel.as_ref().map_or_else(|| t.at.clone(), |p| t.at.join(p));
+    // A path in the checkout, or the folder of one of the repo's worktrees.
+    let target = match b.path.as_deref().filter(|p| !p.is_empty()) {
+        None => t.at.clone(),
+        Some(p) if super::reads::safe_rel(p) => t.at.join(p),
+        Some(p) => match super::target(&app, &t.ws, &t.repo, Some(p.to_string())).await {
+            Ok(wt) if Path::new(p).is_absolute() => wt.at,
+            _ => {
+                return err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "That path isn't inside the repo.",
+                );
+            }
+        },
+    };
     let dir = if target.is_dir() {
         target.clone()
     } else {
@@ -641,4 +679,17 @@ mod tests {
         );
         assert!(open_plan("explode", file, dir, true, none).is_none());
     }
+}
+
+// Tags ---------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct TagIn {
+    wt: Option<String>,
+    name: String,
+}
+
+pub async fn tag(State(app): State<Arc<AppState>>, ids: Ids, Query(p): Query<TagIn>) -> Response {
+    let t = resolve!(app, ids, p.wt);
+    read(&t, move |r| r.tag_info(&p.name)).await
 }

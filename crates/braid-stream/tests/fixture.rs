@@ -4,7 +4,8 @@
 #![allow(clippy::unwrap_used)]
 
 use braid_stream::{
-    ServerMsg, WireActivity, WireNode, WireSession, WireWorktree, decode_server, encode,
+    ServerMsg, WireActivity, WireHeat, WireNode, WireOverlap, WireOverlapFile, WireSession,
+    WireSide, WireTouch, WireUsage, WireWorktree, decode_server, encode,
 };
 
 fn node(id: &str, kind: &str, parent: Option<&str>, name: &str, rect: [f32; 4]) -> WireNode {
@@ -99,6 +100,16 @@ fn sessions_fixture_matches() {
                 since: 1_793_900_060_000,
                 last: 1_793_900_060_000,
                 focusable: true,
+                usage: Some(WireUsage {
+                    input: 1_200,
+                    output: 34_500,
+                    cache_read: 2_400_000,
+                    cache_write: 81_000,
+                    requests: 41,
+                    cost: Some(1_880_000),
+                    unpriced: 2,
+                }),
+                overlaps: 1,
                 ..WireSession::default()
             },
             WireSession {
@@ -155,6 +166,61 @@ fn worktrees_fixture_matches() {
         ],
     };
     check("worktrees.msgpack", &msg);
+}
+
+#[test]
+fn overlaps_fixture_matches() {
+    let side = |name: &str, session: &str| WireSide {
+        checkout: format!("/home/dev/acme/web.worktrees/{name}"),
+        name: name.into(),
+        branch: Some(format!("braid/{name}")),
+        main: false,
+        sessions: vec![session.into()],
+    };
+    let msg = ServerMsg::Overlaps {
+        ws: "01J0WS".into(),
+        overlaps: vec![WireOverlap {
+            id: "ovl_00c0ffee00c0ffee".into(),
+            repo: "R".into(),
+            repo_name: "web".into(),
+            level: "conflict".into(),
+            a: side("cart", "01JSESSION1"),
+            b: side("checkout", "01JSESSION2"),
+            files: vec![WireOverlapFile {
+                path: "src/useCart.ts".into(),
+                level: "conflict".into(),
+                target: vec!["W".into(), "G".into(), "R".into(), "F".into()],
+                a: vec![[40, 58]],
+                b: vec![[41, 44], [57, 57]],
+            }],
+            count: 1,
+            since: 1_793_900_060_000,
+            dismissed: false,
+        }],
+    };
+    check("overlaps.msgpack", &msg);
+}
+
+#[test]
+fn heat_fixture_matches() {
+    let msg = ServerMsg::Heat {
+        ws: "01J0WS".into(),
+        all: true,
+        nodes: vec![WireHeat {
+            id: "F".into(),
+            at: 1_793_900_060_000,
+            added: 12,
+            removed: 3,
+            sessions: 1,
+            by: vec![WireTouch {
+                session: "01JSESSION1".into(),
+                name: "Claude Code".into(),
+                place: "cart-retry".into(),
+                at: 1_793_900_060_000,
+            }],
+        }],
+    };
+    check("heat.msgpack", &msg);
 }
 
 #[test]

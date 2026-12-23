@@ -1,7 +1,7 @@
 // Words for the Repository view: status letters, counts, labels for
 // actions with numbers in them, and small formatting.
 
-import type { ChangeStatus, Code, CommitAuthorship, FileStatus, Grade, RefLabel, RepoBrief, RepoOp, RepoState, SubmoduleMove } from './types.ts';
+import type { ChangeStatus, Code, CommitAuthorship, FileStatus, Grade, RefLabel, RepoBrief, RepoOp, RepoState, Signature, SubmoduleMove } from './types.ts';
 
 export const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7) : '');
 
@@ -69,7 +69,8 @@ export function opSentence(state: RepoState): string {
       return `Merging ${incoming} into ${here}${tail}`;
     case 'rebase': {
       const step = op.step && op.total ? `, step ${op.step} of ${op.total}` : '';
-      return `Rebasing ${op.head_name ?? here} onto ${incoming}${step}${tail}`;
+      const from = op.onto ? `onto ${incoming}` : 'from the first commit';
+      return `Rebasing ${op.head_name ?? here} ${from}${step}${tail}`;
     }
     case 'cherry-pick':
       return `Cherry-picking ${incoming} onto ${here}${tail}`;
@@ -78,6 +79,40 @@ export function opSentence(state: RepoState): string {
     case 'bisect':
       return `Bisecting: mark ${short(state.head.sha)} good or bad to narrow it down.`;
   }
+}
+
+/** "line 4", "lines 4–9", with where they were counted when that's not HEAD. */
+export function spotText(at: { from: number; to: number; rev: string }): string {
+  const lines = at.from === at.to ? `line ${at.from}` : `lines ${at.from}–${at.to}`;
+  if (at.rev === 'WORK') return `${lines} on disk`;
+  if (at.rev === 'INDEX') return `${lines} as staged`;
+  return at.rev === 'HEAD' ? lines : `${lines} at ${short(at.rev)}`;
+}
+
+/** What to say when a write stopped part-way: on conflicts, or at a commit
+ * the person chose to edit. */
+export function stopText(title: string, conflicts: number): string {
+  return conflicts
+    ? `${title} stopped: ${plural(conflicts, 'file has', 'files have')} conflicts. Resolve them, then continue.`
+    : `${title} stopped part-way. Change what you need to, then continue or abort.`;
+}
+
+/** What aborting does, naming the branch it puts back (a rebase works on a
+ * detached HEAD, so HEAD has no name then). */
+export function abortText(state: RepoState): string {
+  const kind = state.op?.kind ?? 'operation';
+  const what = state.op?.head_name ?? state.head.branch ?? 'HEAD';
+  return `Abort the ${kind}? ${what} goes back to where it was before it started, and what you’ve resolved or changed since is lost.`;
+}
+
+/** What a commit's or tag's signature is worth, with a tone that always
+ * goes with the words; null when there is none. */
+export function signatureWords(s: Signature | undefined): { tone: 'ok' | 'warn' | 'crit'; text: string } | null {
+  if (!s || s.status === 'none') return null;
+  if (s.status === 'good') return { tone: 'ok', text: `Signed by ${s.signer ?? s.key ?? 'a known key'}` };
+  if (s.status === 'bad') return { tone: 'crit', text: 'Bad signature' };
+  const words = { unknown: 'Signed with a key git can’t check', expired: 'Signed with an expired key', revoked: 'Signed with a revoked key', error: 'Signature can’t be checked' };
+  return { tone: 'warn', text: words[s.status] };
 }
 
 /** Two letters for an author, as an avatar. No pictures are fetched. */

@@ -4,13 +4,15 @@
   // the one picked.
   import Copy from '@lucide/svelte/icons/copy';
   import MapIcon from '@lucide/svelte/icons/map';
+  import { title } from '../../agents.ts';
+  import { app } from '../../app.svelte.ts';
   import { ago } from '../../format.ts';
   import { failure } from '../api.ts';
   import { fileMenu } from '../menus.ts';
   import { showOnMap } from '../onmap.ts';
   import { repo, type MenuItem } from '../store.svelte.ts';
   import Linked from './Linked.svelte';
-  import { dateTime, refWords, short } from '../text.ts';
+  import { dateTime, plural, refWords, short, signatureWords } from '../text.ts';
   import type { CommitDetail, DiffFile } from '../types.ts';
   import CommitAuthorship from './CommitAuthorship.svelte';
   import DiffPane from './DiffPane.svelte';
@@ -99,14 +101,7 @@
     return fileMenu(p, detail?.sha ?? null, detail ? { from: 'commit', sha: detail.sha, parent: against } : null, orig);
   }
 
-  const sig = $derived.by(() => {
-    const s = detail?.signature;
-    if (!s || s.status === 'none') return null;
-    if (s.status === 'good') return { tone: 'ok', text: `Signed by ${s.signer ?? s.key ?? 'a known key'}` };
-    if (s.status === 'bad') return { tone: 'crit', text: 'Bad signature' };
-    const words = { unknown: 'Signed with a key git can’t check', expired: 'Signed with an expired key', revoked: 'Signed with a revoked key', error: 'Signature can’t be checked' };
-    return { tone: 'warn', text: words[s.status] };
-  });
+  const sig = $derived(signatureWords(detail?.signature));
 </script>
 
 <section class="details" id="commit-details" tabindex="-1" aria-label="Commit {short(sha)}">
@@ -175,7 +170,27 @@
           {/if}
           {#if detail.authorship}
             <dt>Written by</dt>
-            <dd><CommitAuthorship of={detail.authorship} merge={detail.parents.length > 1} /></dd>
+            <dd>
+              <CommitAuthorship of={detail.authorship} merge={detail.parents.length > 1} />
+              {#if detail.sessions?.length}
+                <ul class="wrote" aria-label="Sessions">
+                  {#each detail.sessions as s (s.key)}
+                    <li>
+                      <span class="bd-grade bd-grade--{s.grade.toLowerCase()}" title="Evidence grade {s.grade}">{s.grade}</span>
+                      <span>
+                        {title(s)}: {plural(s.lines + s.mixed, 'line')}{s.mixed ? `, ${s.mixed} changed by a person first` : ''}
+                      </span>
+                      {#if s.id}
+                        {@const id = s.id}
+                        <button class="bd-btn bd-btn--ghost bd-btn--sm" onclick={() => app.openSession(id)}>Open session</button>
+                      {:else}
+                        <span class="faint">Not on this machine, or too old</span>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            </dd>
           {/if}
         </dl>
       {/if}
@@ -293,6 +308,18 @@
     padding: 0 var(--space-1);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-sm);
+  }
+  .wrote {
+    list-style: none;
+    margin: var(--space-1) 0 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-1);
+  }
+  .wrote li {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
   }
   .icon {
     width: 24px;

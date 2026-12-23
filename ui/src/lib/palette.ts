@@ -57,6 +57,7 @@ export function paletteActions(): Item[] {
       ? [{ id: 'a:24h', label: 'Changes lens: back to the last 24 hours', detail: `Shows ${app.mapped.request.name} now`, kind: 'action' as const, run: onMap(() => ((app.mapped = null), (app.lens = 'changes'))) }]
       : []),
     { id: 'a:ai', label: 'AI share lens', hint: '2', kind: 'action', run: onMap(() => (app.lens = 'ai')) },
+    { id: 'a:agents-lens', label: 'Agents lens', detail: 'Where agents wrote last.', hint: '3', kind: 'action', run: onMap(() => (app.lens = 'agents')) },
     {
       id: 'a:inbox',
       label: 'Show the inbox',
@@ -64,6 +65,7 @@ export function paletteActions(): Item[] {
       run: onMap(() => app.openAgents('inbox')),
     },
     { id: 'a:fleet', label: 'Show the fleet', kind: 'action', run: onMap(() => app.openAgents('fleet')) },
+    { id: 'a:usage', label: 'Show agent usage and cost', hint: 'U', kind: 'action', run: onMap(() => app.openAgents('usage')) },
     { id: 'a:worktrees', label: 'Show worktrees', hint: 'W', kind: 'action', run: onMap(() => app.openAgents('worktrees')) },
     {
       id: 'a:new-worktree',

@@ -6,11 +6,10 @@
 //! stored.
 
 use std::collections::HashSet;
-use std::path::Path;
 
-use crate::diff::IndexCopy;
+use crate::index::TempIndex;
 use crate::ops::{Outcome, StashOpts};
-use crate::run::{Exec, Live, Output};
+use crate::run::Live;
 use crate::{Error, Repo, Result, split_z};
 
 /// The picked files by what has to happen to them.
@@ -76,17 +75,17 @@ impl Repo {
         };
 
         // What is staged, then what is on disk on top of it.
-        let copy = IndexCopy::new(&self.git_dir()?.join("index"))?;
+        let copy = self.index_copy()?;
         if !others.is_empty() {
             let mut unstage = vec!["reset", "-q", "HEAD", "--"];
             unstage.extend(&others);
-            self.in_index(&copy, &unstage)?;
+            self.on_index(&copy, &unstage, None)?;
         }
         let staged = self.tree_of(&copy)?;
         let known: HashSet<String> = {
             let mut ls = vec!["ls-files", "-z", "--"];
             ls.extend(picked.tracked.iter().map(String::as_str));
-            split_z(&self.in_index(&copy, &ls)?.stdout)
+            split_z(&self.on_index(&copy, &ls, None)?.stdout)
                 .into_iter()
                 .collect()
         };
@@ -99,7 +98,7 @@ impl Repo {
         if !there.is_empty() {
             let mut add = vec!["add", "-A", "-f", "--"];
             add.extend(&there);
-            self.in_index(&copy, &add)?;
+            self.on_index(&copy, &add, None)?;
         }
         let disk = self.tree_of(&copy)?;
 
@@ -107,10 +106,10 @@ impl Repo {
         let mut parents = vec![sha.as_str(), index_commit.as_str()];
         let new_files;
         if !picked.untracked.is_empty() {
-            let empty = IndexCopy::new(Path::new(""))?;
+            let empty = TempIndex::empty()?;
             let mut add = vec!["add", "-f", "--"];
             add.extend(picked.untracked.iter().map(String::as_str));
-            self.in_index(&empty, &add)?;
+            self.on_index(&empty, &add, None)?;
             let tree = self.tree_of(&empty)?;
             new_files = self.commit_tree(&tree, &[], &format!("untracked files on {at}"))?;
             parents.push(&new_files);
@@ -143,16 +142,10 @@ impl Repo {
         }
         let (from, to) = (format!("{entry}^1"), format!("{entry}^2"));
         let staged = self.run(&["diff-tree", "-p", "--binary", "--full-index", &from, &to])?;
-        let copy = IndexCopy::new(&self.git_dir()?.join("index"))?;
+        let copy = self.index_copy()?;
         if !staged.is_empty() {
-            let file = copy.0.display().to_string();
-            let exec = Exec {
-                input: Some(&staged),
-                env: &[("GIT_INDEX_FILE", file.as_str())],
-                ..Exec::default()
-            };
             let args = ["apply", "--cached", "--whitespace=nowarn", "-"];
-            if !self.exec(&args, exec)?.ok() {
+            if !self.exec_in(&copy, &args, Some(&staged))?.ok() {
                 return Err(Error::Invalid(
                     "What was staged in this stash doesn't fit with what is staged now. Apply it without restoring what was staged.".into(),
                 ));
@@ -194,17 +187,8 @@ impl Repo {
         Ok(())
     }
 
-    fn in_index(&self, index: &IndexCopy, args: &[&str]) -> Result<Output> {
-        let file = index.0.display().to_string();
-        let exec = Exec {
-            env: &[("GIT_INDEX_FILE", file.as_str())],
-            ..Exec::default()
-        };
-        self.exec(args, exec)?.check(self, args)
-    }
-
-    fn tree_of(&self, index: &IndexCopy) -> Result<String> {
-        let out = self.in_index(index, &["write-tree"])?;
+    fn tree_of(&self, index: &TempIndex) -> Result<String> {
+        let out = self.on_index(index, &["write-tree"], None)?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
