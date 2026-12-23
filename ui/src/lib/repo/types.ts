@@ -257,7 +257,7 @@ export interface Diff {
   files: DiffFile[];
 }
 
-export type DiffFrom = 'work' | 'index' | 'commit' | 'range' | 'stash';
+export type DiffFrom = 'work' | 'index' | 'commit' | 'range' | 'stash' | 'stash-work';
 export type Whitespace = 'none' | 'all' | 'change' | 'eol';
 
 export interface DiffQuery {
@@ -368,6 +368,9 @@ export interface Problem {
   /** Deleting branches: the ones with commits no other branch has. Nothing
    * was deleted then. */
   unmerged?: { name: string; commits: number }[];
+  /** A checkout: the files whose local changes it would overwrite. Nothing
+   * was checked out then; `stash: true` takes the changes along. */
+  in_the_way?: string[];
   /** The person cancelled it. */
   cancelled?: boolean;
 }

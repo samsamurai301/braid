@@ -407,6 +407,9 @@ pub async fn diff(
         "stash" => DiffSpec::Stash {
             index: p.index.unwrap_or(0),
         },
+        "stash-work" => DiffSpec::StashWork {
+            index: p.index.unwrap_or(0),
+        },
         other => {
             return err(
                 StatusCode::UNPROCESSABLE_ENTITY,

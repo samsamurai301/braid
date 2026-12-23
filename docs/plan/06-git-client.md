@@ -287,7 +287,7 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `stage`, `unstage`, `discard` | `{ paths: string[], all?: bool }` |
 | `lines` | `{ path, from: 'work'|'index', action: 'stage'|'unstage'|'discard', key, lines: [hunk, line][] }` |
 | `commit` | `{ message, amend?, signoff?, sign?: bool|null, no_verify?, allow_empty? }` |
-| `checkout` | `{ rev, create?: string, track?: bool }` |
+| `checkout` | `{ rev, create?: string, track?: bool, stash?: bool }`; 409 with `in_the_way: string[]` when it would write over local changes to those files, and `stash: true` takes the changes along (`ok: false` when they don't fit there: the stash keeps them). `branch/create` with `checkout` does the same |
 | `branch/create`, `branch/rename`, `branch/delete`, `branch/upstream`, `branch/ff` | `{ name, at, checkout? }`, `{ from, to, on_remote?: "origin/feat" }`, `{ names, force?, on_remotes?: ["origin/feat"] }` (with the branches they track on remotes, refused when one changed since the last fetch or another branch tracks it; all of them or none; 409 with `unmerged: { name, commits }[]` when some have commits no other branch has), `{ branch, upstream: string|null }`, `{ branch, to? }` or `{ branches }` (each to its upstream, all or none) |
 | `tag/create`, `tag/delete`, `tag/push` | `{ name, at, message?, sign? }`, `{ names, remote? }` (on the remote first), `{ remote, names }` |
 | `merge` | `{ rev, ff: 'auto'|'no'|'only', squash?, no_commit?, message? }` |
@@ -565,12 +565,13 @@ interface CommitDetail {
   files: ChangedFile[]; signature: Signature; ai: AiSummary | null;
 }
 
-// GET diff?from=work|index|commit|range|stash&path=&sha=&base=&index=&parent=&ws=none|all|change|eol&context=3
+// GET diff?from=work|index|commit|range|stash|stash-work&path=&sha=&base=&index=&parent=&ws=none|all|change|eol&context=3
 //   work: index → working tree (untracked files diff against nothing)
 //   index: HEAD → index
 //   commit: sha's parent (parent=N, default 1) → sha
 //   range: base → sha
 //   stash: stash@{index}'s base → stash@{index}
+//   stash-work: the files stash@{index} changed, as it has them → on disk (path is ignored)
 interface DiffLine { k: ' ' | '+' | '-' | '\\'; o: number | null; n: number | null; t: string }
 interface Hunk { header: string; old_start: number; old_lines: number; new_start: number; new_lines: number; lines: DiffLine[] }
 interface DiffFile {

@@ -267,7 +267,8 @@ export function failure(e: unknown): Problem {
   if (e instanceof ApiError) {
     const out = typeof e.body.output === 'string' && e.body.output.trim() ? e.body.output : null;
     const unmerged = Array.isArray(e.body.unmerged) ? (e.body.unmerged as Problem['unmerged']) : undefined;
-    return { message: e.message, output: out, ...(unmerged ? { unmerged } : {}), ...(e.body.cancelled === true ? { cancelled: true } : {}) };
+    const inTheWay = Array.isArray(e.body.in_the_way) ? (e.body.in_the_way as string[]) : undefined;
+    return { message: e.message, output: out, ...(unmerged ? { unmerged } : {}), ...(inTheWay ? { in_the_way: inTheWay } : {}), ...(e.body.cancelled === true ? { cancelled: true } : {}) };
   }
   return { message: 'Can’t reach braidd. Is it running?', output: null };
 }

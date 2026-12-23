@@ -470,19 +470,99 @@ impl Repo {
             if self.remote_branch_exists(rev)? {
                 let mode = if track { "--track" } else { "--no-track" };
                 let start = format!("refs/remotes/{rev}");
-                self.write_checked(&["switch", mode, "-c", name, &start], None, live)?
+                self.switch(&["switch", mode, "-c", name, &start], live)?
             } else {
                 let sha = self.commit_sha(rev)?;
-                self.write_checked(&["switch", "--no-track", "-c", name, &sha], None, live)?
+                self.switch(&["switch", "--no-track", "-c", name, &sha], live)?
             }
         } else if self.local_branch_exists(rev)? {
             self.check_branch_name(rev)?;
-            self.write_checked(&["switch", "--no-guess", rev], None, live)?
+            self.switch(&["switch", "--no-guess", rev], live)?
         } else {
             let sha = self.commit_sha(rev)?;
-            self.write_checked(&["switch", "--detach", &sha], None, live)?
+            self.switch(&["switch", "--detach", &sha], live)?
         };
         self.done(out)
+    }
+
+    /// Runs a `git switch`, naming the files in its way.
+    fn switch(&self, args: &[&str], live: Live<'_>) -> Result<Output> {
+        let out = self.write(args, None, live)?;
+        if out.code != 0 && !out.cancelled {
+            let (changed, new) = in_the_way(&out.text);
+            if !new.is_empty() {
+                return Err(Error::Untracked(new));
+            }
+            if !changed.is_empty() {
+                return Err(Error::InTheWay(changed));
+            }
+        }
+        out.check(self, args)
+    }
+
+    /// [`Repo::checkout`] that takes local changes along: stashed, then put
+    /// back, staged ones staged. When they don't fit what's checked out,
+    /// `ok` is false: the files say where, and the stash keeps them whole.
+    pub fn checkout_with_changes(
+        &self,
+        rev: &str,
+        create: Option<&str>,
+        track: bool,
+        live: Live<'_>,
+    ) -> Result<Outcome> {
+        // Only git knows whether they're in the way at all.
+        match self.checkout(rev, create, track, live) {
+            Err(Error::InTheWay(_)) => {}
+            done => return done,
+        }
+        let had = self.stash_pairs()?;
+        let message = format!("Braid: changes from before checking out {rev}");
+        let push = ["stash", "push", "-m", message.as_str()];
+        // Cancel stops the checkout, never a step that has the changes.
+        let whole = Live {
+            cancel: None,
+            ..live
+        };
+        self.write_checked(&push, None, whole)?;
+        let now = self.stash_pairs()?;
+        if now.len() != had.len() + 1 || now[1..] != had[..] {
+            return Err(Error::Invalid(
+                "Another stash was made just now. Your changes are in the stashes.".into(),
+            ));
+        }
+        // Whatever happens next, the changes come back.
+        let back = || -> Result<Output> {
+            let out = self.write(&["stash", "pop", "--index"], None, whole)?;
+            // What was staged doesn't apply by itself: the files still may.
+            if out.code != 0 && out.text.contains("Try without --index") {
+                return self.write(&["stash", "pop"], None, whole);
+            }
+            Ok(out)
+        };
+        let mut done = match self.checkout(rev, create, track, live) {
+            Ok(done) => done,
+            Err(e) => {
+                if back()?.code != 0 {
+                    return Err(Error::Invalid(format!(
+                        "{e} Your changes are in the newest stash."
+                    )));
+                }
+                return Err(e);
+            }
+        };
+        let out = back()?;
+        if out.code != 0 {
+            done.ok = false;
+            done.conflicts = self
+                .status()?
+                .files
+                .into_iter()
+                .filter(|f| f.conflict.is_some())
+                .map(|f| f.path)
+                .collect();
+        }
+        done.output.push_str(&out.text);
+        Ok(done)
     }
 
     /// Creates a branch at `at`, optionally checking it out.
@@ -1226,4 +1306,29 @@ fn append_line(file: &Path, line: &str) -> Result<()> {
 /// Whether bytes look like a binary file: a NUL in the first 8,000.
 pub fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8000).any(|b| *b == 0)
+}
+
+/// The files a checkout refuses to write over: ones with local changes, and
+/// ones git doesn't have.
+fn in_the_way(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut changed, mut new) = (Vec::new(), Vec::new());
+    let mut list = None;
+    for line in text.lines() {
+        if let Some(path) = line.strip_prefix('\t') {
+            match list {
+                Some(true) => changed.push(path.to_string()),
+                Some(false) => new.push(path.to_string()),
+                None => {}
+            }
+            continue;
+        }
+        list = if line.contains("local changes to the following files would be overwritten") {
+            Some(true)
+        } else if line.contains("untracked working tree files would be") {
+            Some(false)
+        } else {
+            None
+        };
+    }
+    (changed, new)
 }

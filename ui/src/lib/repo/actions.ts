@@ -255,7 +255,7 @@ export function newBranch(at?: string): void {
     submit: (v) => (b(v, 'checkout') ? 'Create and check out' : 'Create branch'),
     run: async (v) => {
       const name = s(v, 'name').trim();
-      await repo.write('New branch', 'branch/create', { name, at: s(v, 'at').trim(), checkout: b(v, 'checkout') }, `Created ${name}.`);
+      return switchTo('branch/create', { name, at: s(v, 'at').trim(), checkout: b(v, 'checkout') }, name, undefined, `Created ${name}.`);
     },
   });
 }
@@ -508,7 +508,45 @@ export function checkoutBranch(name: string): void {
     repo.say(`You’re on ${name} already.`);
     return;
   }
-  void repo.write('Check out', 'checkout', { rev: name }, `On ${name} now.`);
+  void switchTo('checkout', { rev: name }, name);
+}
+
+/** Checks something out. When local changes are in the way, asks whether to
+ * take them along: `then` runs once it's checked out, now or after that.
+ * False when it wasn't and nothing was asked. */
+export async function switchTo(path: 'checkout' | 'branch/create', body: object, name: string, then?: () => void, on = `On ${name} now.`): Promise<boolean> {
+  const title = path === 'checkout' ? 'Check out' : 'New branch';
+  const r = await repo.write(title, path, body, on);
+  if (r) {
+    then?.();
+    return true;
+  }
+  const files = repo.problem?.in_the_way;
+  if (!files?.length) return false;
+  repo.problem = null;
+  repo.ask({
+    title: `Take your changes to ${name}?`,
+    fields: [
+      {
+        kind: 'note',
+        id: 'why',
+        text: `Nothing is checked out yet: ${name} has other versions of ${files.length > 3 ? plural(files.length, 'file') : files.join(', ')} you changed. Braid can stash your changes, check out ${name} and put them back. Where they don’t fit, you get conflicts to resolve, and the stash keeps them whole. You can undo it all in one step.`,
+      },
+    ],
+    submit: () => 'Stash, check out and reapply',
+    run: async () => {
+      const again = await repo.write(title, path, { ...body, stash: true }, `${on} Your changes came along.`);
+      if (!again) return !repo.problem;
+      if (again.ok) then?.();
+      else {
+        const n = again.conflicts?.length ?? 0;
+        const where = n ? `conflict in ${plural(n, 'file')}` : 'couldn’t all be put back';
+        repo.say(`${on} Your changes ${where}. They’re whole in the newest stash too: drop it once you’re done.`);
+      }
+      return true;
+    },
+  });
+  return true;
 }
 
 export function checkoutRemote(rb: RepoRemoteBranch): void {
@@ -517,7 +555,7 @@ export function checkoutRemote(rb: RepoRemoteBranch): void {
     checkoutBranch(local.name);
     return;
   }
-  void repo.write('Check out', 'checkout', { rev: rb.full, create: rb.name, track: true }, `On ${rb.name} now, tracking ${rb.full}.`);
+  void switchTo('checkout', { rev: rb.full, create: rb.name, track: true }, rb.name, undefined, `On ${rb.name} now, tracking ${rb.full}.`);
 }
 
 /** Checks out a branch, here or on a remote, in a worktree of its own
@@ -569,7 +607,7 @@ export function checkoutCommit(sha: string): void {
     `Check out ${short(sha)}`,
     `Check out ${short(sha)} without a branch? New commits won’t be on any branch until you create one.`,
     'Check out commit',
-    () => repo.write('Check out', 'checkout', { rev: sha }, `HEAD is at ${short(sha)}, on no branch.`),
+    () => switchTo('checkout', { rev: sha }, short(sha), undefined, `HEAD is at ${short(sha)}, on no branch.`),
     false,
   );
 }

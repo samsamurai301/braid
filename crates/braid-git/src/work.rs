@@ -88,6 +88,68 @@ impl Repo {
         })
     }
 
+    /// Points HEAD at a branch, or at a commit without one, and leaves the
+    /// files and the index as they are.
+    pub fn point_head(&self, branch: Option<&str>, sha: &str) -> Result<()> {
+        match branch {
+            Some(b) => {
+                let full = format!("refs/heads/{b}");
+                self.run(&["symbolic-ref", "-m", "braid undo", "HEAD", &full])?;
+            }
+            None => {
+                self.run(&["update-ref", "--no-deref", "-m", "braid undo", "HEAD", sha])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The files a stash changed, as it has them, against the ones on disk;
+    /// `args` is the `git diff` to run. New files count on both sides.
+    pub(crate) fn stash_against_disk(&self, index: u32, args: &[String]) -> Result<Vec<u8>> {
+        let tip = self.commit_sha(&format!("stash@{{{index}}}"))?;
+        let new = self.resolve(&format!("{tip}^3"))?;
+        let base = format!("{tip}^1");
+        let names = [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &base,
+            &tip,
+            "--",
+        ];
+        let mut paths = split_z(&self.run(&names)?);
+        if let Some(new) = &new {
+            let list = ["ls-tree", "-r", "--name-only", "-z", new.as_str()];
+            paths.extend(split_z(&self.run(&list)?));
+        }
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let scratch = Scratch::new();
+        let mut trees = vec!["read-tree", tip.as_str()];
+        trees.extend(new.as_deref());
+        self.on_index(&scratch, &trees, None)?;
+        // Deleted in the stash, but there again: git diff looks only at
+        // files its index has.
+        let has = split_z(&self.on_index(&scratch, &["ls-files", "-z"], None)?.stdout);
+        let back: Vec<&str> = paths
+            .iter()
+            .map(String::as_str)
+            .filter(|p| !has.iter().any(|h| h == p) && self.on_disk(p))
+            .collect();
+        if !back.is_empty() {
+            let mut add = vec!["--literal-pathspecs", "add", "--force", "-N", "--"];
+            add.extend(back);
+            self.on_index(&scratch, &add, None)?;
+        }
+        let mut diff: Vec<&str> = vec!["--literal-pathspecs"];
+        diff.extend(args.iter().map(String::as_str));
+        diff.push("--");
+        diff.extend(paths.iter().map(String::as_str));
+        Ok(self.on_index(&scratch, &diff, None)?.stdout)
+    }
+
     /// Puts tracked files and the index back to `to`, whatever they are now:
     /// call it only when what's there now is known and kept. git refuses
     /// before it changes anything when a new file is in the way.

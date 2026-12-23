@@ -64,8 +64,29 @@ pub enum Error {
     /// them would lose work, so Braid deletes nothing unless told to.
     #[error("{}. Nothing was deleted.", unmerged(.0))]
     Unmerged(Vec<(String, usize)>),
+    /// A checkout would write over local changes to these files, and leaves
+    /// all as it was. Stashing them around it helps.
+    #[error("Your changes to {} would be overwritten. Commit or stash them first.", files(.0))]
+    InTheWay(Vec<String>),
+    /// The same for files git doesn't have; stashing doesn't help, since
+    /// they couldn't be put back over the branch's own.
+    #[error("There is a {} on the other side too, and yours isn't in git: checking it out would overwrite yours. Move it, delete it or commit it first.", files(.0))]
+    Untracked(Vec<String>),
     #[error("Cancelled.")]
     Cancelled,
+}
+
+/// "a.ts", "a.ts and b.ts", "a.ts, b.ts and 3 more files".
+fn files(paths: &[String]) -> String {
+    match paths {
+        [] => "some files".into(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, more @ ..] => {
+            let s = if more.len() == 1 { "" } else { "s" };
+            format!("{a}, {b} and {} more file{s}", more.len())
+        }
+    }
 }
 
 fn unmerged(branches: &[(String, usize)]) -> String {

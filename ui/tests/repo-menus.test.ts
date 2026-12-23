@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as act from '../src/lib/repo/actions.ts';
 import { actionList } from '../src/lib/repo/actions.ts';
-import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu, tagMenu } from '../src/lib/repo/menus.ts';
+import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu, stashMenu, tagMenu } from '../src/lib/repo/menus.ts';
 import { pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../src/lib/repo/pick.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
@@ -278,6 +278,60 @@ describe('every drag, by key', () => {
     expect(client.sent).toEqual([{ path: 'branch/ff', body: { branch: 'develop', to: 'feat' } }]);
     expect(repo.notice).toBe('Fast-forwarded develop to feat.');
     expect(client.labels(branchMenu(branch('away', 'f00', { worktree: '/w/away' })))).not.toContain('Bring another branch to away…');
+  });
+});
+
+describe('a checkout with local changes in the way', () => {
+  const inTheWay = { status: 409, body: { error: 'Your changes to a.ts would be overwritten. Commit or stash them first.', in_the_way: ['a.ts'] } };
+  const first = (then: object) => (body: Record<string, unknown>) => (body.stash ? { body: { activity: 'a1', ...then } } : inTheWay);
+
+  it('asks, then takes them along', async () => {
+    client.show({ refs: { branches: [...refs().branches, branch('feat', 'f00')] } });
+    client.on('checkout', first({ ok: true }));
+    client.pick(branchMenu(branch('feat', 'f00')), 'Check out feat');
+    await vi.waitFor(() => expect(repo.dialog?.title).toBe('Take your changes to feat?'));
+    expect(repo.problem).toBeNull();
+    expect(client.words()).toContain('Nothing is checked out yet: feat has other versions of a.ts you changed.');
+    await client.submit();
+    expect(client.sent).toEqual([
+      { path: 'checkout', body: { rev: 'feat' } },
+      { path: 'checkout', body: { rev: 'feat', stash: true } },
+    ]);
+    expect(repo.notice).toBe('On feat now. Your changes came along.');
+  });
+
+  it('says where they don’t fit, and that the stash has them', async () => {
+    client.show();
+    client.on('branch/create', first({ ok: false, conflicts: ['a.ts'] }));
+    act.newBranch('f00');
+    await client.submit({ name: 'next' });
+    expect(client.dialog.title).toBe('Take your changes to next?');
+    await client.submit();
+    expect(client.sent[1]?.body).toEqual({ name: 'next', at: 'f00', checkout: true, stash: true });
+    expect(repo.notice).toBe('Created next. Your changes conflict in 1 file. They’re whole in the newest stash too: drop it once you’re done.');
+  });
+
+  it('goes on with the merge it was for', async () => {
+    client.show({ refs: { branches: [...refs().branches, branch('feat', 'f00'), branch('develop', 'f00')] } });
+    client.on('checkout', first({ ok: true }));
+    client.pick(branchMenu(branch('feat', 'f00')), 'Bring feat to another branch…');
+    await client.submit({ to: 'develop' });
+    expect(client.dialog.title).toBe('Take your changes to develop?');
+    client.now({ state: { head: { ...state().head, branch: 'develop' } } });
+    await client.submit();
+    expect(client.dialog.title).toBe('Merge into develop');
+    expect(client.field('rev')).toMatchObject({ value: 'feat' });
+  });
+});
+
+describe('a stash’s menu', () => {
+  it('compares it with the files on disk', () => {
+    client.show();
+    const items = stashMenu({ index: 1, sha: 'f00', message: 'wip', time: 0 });
+    client.pick(items, 'Compare with the files on disk');
+    expect([repo.mode, repo.stash, repo.stashOnDisk]).toEqual(['stash', 1, true]);
+    client.pick(items, 'Show changes');
+    expect(repo.stashOnDisk).toBe(false);
   });
 });
 

@@ -94,6 +94,8 @@ class RepoStore {
   /** The file picked in Local changes, and which side of it. */
   change = $state<{ path: string; from: 'work' | 'index' } | null>(null);
   stash = $state<number | null>(null);
+  /** Whether that stash is compared with the files on disk. */
+  stashOnDisk = $state(false);
   /** The title of the write running now, and its activity's ID. */
   busy = $state<string | null>(null);
   running = $state<string | null>(null);

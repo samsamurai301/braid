@@ -70,6 +70,8 @@ pub enum DiffSpec {
     /// A stash entry against the commit it was made on, plus the
     /// untracked files it saved.
     Stash { index: u32 },
+    /// The files a stash entry changed, as it has them → on disk.
+    StashWork { index: u32 },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -169,6 +171,9 @@ impl Repo {
                 if let Some(untracked) = self.resolve(&format!("{tip}^3"))? {
                     files.extend(self.diff_run(&args, &[EMPTY_TREE, &untracked], &opts.paths)?);
                 }
+            }
+            DiffSpec::StashWork { index } => {
+                files.extend(parse_diff(&self.stash_against_disk(*index, &args)?)?);
             }
         }
         if !opts.full {

@@ -332,6 +332,16 @@ pub fn git_err(e: braid_git::Error, activity: Option<String>) -> Response {
             )
                 .into_response()
         }
+        E::InTheWay(ref files) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": e.to_string(), "in_the_way": files, "activity": activity })),
+        )
+            .into_response(),
+        E::Untracked(_) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": e.to_string(), "activity": activity })),
+        )
+            .into_response(),
         E::Cancelled => (
             StatusCode::CONFLICT,
             Json(json!({ "error": "Cancelled.", "cancelled": true, "activity": activity })),

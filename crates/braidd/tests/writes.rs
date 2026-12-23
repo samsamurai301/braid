@@ -903,3 +903,143 @@ fn new_key(path: &std::path::Path) -> String {
     assert!(made.success());
     std::fs::read_to_string(path.with_extension("pub")).unwrap()
 }
+
+/// `main` and `feat` differ in the last line of `list.txt`; the working copy
+/// of `main` has it changed too, on the line `mine` says.
+async fn changes_in_the_way(d: &Daemon, mine: usize) -> String {
+    let list = |marks: &[(usize, &str)]| -> String {
+        (1..=9)
+            .map(|i| match marks.iter().find(|m| m.0 == i) {
+                Some((_, word)) => format!("{word}\n"),
+                None => format!("{i}\n"),
+            })
+            .collect()
+    };
+    d.commit("list.txt", &list(&[]), "list");
+    d.git(&["switch", "-qc", "feat"]);
+    d.commit("list.txt", &list(&[(9, "feat")]), "feat's line");
+    d.git(&["switch", "-q", "main"]);
+    let text = list(&[(mine, "mine")]);
+    d.write("list.txt", &text);
+    d.git(&["add", "list.txt"]);
+    d.write("src/cart.ts", "unstaged\n");
+    d.write("new.txt", "new\n");
+    text
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_changes_move_along_with_a_checkout_when_asked() {
+    let d = Daemon::start().await;
+    let mine = changes_in_the_way(&d, 1).await;
+    let before = (d.dirt(), d.tip("main"));
+
+    // git refuses, and says which files are in the way.
+    let (status, v) = d.post("checkout", json!({ "rev": "feat" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["in_the_way"], json!(["list.txt"]));
+    assert_eq!((d.branch(), d.dirt()), ("main".into(), before.0.clone()));
+
+    d.ok("checkout", json!({ "rev": "feat", "stash": true }))
+        .await;
+    assert_eq!(d.branch(), "feat");
+    assert_eq!(d.read("list.txt"), mine.replace("9\n", "feat\n"));
+    assert_eq!(d.read("src/cart.ts"), "unstaged\n");
+    assert_eq!(d.dirt(), before.0, "staged and unstaged as they were");
+    assert_eq!(d.git(&["stash", "list"]), "");
+    d.undo("Check out feat").await;
+    assert_eq!((d.branch(), d.dirt()), ("main".into(), before.0.clone()));
+    assert_eq!((d.read("list.txt"), d.tip("main")), (mine, before.1));
+
+    // A branch made on the way goes again with it.
+    let body = json!({ "rev": "feat", "create": "next", "stash": true });
+    d.ok("checkout", body).await;
+    assert_eq!(d.branch(), "next");
+    d.undo("Check out feat as next").await;
+    assert_eq!((d.branch(), d.at("next")), ("main".into(), None));
+    assert_eq!(d.dirt(), before.0);
+    let body = json!({ "name": "again", "at": "feat", "checkout": true, "stash": true });
+    d.ok("branch/create", body).await;
+    assert_eq!((d.branch(), d.dirt()), ("again".into(), before.0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_that_dont_fit_the_other_branch_are_never_lost() {
+    let d = Daemon::start().await;
+    let mine = changes_in_the_way(&d, 9).await;
+    let before = d.dirt();
+    let done = d
+        .stops("checkout", json!({ "rev": "feat", "stash": true }))
+        .await;
+    assert_eq!(done["conflicts"], json!(["list.txt"]));
+    assert_eq!(d.branch(), "feat");
+    assert!(d.read("list.txt").contains("<<<<<<<"));
+    assert_eq!(d.git(&["show", "stash@{0}:list.txt"]), mine.trim_end());
+    d.undo("Check out feat").await;
+    assert_eq!((d.branch(), d.dirt()), ("main".into(), before.clone()));
+    assert_eq!(d.read("list.txt"), mine);
+    assert_eq!(d.git(&["stash", "list"]), "");
+
+    // A new file git doesn't have can't be put back over the branch's own,
+    // so Braid says which it is and touches nothing.
+    d.git(&["stash", "push", "-q", "-u"]);
+    d.git(&["switch", "-q", "feat"]);
+    d.commit("new.txt", "feat's\n", "new on feat");
+    d.git(&["switch", "-q", "main"]);
+    d.git(&["stash", "pop", "-q", "--index"]);
+    assert_eq!(d.dirt(), before);
+    for stash in [false, true] {
+        let body = json!({ "rev": "feat", "stash": stash });
+        let (status, v) = d.post("checkout", body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("new.txt"), "{v}");
+        assert_eq!(v["in_the_way"], Value::Null, "stashing won't help");
+        assert_eq!((d.branch(), d.dirt()), ("main".into(), before.clone()));
+        assert_eq!(d.git(&["stash", "list"]), "");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stash_is_compared_with_the_files_on_disk() {
+    let d = Daemon::start().await;
+    d.commit("gone.txt", "gone\n", "gone");
+    d.commit("kept.txt", "kept\n", "kept");
+    d.write("src/cart.ts", "stashed\n");
+    d.write("new.txt", "stashed\n");
+    d.write("same.txt", "same\n");
+    std::fs::remove_file(d.web.join("gone.txt")).unwrap();
+    d.git(&["stash", "push", "-q", "-u"]);
+    // Since then: another commit, a change to one of its files, one like
+    // it, and a new file of the same name.
+    d.commit("later.txt", "later\n", "later");
+    d.write("src/cart.ts", "local\n");
+    d.write("new.txt", "local\n");
+    d.write("same.txt", "same\n");
+    d.write("kept.txt", "changed\n");
+    let before = d.dirt();
+    let diff = d.get("diff?from=stash-work&index=0").await;
+    let files: Vec<(&str, &str)> = diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["path"].as_str().unwrap(), f["status"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        files,
+        [("gone.txt", "A"), ("new.txt", "M"), ("src/cart.ts", "M")],
+        "only what the stash changed"
+    );
+    let lines: Vec<&str> = diff["files"][2]["hunks"][0]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["t"].as_str().unwrap())
+        .collect();
+    assert_eq!(lines, ["stashed", "local"]);
+    assert_eq!(d.dirt(), before, "looking changes nothing");
+    d.git(&["checkout", "-q", "--", "kept.txt", "src/cart.ts"]);
+    d.git(&["stash", "drop", "-q"]);
+    let (status, _) = d
+        .call("GET", &d.url("diff?from=stash-work&index=0"), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

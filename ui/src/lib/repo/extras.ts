@@ -666,11 +666,7 @@ export async function dropRun(action: DropAction, x: string, y: string): Promise
       return true;
     case 'checkout-merge':
     case 'checkout-rebase': {
-      const r = await repo.write('Check out', 'checkout', { rev: y }, `On ${y} now.`);
-      if (!r || repo.state?.head.branch !== y) return false;
-      if (action === 'checkout-merge') act.merge(x);
-      else act.rebaseOnto(x);
-      return true;
+      return act.switchTo('checkout', { rev: y }, y, () => (action === 'checkout-merge' ? act.merge(x) : act.rebaseOnto(x)));
     }
     case 'ff':
       return !!(await repo.write('Fast-forward', 'branch/ff', { branch: y, to: x }, `Fast-forwarded ${y} to ${x}.`));

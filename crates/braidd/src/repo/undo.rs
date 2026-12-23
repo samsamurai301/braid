@@ -57,6 +57,10 @@ pub enum Plan {
     Checkout {
         made: Option<String>,
     },
+    /// The same, with local changes stashed and put back around it.
+    Switch {
+        made: Option<String>,
+    },
     /// Files lose their unstaged changes; their content is saved first.
     Files(Vec<String>),
     /// Stash entries are dropped or renamed.
@@ -157,6 +161,16 @@ pub enum Action {
         /// The stash list before and after, when that changed too.
         stashes: Option<StashLists>,
     },
+    /// A checkout that took local changes along: what happened to them, as
+    /// [`Action::Work`] has it, and where HEAD was.
+    Switch {
+        /// (branch, commit) checked out before and after.
+        from: (Option<String>, String),
+        to: (Option<String>, String),
+        /// The branch it made.
+        made: Option<String>,
+        work: Box<Action>,
+    },
     Repo {
         /// (branch, commit) checked out before and after.
         from: (Option<String>, String),
@@ -229,6 +243,11 @@ pub fn before(repo: &Repo, plan: &Plan) -> Before {
         }
         Plan::Config(_) => b.config = settings(repo),
         Plan::StashList => b.stashes = repo.stash_pairs().unwrap_or_default(),
+        Plan::Switch { .. } => {
+            b.work = repo.work_trees().ok();
+            b.stashes = repo.stash_pairs().unwrap_or_default();
+            b.untracked = repo.untracked().unwrap_or_default();
+        }
         Plan::Work { untracked } => {
             b.work = repo.work_trees().ok();
             b.stashes = repo.stash_pairs().unwrap_or_default();
@@ -447,45 +466,31 @@ fn after(repo: &Repo, plan: &Plan, b: Before) -> Option<Action> {
                 after,
             })
         }
-        Plan::Work { .. } => {
-            let (from, to) = (b.work?, repo.work_trees().ok()?);
-            // A branch moved after all: these files say too little.
-            if from.staged.is_none() || b.sha != head.sha {
-                return None;
+        // A branch that moved after all: files alone would say too little.
+        Plan::Work { .. } if b.sha != head.sha => None,
+        Plan::Work { .. } => worked(repo, b, head.sha),
+        Plan::Switch { made } => {
+            let from = (b.branch.clone(), b.sha.clone()?);
+            let to = (head.branch, head.sha.clone()?);
+            if from == to {
+                return worked(repo, b, head.sha);
             }
-            let now = repo.untracked().ok()?;
-            let only = |a: &[String], b: &[String]| -> Vec<String> {
-                a.iter().filter(|p| !b.contains(p)).cloned().collect()
-            };
-            let made = match only(&now, &b.untracked) {
-                new if new.is_empty() => None,
-                new => Some(repo.save_files(new).ok()?),
-            };
-            // A new file that's tracked now isn't gone; `from` has it as
-            // untracked, so undoing would have to say both. It can't happen
-            // with what uses this plan: git refuses to write over new files.
-            let gone: Vec<String> = only(&b.untracked, &now)
-                .into_iter()
-                .filter(|p| !repo.on_disk(p))
-                .collect();
-            let took = match (gone.is_empty(), b.saved) {
-                (true, _) => None,
-                (false, Some(saved)) => Some(Files {
-                    tree: saved.tree,
-                    paths: gone,
-                }),
-                (false, None) => return None,
-            };
-            let list = repo.stash_pairs().ok()?;
-            let stashes = (list != b.stashes).then_some((b.stashes, list));
-            let same = from == to && made.is_none() && took.is_none() && stashes.is_none();
-            (!same).then_some(Action::Work {
-                head: head.sha,
-                from,
-                to,
-                made,
-                took,
-                stashes,
+            let made = made.clone();
+            Some(match worked(repo, b, head.sha) {
+                Some(work) => Action::Switch {
+                    from,
+                    to,
+                    made,
+                    work: Box::new(work),
+                },
+                // The files are the same on both sides.
+                None => Action::Checkout {
+                    from_branch: from.0,
+                    from_sha: from.1,
+                    to_branch: to.0,
+                    to_sha: to.1,
+                    made,
+                },
             })
         }
         Plan::Rename { from, to } => Some(Action::Rename {
@@ -520,6 +525,47 @@ fn after(repo: &Repo, plan: &Plan, b: Before) -> Option<Action> {
     }
 }
 
+/// What a write did to the working copy and the stashes, or None when it
+/// did nothing or can't be told.
+fn worked(repo: &Repo, b: Before, head: Option<String>) -> Option<Action> {
+    let (from, to) = (b.work?, repo.work_trees().ok()?);
+    from.staged.as_ref()?;
+    let now = repo.untracked().ok()?;
+    let only = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter().filter(|p| !b.contains(p)).cloned().collect()
+    };
+    let made = match only(&now, &b.untracked) {
+        new if new.is_empty() => None,
+        new => Some(repo.save_files(new).ok()?),
+    };
+    // A new file that's tracked now isn't gone; `from` has it as
+    // untracked, so undoing would have to say both. It can't happen
+    // with what uses this plan: git refuses to write over new files.
+    let gone: Vec<String> = only(&b.untracked, &now)
+        .into_iter()
+        .filter(|p| !repo.on_disk(p))
+        .collect();
+    let took = match (gone.is_empty(), b.saved) {
+        (true, _) => None,
+        (false, Some(saved)) => Some(Files {
+            tree: saved.tree,
+            paths: gone,
+        }),
+        (false, None) => return None,
+    };
+    let list = repo.stash_pairs().ok()?;
+    let stashes = (list != b.stashes).then_some((b.stashes, list));
+    let same = from == to && made.is_none() && took.is_none() && stashes.is_none();
+    (!same).then_some(Action::Work {
+        head,
+        from,
+        to,
+        made,
+        took,
+        stashes,
+    })
+}
+
 fn content_hash(repo: &Repo, path: &str) -> Option<String> {
     let full = repo.root().join(path);
     if !full.is_file() {
@@ -549,6 +595,11 @@ fn needs(action: &Action) -> Vec<&str> {
             std::iter::once(from.1.as_str()).chain(old(refs)).collect()
         }
         Action::Checkout { from_sha, .. } => vec![from_sha],
+        Action::Switch { from, work, .. } => {
+            let mut all = needs(work);
+            all.push(&from.1);
+            all
+        }
         Action::Files { files } => files.iter().filter_map(|(_, b, _)| b.as_deref()).collect(),
         Action::Stashes { entries } => entries.iter().map(|(s, _)| s.as_str()).collect(),
         Action::StashList { before, .. } => before.iter().map(|(s, _)| s.as_str()).collect(),
@@ -618,7 +669,10 @@ impl<'a> Now<'a> {
     fn in_the_way(&self, action: &Action) -> Option<String> {
         if !matches!(
             action,
-            Action::Head { .. } | Action::Checkout { .. } | Action::Repo { .. }
+            Action::Head { .. }
+                | Action::Checkout { .. }
+                | Action::Switch { .. }
+                | Action::Repo { .. }
         ) {
             return None;
         }
@@ -666,6 +720,18 @@ impl<'a> Now<'a> {
             Action::Checkout {
                 to_branch, to_sha, ..
             } => head.branch == *to_branch && head.sha.as_deref() == Some(to_sha),
+            Action::Switch { from, to, work, .. } => {
+                // Going back puts the files as they were on the branch as it
+                // was: commits made on it since would show as changes.
+                let still = from.0.as_ref().is_none_or(|b| {
+                    let at = Some(from.1.clone());
+                    self.refs_are(&[(format!("refs/heads/{b}"), None, at)])
+                });
+                still
+                    && head.branch == to.0
+                    && head.sha.as_ref() == Some(&to.1)
+                    && self.unmoved(work)
+            }
             Action::Files { files } => files
                 .iter()
                 .all(|(p, _, after)| content_hash(repo, p) == *after),
@@ -805,6 +871,15 @@ pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> 
                 None => repo.checkout(from_sha, None, false, live),
             }
             .map_err(fail)?;
+            if let Some(m) = made {
+                let _ = repo.branch_delete(std::slice::from_ref(m), false, live);
+            }
+        }
+        Action::Switch {
+            from, made, work, ..
+        } => {
+            undo(repo, work, live)?;
+            repo.point_head(from.0.as_deref(), &from.1).map_err(fail)?;
             if let Some(m) = made {
                 let _ = repo.branch_delete(std::slice::from_ref(m), false, live);
             }

@@ -310,6 +310,17 @@ pub struct CheckoutIn {
     create: Option<String>,
     #[serde(default)]
     track: bool,
+    /// Take local changes along when they're in the way.
+    #[serde(default)]
+    stash: bool,
+}
+
+fn switching(made: Option<String>, stash: bool) -> Plan {
+    if stash {
+        Plan::Switch { made }
+    } else {
+        Plan::Checkout { made }
+    }
 }
 
 pub async fn checkout(
@@ -324,11 +335,13 @@ pub async fn checkout(
         Some(c) => format!("Check out {} as {c}", b.rev),
         None => format!("Check out {}", b.rev),
     };
-    let plan = Plan::Checkout {
-        made: create.clone(),
-    };
+    let plan = switching(create.clone(), b.stash);
     run_write(app, t, w(title, "git switch", plan), move |r, live| {
-        r.checkout(&b.rev, create.as_deref(), b.track, live)
+        if b.stash {
+            r.checkout_with_changes(&b.rev, create.as_deref(), b.track, live)
+        } else {
+            r.checkout(&b.rev, create.as_deref(), b.track, live)
+        }
     })
     .await
 }
@@ -340,6 +353,9 @@ pub struct BranchCreateIn {
     at: String,
     #[serde(default)]
     checkout: bool,
+    /// With `checkout`: take local changes along when they're in the way.
+    #[serde(default)]
+    stash: bool,
 }
 
 fn head() -> String {
@@ -355,9 +371,7 @@ pub async fn branch_create(
     let t = resolve!(app, ids, at);
     let name = b.name.trim().to_string();
     let plan = if b.checkout {
-        Plan::Checkout {
-            made: Some(name.clone()),
-        }
+        switching(Some(name.clone()), b.stash)
     } else {
         Plan::Refs(vec![format!("refs/heads/{name}")])
     };
@@ -368,7 +382,12 @@ pub async fn branch_create(
         } else {
             b.at.trim()
         };
-        r.branch_create(&name, at, b.checkout, live)
+        match r.branch_create(&name, at, b.checkout, live) {
+            Err(braid_git::Error::InTheWay(_)) if b.stash => {
+                r.checkout_with_changes(at, Some(&name), false, live)
+            }
+            done => done,
+        }
     })
     .await
 }

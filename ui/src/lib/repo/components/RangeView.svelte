@@ -1,6 +1,6 @@
 <script lang="ts">
-  // A whole diff at once: two commits compared, or a stash's changes. The
-  // files come from the diff itself.
+  // A whole diff at once: two commits compared, a stash's changes, or what a
+  // stash has against the files on disk. The files come from the diff itself.
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
   import { stashApply, stashDrop } from '../actions.ts';
   import { failure } from '../api.ts';
@@ -24,11 +24,12 @@
   let path = $state<string | null>(null);
   let full = $state(false);
 
+  const onDisk = $derived(stash !== null && repo.stashOnDisk);
   const info = $derived(stash !== null ? repo.refs?.stashes.find((s) => s.index === stash) : null);
 
   $effect(() => {
     const api = repo.api;
-    const q = stash !== null ? { from: 'stash' as const, index: stash } : { from: 'range' as const, base: base ?? undefined, sha: sha ?? undefined };
+    const q = stash !== null ? { from: onDisk ? ('stash-work' as const) : ('stash' as const), index: stash } : { from: 'range' as const, base: base ?? undefined, sha: sha ?? undefined };
     const opts = { ws: repo.ws, context: repo.context, full };
     void repo.version;
     if (!api) return;
@@ -62,7 +63,8 @@
 <section class="range" aria-label={stash !== null ? `Stash ${stash}` : `Comparing ${short(base)} with ${short(sha)}`}>
   <header>
     {#if stash !== null}
-      <h2>{info?.message || `stash@{${stash}}`}</h2>
+      <h2>{info?.message || `stash@{${stash}}`}{#if onDisk}<span class="against"> → on disk</span>{/if}</h2>
+      <button class="bd-btn bd-btn--sm" aria-pressed={onDisk} onclick={() => (repo.stashOnDisk = !onDisk)}>Compare with disk</button>
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, false)}>Apply</button>
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, true)}>Pop</button>
       <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => info && stashDrop([info])}>Drop</button>
@@ -100,12 +102,12 @@
       {#if file}
         <DiffView
           {file}
-          oldRev={stash !== null ? (info ? `${info.sha}^1` : null) : base}
-          newRev={stash !== null ? (info?.sha ?? null) : sha}
+          oldRev={stash === null ? base : !info ? null : onDisk ? info.sha : `${info.sha}^1`}
+          newRev={stash === null ? sha : onDisk ? 'WORK' : (info?.sha ?? null)}
           onLoadAll={() => (full = true)}
         />
       {:else}
-        <p class="msg">{stash !== null ? 'This stash has no changes.' : 'These commits have the same content.'}</p>
+        <p class="msg">{onDisk ? 'The files this stash changed are the same on disk.' : stash !== null ? 'This stash has no changes.' : 'These commits have the same content.'}</p>
       {/if}
     </div>
   {/if}
@@ -137,6 +139,12 @@
   }
   .mono {
     font: var(--code);
+  }
+  .bd-btn[aria-pressed='true'] {
+    background: var(--accent-soft);
+  }
+  .against {
+    color: var(--ink-muted);
   }
   .danger {
     color: var(--crit);

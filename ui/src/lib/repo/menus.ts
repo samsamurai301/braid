@@ -218,6 +218,7 @@ export function pickedMenu(rows: TreeNode[]): MenuItem[] {
 export function stashMenu(s: Stash): MenuItem[] {
   return [
     { label: 'Show changes', run: () => showStash(s.index) },
+    { label: 'Compare with the files on disk', run: () => showStash(s.index, true) },
     { label: 'Apply', run: () => act.stashApply(s.index, false) },
     { label: 'Pop (apply and drop)', run: () => act.stashApply(s.index, true) },
     { label: 'Rename…', run: () => ex.renameStash(s.index, s.message) },
@@ -226,9 +227,10 @@ export function stashMenu(s: Stash): MenuItem[] {
   ];
 }
 
-export function showStash(index: number): void {
+export function showStash(index: number, onDisk = false): void {
   repo.mode = 'stash';
   repo.stash = index;
+  repo.stashOnDisk = onDisk;
 }
 
 export function worktreeMenu(w: WorktreeRef): MenuItem[] {

@@ -31,7 +31,7 @@ Missing:
 - [x] **A18** Keyboard equivalent of every drag: merge into, rebase onto and fast-forward another branch, with the source filled in. (UI: "every drag, by key" (3 tests))
 - [x] **A19** Conflict warning before a rebase, before several cherry-picks, and with the chosen mainline. (tests: `a_series_is_foreseen_as_git_replays_it` (each prediction checked against what git then does), `conflicts_are_foreseen_before_a_rebase_or_several_picks`; UI: "the conflict warning" (2 tests), "is foreseen in its own order, without the dropped commits")
 - [x] **A20** Tag details: tagger, date, message and signature. Version sort puts `v1.0.0-rc1` before `v1.0.0`. (tests: `a_tag_says_who_made_it_and_whether_its_signature_holds`, `signatures_read_as_git_reads_them`, `tags_are_made_and_removed` (version order); UI: "opens its details", "keep braidd’s order: by version, a pre-release under its release")
-- [ ] **A21** Compare a stash with local changes. Stash and reapply around a checkout.
+- [x] **A21** Compare a stash with local changes. Stash and reapply around a checkout. (tests: `a_stash_is_compared_with_the_files_on_disk`, `local_changes_move_along_with_a_checkout_when_asked`, `changes_that_dont_fit_the_other_branch_are_never_lost`; UI: "a checkout with local changes in the way" (3 tests), "a stash’s menu")
 - [ ] **A22** Background fetch: opt-in, off by default, with an interval, for every repo of the workspace; and "Fetch all repos".
 - [ ] **A23** Test a remote's connection from the UI (the route has no caller).
 - [ ] **A24** Submodules: warn before pushing commits whose submodule commits aren't pushed; sync; open one as its own repo.
