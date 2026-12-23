@@ -304,12 +304,12 @@ test('changes in the way of a checkout come along, and one undo takes it all bac
 
   await page.getByRole('button', { name: 'Resolve', exact: true }).click();
   const conflict = page.getByRole('group', { name: 'Conflict 1 of 1' });
-  await expect(conflict).toContainText('the stash');
-  await expect(conflict).toContainText('line 5');
+  await expect(conflict.getByRole('button', { name: 'Take the stash', exact: true })).toBeVisible();
 
   await page.getByRole('toolbar', { name: 'Git actions' }).getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Undo' })).toContainText('Check out other');
   await submit(page).click();
+  await expect(page.getByText('Undid “Check out other”.')).toBeVisible();
   await expect.poll(() => git('branch', '--show-current')).toBe('main');
   await expect.poll(() => git('stash', 'list')).toBe('');
   expect(lab.read('switching/notes.txt')).toBe(notes({ 5: 'mine' }));

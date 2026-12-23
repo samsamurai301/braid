@@ -91,6 +91,7 @@ describe('a branch and its copy on a remote', () => {
   it('are renamed together only when asked, saying what that does to others', async () => {
     show();
     client.pick(branchMenu(feat), 'Rename feat…');
+    await expect(client.submit({ to: 'feat' })).rejects.toThrow('That’s its name already.');
     expect(client.words({ to: 'new' })).toBe('');
     expect(client.button({ to: 'new' })).toBe('Rename to new');
     expect(client.words({ to: 'new', remote: true })).toContain('origin/feat goes and origin/new takes its place');

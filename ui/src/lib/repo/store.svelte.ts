@@ -434,6 +434,11 @@ class RepoStore {
     return going;
   }
 
+  /** Whether something the person asked for is running, or being shown. */
+  get acting(): boolean {
+    return this.going !== null;
+  }
+
   /** Waits for what is running now, and for the view to show it. */
   async idle(): Promise<void> {
     while (this.going) await this.going;

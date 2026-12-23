@@ -45,14 +45,14 @@ const onRemote = (full: string | null | undefined): { remote: string; branch: st
 const upstream = (): { remote: string; branch: string } | null => onRemote(repo.state?.upstream?.name);
 const defaultRemote = (): string => upstream()?.remote ?? (remotes().includes('origin') ? 'origin' : (remotes()[0] ?? 'origin'));
 
-const nameField = (id: string, label: string, value = ''): Field => ({
+const nameField = (id: string, label: string, value = '', wrong: (v: string) => string | null = badRefName): Field => ({
   kind: 'text',
   id,
   label,
   value,
   mono: true,
   transform: refName,
-  validate: (v) => badRefName(v),
+  validate: (v) => wrong(v),
 });
 
 const revField = (id: string, label: string, value: string, help?: string): Field => ({
@@ -439,7 +439,7 @@ export function renameBranch(from: string): void {
   repo.ask({
     title: `Rename ${from}`,
     fields: [
-      nameField('to', 'New name', from),
+      nameField('to', 'New name', from, (v) => (v.trim() === from ? 'That’s its name already.' : badRefName(v))),
       ...(copy
         ? [
             { kind: 'check', id: 'remote', label: `Rename ${copy} too`, value: false } as const,

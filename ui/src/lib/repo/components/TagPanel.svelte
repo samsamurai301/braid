@@ -51,7 +51,7 @@
       <dl>
         {#if tag.object}
           <dt>Tagger</dt>
-          <dd>{tag.tagger ?? 'Unknown'}{#if tag.email} <span class="faint">&lt;{tag.email}&gt;</span>{/if}</dd>
+          <dd>{tag.tagger ?? 'Unknown'}{#if tag.email}{' '}<span class="faint">&lt;{tag.email}&gt;</span>{/if}</dd>
           {#if tag.time}
             <dt>Tagged</dt>
             <dd>{dateTime(tag.time)} <span class="faint">({ago(tag.time)})</span></dd>

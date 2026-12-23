@@ -116,7 +116,7 @@
           >
             <span class="subject">{c.subject}</span>
             <span class="meta">
-              <span class="mono">{short(c.sha)}</span> · {c.author} · {ago(c.time)}{#if c.path !== path} · as <span class="mono">{c.path}</span>{/if}
+              <span class="mono">{short(c.sha)}</span> · {c.author} · {ago(c.time)}{#if c.path !== path}{' '}· as <span class="mono">{c.path}</span>{/if}
             </span>
           </li>
         {:else}

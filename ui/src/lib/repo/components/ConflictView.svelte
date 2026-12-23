@@ -59,7 +59,8 @@
   // what's shown here is no longer the file.
   $effect(() => {
     if (!data || resolving || repo.files.some((f) => f.path === path && f.conflict)) return;
-    repo.say(`${path} has no conflict any more.`);
+    // After an undo or an abort from here, what it says matters more.
+    if (!repo.acting) repo.say(`${path} has no conflict any more.`);
     repo.mode = 'changes';
     repo.path = null;
   });
