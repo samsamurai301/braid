@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionForKey, changed, initialRows, move, preview, problems, setAction, setMessage, steps, worthwhile } from '../src/lib/repo/rebase.ts';
+import { actionForKey, changed, initialRows, move, planBody, preview, problems, setAction, setMessage, steps, worthwhile } from '../src/lib/repo/rebase.ts';
 import type { LogCommit } from '../src/lib/repo/types.ts';
 
 const c = (sha: string, subject: string): LogCommit => ({
@@ -21,6 +21,12 @@ describe('rebase plans', () => {
   it('starts by picking every commit as it is', () => {
     expect(rows.map((r) => r.action)).toEqual(['pick', 'pick', 'pick']);
     expect(changed(rows, rows)).toBe(false);
+  });
+
+  it('asks for the commit it lands on, or the first commit when there is none', () => {
+    const steps = [{ sha: 'a1', action: 'pick' }, { sha: 'b2', action: 'pick' }, { sha: 'c3', action: 'pick' }];
+    expect(planBody('o', rows, true, true)).toEqual({ onto: 'o', steps, autostash: true, update_refs: false });
+    expect(planBody(null, rows, false, false)).toEqual({ root: true, steps, autostash: false, update_refs: false });
   });
 
   it('is worth running as it is when the base moved', () => {

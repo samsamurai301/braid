@@ -354,7 +354,8 @@ fn finished(repo: &Repo, start: &OpStart) -> Option<(String, Action)> {
     let title = match (start.kind.as_str(), &start.branch, incoming) {
         ("rebase", Some(b), Some(i)) => format!("Rebase {b} onto {i}"),
         ("rebase", None, Some(i)) => format!("Rebase onto {i}"),
-        ("rebase", _, None) => "Rebase".to_string(),
+        ("rebase", Some(b), None) => format!("Rebase {b} from the first commit"),
+        ("rebase", None, None) => "Rebase from the first commit".to_string(),
         ("merge", _, Some(i)) => format!("Merge {i}"),
         ("merge", _, None) => "Merge".to_string(),
         ("revert", ..) => format!("Revert {}", count()),

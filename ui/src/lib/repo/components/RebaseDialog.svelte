@@ -6,11 +6,11 @@
   import GripVertical from '@lucide/svelte/icons/grip-vertical';
   import { tick } from 'svelte';
   import { failure } from '../api.ts';
-  import { ACTIONS, actionForKey, initialRows, move, preview, problems, setAction, setMessage, steps, worthwhile, type PlanRow } from '../rebase.ts';
+  import { ACTIONS, actionForKey, initialRows, move, planBody, preview, problems, setAction, setMessage, worthwhile, type PlanRow } from '../rebase.ts';
   import { repo } from '../store.svelte.ts';
   import { plural, short } from '../text.ts';
 
-  let { onto, label, moveBranches = false }: { onto: string; label: string; moveBranches?: boolean } = $props();
+  let { onto, label, moveBranches = false }: { onto: string | null; label: string; moveBranches?: boolean } = $props();
 
   let dialog = $state<HTMLDialogElement>();
   let rows = $state<PlanRow[]>([]);
@@ -116,7 +116,7 @@
       const r = await repo.write(
         'Interactive rebase',
         'rebase',
-        { onto: ontoSha || onto, steps: steps(rows), autostash, update_refs: updateRefs && others.length > 0 },
+        planBody(ontoSha || onto, rows, autostash, updateRefs),
         `Rebased ${what} of ${branch}.`,
       );
       if (r || repo.state?.op) close();
@@ -137,7 +137,7 @@
 >
   <div class="wrap">
     <header>
-      <h2 id="rb-title">Edit the commits of {branch} after {label}</h2>
+      <h2 id="rb-title">Edit the commits of {branch} {onto ? `after ${label}` : 'from the first one'}</h2>
       <p class="sub">Oldest first, as git applies them. Alt and the arrows move a commit; P, R, E, S, F and D set its action.</p>
     </header>
     <div class="mid">
@@ -146,7 +146,7 @@
     {:else if error}
       <p class="msg err" role="alert">{error}</p>
     {:else if !rows.length}
-      <p class="msg">There are no commits after {label} on {branch}.</p>
+      <p class="msg">There are no commits {onto ? `after ${label} ` : ''}on {branch}.</p>
     {:else}
       <div class="cols">
         <ol class="plan" aria-label="Commits to replay">

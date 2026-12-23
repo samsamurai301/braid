@@ -119,6 +119,17 @@ export function steps(rows: PlanRow[]): Step[] {
   });
 }
 
+/** What `rebase` is sent for a plan. `onto` is the commit it lands on, or
+ * null for a plan that starts at the first commit. */
+export function planBody(onto: string | null, rows: PlanRow[], autostash: boolean, moveBranches: boolean): object {
+  return {
+    ...(onto ? { onto } : { root: true }),
+    steps: steps(rows),
+    autostash,
+    update_refs: moveBranches && rows.some((r) => r.branches.length > 0),
+  };
+}
+
 /** Whether the rebase would do anything: the plan changes a commit, or the
  * commits as they are would land somewhere new. */
 export const worthwhile = (rows: PlanRow[], original: PlanRow[], moves: boolean): boolean => rows.length > 0 && (moves || changed(rows, original));

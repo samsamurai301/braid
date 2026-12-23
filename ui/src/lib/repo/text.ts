@@ -69,7 +69,8 @@ export function opSentence(state: RepoState): string {
       return `Merging ${incoming} into ${here}${tail}`;
     case 'rebase': {
       const step = op.step && op.total ? `, step ${op.step} of ${op.total}` : '';
-      return `Rebasing ${op.head_name ?? here} onto ${incoming}${step}${tail}`;
+      const from = op.onto ? `onto ${incoming}` : 'from the first commit';
+      return `Rebasing ${op.head_name ?? here} ${from}${step}${tail}`;
     }
     case 'cherry-pick':
       return `Cherry-picking ${incoming} onto ${here}${tail}`;

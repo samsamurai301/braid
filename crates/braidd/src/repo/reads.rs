@@ -685,7 +685,7 @@ fn conflict_labels(r: &Repo) -> (String, String) {
                 .onto
                 .as_deref()
                 .map(|s| branch_at(s).unwrap_or_else(|| short(s)))
-                .unwrap_or_else(|| "upstream".into());
+                .unwrap_or_else(|| "the commits before".into());
             (onto, o.head_name.unwrap_or_else(|| "your commit".into()))
         }
         Some(o) if o.kind == "merge" => (

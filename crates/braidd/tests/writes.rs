@@ -8,7 +8,7 @@ mod common;
 
 use axum::http::StatusCode;
 use common::{Daemon, git_stops};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_binary_conflict_keeps_either_side_or_goes() {
@@ -714,4 +714,67 @@ async fn a_stash_survives_a_rename_that_fails_anywhere() {
     );
     assert_eq!(d.git(&["show", "stash@{0}:src/cart.ts"]), text);
     assert_eq!(d.git(&["log", "-1", "--format=%ct", "stash@{0}"]), when);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebase_can_start_from_the_first_commit() {
+    let d = Daemon::start().await;
+    d.git(&["branch", "at-second"]);
+    d.commit("c.ts", "c", "third");
+    let before = d.tip("main");
+    let plan = d.get("rebase/plan").await;
+    let shas: Vec<&str> = plan["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["sha"].as_str().unwrap())
+        .collect();
+    assert_eq!(shas.len(), 3, "{plan}");
+    let step = |sha: &str, action: &str| json!({ "sha": sha, "action": action });
+    let mut first = step(shas[0], "reword");
+    first["message"] = json!("the very first");
+    let body = |steps: Value| json!({ "root": true, "steps": steps, "autostash": true, "update_refs": true });
+    let subjects = || d.git(&["log", "--format=%s", "main"]);
+    d.ok(
+        "rebase",
+        body(json!([
+            first,
+            step(shas[1], "pick"),
+            step(shas[2], "fixup")
+        ])),
+    )
+    .await;
+    assert_eq!(subjects(), "second\nthe very first");
+    assert_eq!(d.tip("at-second"), d.tip("main"));
+    d.undo("Rebase from the first commit").await;
+    assert_eq!(d.tip("main"), before);
+    assert_eq!(d.tip("at-second"), shas[1]);
+
+    // The first one can go, and the next starts the branch. The second
+    // changes a file the first added, so it stops, and the banner names no
+    // commit it lands on: there is none.
+    d.stops(
+        "rebase",
+        body(json!([
+            step(shas[0], "drop"),
+            step(shas[1], "pick"),
+            step(shas[2], "pick")
+        ])),
+    )
+    .await;
+    let op = d.get("state").await["op"].clone();
+    assert_eq!(
+        (&op["kind"], &op["onto"], &op["label"]),
+        (&json!("rebase"), &Value::Null, &Value::Null)
+    );
+    let sides = d.get("conflict?path=src/cart.ts").await;
+    assert_eq!(
+        (&sides["ours_label"], &sides["theirs_label"]),
+        (&json!("the commits before"), &json!("main"))
+    );
+    d.git(&["add", "src/cart.ts"]);
+    d.ok("op", json!({ "action": "continue" })).await;
+    assert_eq!(subjects(), "third\nsecond");
+    d.undo("Rebase main from the first commit").await;
+    assert_eq!(d.tip("main"), before);
 }

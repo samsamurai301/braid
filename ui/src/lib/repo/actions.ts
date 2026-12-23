@@ -726,13 +726,13 @@ export function rebaseOnto(onto?: string): void {
   });
 }
 
-/** Interactive rebase of the commits after `onto`. */
-export function interactive(onto: string, label?: string): void {
+/** Interactive rebase of the commits after `onto`, or of every one. */
+export function interactive(onto: string | null, label?: string): void {
   if (repo.state?.op) {
     repo.say('Finish or abort the operation in progress first.');
     return;
   }
-  repo.rebase = { onto, label: label ?? short(onto) };
+  repo.rebase = { onto, label: label ?? (onto ? short(onto) : 'the first commit') };
 }
 
 function mainlineField(commits: LogCommit[]): Field[] {
@@ -1013,6 +1013,7 @@ export function actionList(): RepoAction[] {
     { id: 'g:tag', label: 'New tag', hint: 'T', run: () => newTag() },
     { id: 'g:merge', label: `Merge into ${current()}`, hint: 'M', run: () => merge() },
     { id: 'g:rebase', label: `Rebase ${current()} onto…`, hint: 'R', run: () => rebaseOnto() },
+    { id: 'g:edit-all', label: `Edit the commits of ${current()} from the first one`, run: () => interactive(null) },
     { id: 'g:stash', label: 'Stash changes', run: () => stashPush() },
     { id: 'g:undo', label: 'Undo the last git action', hint: '⌘Z', run: () => void repo.undo() },
     { id: 'g:undos', label: 'Show what can be undone', run: () => (repo.panel = { kind: 'undo' }) },

@@ -289,8 +289,7 @@ export function commitMenu(c: LogCommit): MenuItem[] {
       { label: `Rebase ${current()} onto here…`, run: () => act.rebaseOnto(repo.nameOf(c.sha)) },
       { label: 'Edit the commits after this one…', run: () => act.interactive(c.sha, short(c.sha)) },
     );
-    const parent = c.parents[0];
-    if (parent) items.push({ label: 'Edit from this commit on…', run: () => act.interactive(parent, short(parent)) });
+    items.push({ label: 'Edit from this commit on…', run: () => act.interactive(c.parents[0] ?? null) });
   }
   items.push(
     { label: many ? `Cherry-pick ${picked.length} commits onto ${current()}…` : `Cherry-pick onto ${current()}…`, run: () => act.cherryPick(picked) },

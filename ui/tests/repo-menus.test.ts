@@ -2,7 +2,7 @@
 // each test goes from the menu item to the request braidd gets.
 import { describe, expect, it, vi } from 'vitest';
 import { actionList } from '../src/lib/repo/actions.ts';
-import { branchesMenu, branchMenu, pickedMenu, remoteBranchMenu } from '../src/lib/repo/menus.ts';
+import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu } from '../src/lib/repo/menus.ts';
 import { pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../src/lib/repo/pick.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
@@ -201,6 +201,18 @@ describe('undo', () => {
     actionList().find((a) => a.label === 'Show what can be undone')?.run();
     expect(repo.panel).toEqual({ kind: 'undo' });
     expect(actionList().map((a) => a.label)).toContain('Undo the last git action');
+  });
+});
+
+describe('a commit’s menu', () => {
+  const commit = (sha: string, parents: string[]) => ({ sha, parents, author: 'A', email: 'a@x', time: 0, subject: sha, refs: [], ai: false });
+
+  it('edits from any commit on, the first one too', () => {
+    client.show({ log: [commit('b2b2b2b2', ['a1a1a1a1']), commit('a1a1a1a1', [])] });
+    client.pick(commitMenu(commit('b2b2b2b2', ['a1a1a1a1'])), 'Edit from this commit on…');
+    expect(repo.rebase).toEqual({ onto: 'a1a1a1a1', label: 'a1a1a1a' });
+    client.pick(commitMenu(commit('a1a1a1a1', [])), 'Edit from this commit on…');
+    expect(repo.rebase).toEqual({ onto: null, label: 'the first commit' });
   });
 });
 

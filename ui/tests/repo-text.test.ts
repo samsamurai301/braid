@@ -53,6 +53,10 @@ describe('words', () => {
       op: { kind: 'rebase', step: 3, total: 7, head_name: 'feat/x', onto: 'abc1234', label: 'main', message: null },
     });
     expect(opSentence(rebasing)).toBe('Rebasing feat/x onto main, step 3 of 7.');
+    const root = state({
+      op: { kind: 'rebase', step: 1, total: 7, head_name: 'main', onto: null, label: null, message: null },
+    });
+    expect(opSentence(root)).toBe('Rebasing main from the first commit, step 1 of 7.');
     expect(opSentence(state())).toBe('');
   });
 

@@ -61,8 +61,8 @@ pub struct OpState {
     pub total: Option<u32>,
     /// The branch being rebased.
     pub head_name: Option<String>,
-    /// Rebase: the commit it replays onto; merge, cherry-pick, revert: the
-    /// incoming commit.
+    /// Rebase: the commit it replays onto, None from the first commit;
+    /// merge, cherry-pick, revert: the incoming commit.
     pub onto: Option<String>,
     /// The name of what comes in, or what a rebase replays onto, when a
     /// branch is there or git recorded one.
@@ -129,8 +129,11 @@ impl Repo {
                 (get("next"), get("last"))
             };
             let head_name = get("head-name").map(|h| short_ref(&h));
-            let label = match get("onto") {
-                Some(onto) => self.branch_at(&onto)?,
+            // From the first commit: git replays onto an empty commit of
+            // its own, which says nothing to anyone.
+            let onto = get("onto").filter(|o| get("squash-onto").as_ref() != Some(o));
+            let label = match &onto {
+                Some(onto) => self.branch_at(onto)?,
                 None => None,
             };
             return Ok(Some(OpState {
@@ -138,7 +141,7 @@ impl Repo {
                 step: step.and_then(|s| s.parse().ok()),
                 total: total.and_then(|s| s.parse().ok()),
                 head_name,
-                onto: get("onto"),
+                onto,
                 label,
                 message,
             }));

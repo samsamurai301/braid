@@ -198,7 +198,8 @@ export class RepoApi {
   conflict(path: string): Promise<Conflict> {
     return this.get('conflict', { path });
   }
-  rebasePlan(onto: string): Promise<RebasePlan> {
+  /** The commits a rebase onto `onto` replays, or every one with null. */
+  rebasePlan(onto: string | null): Promise<RebasePlan> {
     return this.get('rebase/plan', { onto });
   }
   undoList(): Promise<UndoEntry[]> {
