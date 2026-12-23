@@ -879,9 +879,12 @@ pub async fn reset(
         Some("hard") => ResetMode::Hard,
         _ => ResetMode::Mixed,
     };
-    let plan = Plan::Head {
-        soft: false,
-        snapshot: mode == ResetMode::Hard,
+    let plan = match mode {
+        ResetMode::Mixed => Plan::Unstage,
+        _ => Plan::Head {
+            soft: mode == ResetMode::Soft,
+            snapshot: mode == ResetMode::Hard,
+        },
     };
     let title = format!("Reset to {}", b.to);
     run_write(app, t, w(title, "git reset", plan), move |r, live| {

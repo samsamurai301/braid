@@ -1175,3 +1175,54 @@ async fn a_bisect_shows_its_marks_and_what_it_found() {
     let (status, _) = d.post("bisect", json!({ "action": "explode" })).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_keeps_what_its_kind_keeps_and_is_undone() {
+    let d = Daemon::start().await;
+    let old = d.commit("n.txt", "one\n", "one");
+    let tip = d.commit("n.txt", "two\n", "two");
+    // Work on top: one file staged, one in part, one not.
+    d.write("staged.txt", "s\n");
+    d.write("part.txt", "staged\n");
+    d.git(&["add", "staged.txt", "part.txt"]);
+    d.write("part.txt", "staged\nand not\n");
+    d.write("src/cart.ts", "loose\n");
+    let before = d.dirt();
+    for (mode, after) in [
+        (
+            "soft",
+            "M  n.txt\nAM part.txt\n M src/cart.ts\nA  staged.txt",
+        ),
+        (
+            "mixed",
+            "M n.txt\n M src/cart.ts\n?? part.txt\n?? staged.txt",
+        ),
+        ("hard", ""),
+    ] {
+        d.ok("reset", json!({ "to": old, "mode": mode })).await;
+        assert_eq!(d.tip("main"), old, "{mode}");
+        assert_eq!(d.dirt(), after, "{mode}");
+        assert_eq!(
+            d.read("n.txt"),
+            if mode == "hard" { "one\n" } else { "two\n" }
+        );
+        d.undo(&format!("Reset to {old}")).await;
+        assert_eq!(
+            (d.tip("main"), d.dirt()),
+            (tip.clone(), before.clone()),
+            "{mode}"
+        );
+        assert_eq!(d.read("src/cart.ts"), "loose\n", "{mode}");
+        assert_eq!(d.git(&["show", ":part.txt"]), "staged", "{mode}");
+        assert_eq!(d.read("part.txt"), "staged\nand not\n", "{mode}");
+    }
+    // Something was staged since: undoing would throw that away.
+    d.ok("reset", json!({ "to": old, "mode": "mixed" })).await;
+    d.git(&["add", "src/cart.ts"]);
+    let list = d.get("undo").await;
+    assert_eq!(list[0]["available"], false, "{list}");
+    let (status, _) = d
+        .post("reset", json!({ "to": "nope", "mode": "soft" }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

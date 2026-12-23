@@ -41,14 +41,30 @@ impl Repo {
     /// The working copy now, new files left out.
     pub fn work_trees(&self) -> Result<WorkTrees> {
         let index = self.index_of_disk()?;
-        let entries = self.run(&["ls-files", "-s", "-z"])?;
+        let (staged, mark) = self.staged()?;
         Ok(WorkTrees {
             disk: self.on_index(&index, &["write-tree"], None)?.out(),
-            staged: self
-                .run_ok(&["write-tree"])?
-                .map(|o| String::from_utf8_lossy(&o).trim().to_string()),
-            mark: crate::diff::fnv(&String::from_utf8_lossy(&entries)),
+            staged,
+            mark,
         })
+    }
+
+    /// What's staged, as [`WorkTrees`] has it: its tree and its mark.
+    pub fn staged(&self) -> Result<(Option<String>, String)> {
+        let entries = self.run(&["ls-files", "-s", "-z"])?;
+        let tree = self.run_ok(&["write-tree"])?;
+        Ok((
+            tree.map(|o| String::from_utf8_lossy(&o).trim().to_string()),
+            crate::diff::fnv(&String::from_utf8_lossy(&entries)),
+        ))
+    }
+
+    /// Stages a tree in place of what's staged. No file changes.
+    pub fn restage(&self, tree: &str, live: Live<'_>) -> Result<()> {
+        self.exec_checked(&["read-tree", tree], live)?;
+        // Not an error when files differ from what's staged: they may.
+        self.exec(&["update-index", "-q", "--refresh"], Exec::default())?;
+        Ok(())
     }
 
     /// Points HEAD at a branch, or at a commit without one, and leaves the
@@ -131,10 +147,7 @@ impl Repo {
         let now = self.on_index(&index, &["write-tree"], None)?.out();
         // The files first: this checks every one before it writes any.
         self.on_index(&index, &["read-tree", "-m", "-u", &now, &to.disk], None)?;
-        self.exec_checked(&["read-tree", staged], live)?;
-        // Not an error when files differ from what's staged: they may.
-        self.exec(&["update-index", "-q", "--refresh"], Exec::default())?;
-        Ok(())
+        self.restage(staged, live)
     }
 
     /// The new files: not tracked, not ignored. Other repos inside this one

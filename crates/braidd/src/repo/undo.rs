@@ -43,6 +43,8 @@ pub enum Plan {
         soft: bool,
         snapshot: bool,
     },
+    /// The checked-out branch moves and what's staged with it, but no file.
+    Unstage,
     /// The checked-out branch moves, and other branches may move with it.
     Rebase,
     /// These full refs move, are made or are deleted.
@@ -96,6 +98,8 @@ pub struct Before {
     stashes: Vec<(String, String)>,
     config: Config,
     work: Option<WorkTrees>,
+    /// The tree of what's staged.
+    staged: Option<String>,
     /// New files: their names, and their content when the write may take
     /// them.
     untracked: Vec<String>,
@@ -118,6 +122,10 @@ pub enum Action {
         /// Other branches that moved with it.
         #[serde(default)]
         refs: Vec<Moved>,
+        /// What was staged, and the mark of what is since, when no file
+        /// changed.
+        #[serde(default)]
+        index: Option<(String, String)>,
     },
     Refs {
         refs: Vec<Moved>,
@@ -232,6 +240,7 @@ pub fn before(repo: &Repo, plan: &Plan) -> braid_git::Result<Before> {
                 let _ = repo.update_ref(&name, Some(s), None, "braid undo snapshot");
             }
         }
+        Plan::Unstage => b.staged = repo.staged().ok().and_then(|(tree, _)| tree),
         Plan::Rebase => {
             b.refs = repo
                 .branches_in_head()
@@ -399,6 +408,7 @@ fn finished(repo: &Repo, start: &OpStart) -> Option<(String, Action)> {
             soft: false,
             snapshot: None,
             refs,
+            index: None,
         },
     ))
 }
@@ -438,6 +448,20 @@ fn after(repo: &Repo, plan: &Plan, b: Before) -> Option<Action> {
                 soft: matches!(plan, Plan::Head { soft: true, .. }),
                 snapshot: b.snapshot,
                 refs,
+                index: None,
+            })
+        }
+        Plan::Unstage => {
+            let (from, to, was) = (b.sha?, head.sha?, b.staged?);
+            let (now, mark) = repo.staged().ok()?;
+            (from != to || now.as_ref() != Some(&was)).then_some(Action::Head {
+                branch: head.branch,
+                from,
+                to,
+                soft: false,
+                snapshot: None,
+                refs: Vec::new(),
+                index: Some((was, mark)),
             })
         }
         Plan::Refs(_) => {
@@ -681,9 +705,11 @@ fn needs(action: &Action) -> Vec<&str> {
             from,
             snapshot,
             refs,
+            index,
             ..
         } => std::iter::once(from.as_str())
             .chain(snapshot.as_deref())
+            .chain(index.as_ref().map(|(tree, _)| tree.as_str()))
             .chain(old(refs))
             .collect(),
         Action::Refs { refs, .. } => old(refs).collect(),
@@ -806,8 +832,19 @@ impl<'a> Now<'a> {
         let (repo, head) = (self.repo, &self.head);
         match action {
             Action::Head {
-                branch, to, refs, ..
-            } => head.branch == *branch && head.sha.as_deref() == Some(to) && self.refs_are(refs),
+                branch,
+                to,
+                refs,
+                index,
+                ..
+            } => {
+                head.branch == *branch
+                    && head.sha.as_deref() == Some(to)
+                    && self.refs_are(refs)
+                    && index
+                        .as_ref()
+                        .is_none_or(|(_, mark)| repo.staged().is_ok_and(|(_, now)| now == *mark))
+            }
             Action::Refs { refs, config } => self.refs_are(refs) && self.config_is(config),
             Action::Rename { from, to } => {
                 repo.local_branch_exists(to).unwrap_or(false)
@@ -889,11 +926,15 @@ pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> 
             soft,
             snapshot,
             refs,
+            index,
             ..
         } => {
-            if *soft {
+            if *soft || index.is_some() {
                 repo.reset(from, braid_git::ops::ResetMode::Soft, live)
                     .map_err(fail)?;
+                if let Some((tree, _)) = index {
+                    repo.restage(tree, live).map_err(fail)?;
+                }
             } else {
                 repo.reset_keep(from, live).map_err(fail)?;
             }
