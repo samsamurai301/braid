@@ -56,4 +56,22 @@ describe('picking several changed files', () => {
     expect(repo.dialog?.fields.map((f) => f.id)).toEqual(['message', 'untracked', 'keep_index']);
     expect(render(ChangesView).body).toContain('Stash all…');
   });
+
+  it('lets a commit wait for what is being staged, and for the list to show it', async () => {
+    const order: string[] = [];
+    let staged = (): void => {};
+    vi.spyOn(repo, 'refresh').mockImplementation(() => {
+      order.push('list read');
+      return Promise.resolve();
+    });
+    await repo.idle();
+    repo.api = { post: () => new Promise((done) => (staged = () => (order.push('staged'), done({ ok: true, conflicts: [] })))) } as unknown as RepoApi;
+    void repo.write('Stage all', 'stage', { paths: [], all: true });
+    const waited = repo.idle().then(() => order.push('idle'));
+    await Promise.resolve();
+    expect(order).toEqual([]);
+    staged();
+    await waited;
+    expect(order).toEqual(['staged', 'list read', 'idle']);
+  });
 });

@@ -163,6 +163,8 @@ class RepoStore {
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private pulseTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The newest thing started, until the view shows what it did. */
+  private going: Promise<unknown> = Promise.resolve();
   /** The repo whose first load is done. */
   private loaded = '';
   private seq = 0;
@@ -414,7 +416,22 @@ class RepoStore {
 
   /** Runs something braidd does as an activity, under an ID `cancel` can
    * name; null when it failed or was cancelled. */
-  async run<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {
+  run<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {
+    const going = this.start(title, work);
+    this.going = going;
+    return going;
+  }
+
+  /** Waits for what is running now, and for the view to show it. */
+  async idle(): Promise<void> {
+    let seen: Promise<unknown>;
+    do {
+      seen = this.going;
+      await seen;
+    } while (seen !== this.going);
+  }
+
+  private async start<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {
     const id = newActivity();
     this.busy = title;
     this.running = id;
