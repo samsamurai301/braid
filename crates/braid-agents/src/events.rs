@@ -4,7 +4,7 @@
 //! contents and tool output are never stored.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -41,9 +41,13 @@ pub struct Logged {
     /// What the tool ran, fetched or called, redacted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Relative to the session's cwd where possible.
+    /// Relative to `cwd` where possible.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Where the agent was then, when there are files: it can move on, and
+    /// their names stay behind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     #[serde(skip_serializing_if = "is_zero")]
     pub inserted: usize,
     #[serde(skip_serializing_if = "is_zero")]
@@ -85,6 +89,23 @@ impl Logged {
         }
     }
 
+    /// The whole path of a file this event names. `cwd` is where the
+    /// session is now, for events logged without theirs.
+    pub fn full(&self, path: &str, cwd: &Path) -> PathBuf {
+        let mut out = self.cwd.as_ref().map_or(cwd, Path::new).to_path_buf();
+        for c in Path::new(path).components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                // An absolute path's root replaces all of it.
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
     pub fn from_event(e: &HookEvent) -> Logged {
         let rel = |p: &PathBuf| p.strip_prefix(&e.cwd).unwrap_or(p).display().to_string();
         Logged {
@@ -93,6 +114,7 @@ impl Logged {
             call: e.call.clone(),
             detail: e.detail.clone(),
             files: e.files.iter().map(rel).collect(),
+            cwd: (!e.files.is_empty() || !e.edits.is_empty()).then(|| e.cwd.display().to_string()),
             inserted: e.edits.iter().map(|x| x.inserted.len()).sum(),
             removed: e.edits.iter().map(|x| x.removed.len()).sum(),
             each: match e.edits.as_slice() {
@@ -614,6 +636,11 @@ mod tests {
         log.append(&e, 5).unwrap();
         let got = log.recent(10).unwrap();
         assert_eq!(got[0].3.files, vec!["src/a.ts"]);
+        // Wherever the session is by now, it is still the same file.
+        let full = |path: &str| got[0].3.full(path, Path::new("/w/packages/ui"));
+        assert_eq!(full("src/a.ts"), Path::new("/w/src/a.ts"));
+        assert_eq!(full("../b.ts"), Path::new("/b.ts"));
+        assert_eq!(full("/etc/hosts"), Path::new("/etc/hosts"));
         assert_eq!(got[0].3.inserted, 1);
         let raw: String = log
             .conn

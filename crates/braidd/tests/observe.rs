@@ -49,24 +49,32 @@ impl Lab {
     }
 
     async fn start_with(prep: impl FnOnce(&Path)) -> Lab {
+        Self::start_beside(&[], prep).await
+    }
+
+    /// With more repos next to `web`.
+    async fn start_beside(more: &[&str], prep: impl FnOnce(&Path)) -> Lab {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let home = base.join("home");
         let root = base.join("acme");
         let web = root.join("web");
-        std::fs::create_dir_all(web.join("src")).unwrap();
-        git(&web, &["init", "-q", "-b", "main"]);
-        for (k, v) in [
-            ("user.name", "Test"),
-            ("user.email", "test@example.com"),
-            ("commit.gpgsign", "false"),
-            ("core.hooksPath", "/dev/null"),
-        ] {
-            git(&web, &["config", k, v]);
+        for name in ["web"].iter().chain(more) {
+            let dir = root.join(name);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            for (k, v) in [
+                ("user.name", "Test"),
+                ("user.email", "test@example.com"),
+                ("commit.gpgsign", "false"),
+                ("core.hooksPath", "/dev/null"),
+            ] {
+                git(&dir, &["config", k, v]);
+            }
+            std::fs::write(dir.join("src/cart.ts"), "a\nb\nc\n").unwrap();
+            git(&dir, &["add", "-A"]);
+            git(&dir, &["commit", "-qm", "first"]);
         }
-        std::fs::write(web.join("src/cart.ts"), "a\nb\nc\n").unwrap();
-        git(&web, &["add", "-A"]);
-        git(&web, &["commit", "-qm", "first"]);
         braid_ws::init_workspace(&root, 4, &home).unwrap();
         prep(&home);
         let token = braidd::token::load_or_create(&home).unwrap();
@@ -84,7 +92,15 @@ impl Lab {
         };
         let list = lab.get("/v1/workspaces").await;
         lab.ws = list[0]["id"].as_str().unwrap().to_string();
-        lab.repo = list[0]["repos"][0]["id"].as_str().unwrap().to_string();
+        lab.repo = list[0]["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "web")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         lab
     }
 
@@ -232,6 +248,21 @@ impl Lab {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("never got there; last: {last:#}");
+    }
+
+    /// Another braidd on the same home, and the heat it starts with.
+    async fn restart(&self) -> (Arc<braidd::AppState>, Vec<braid_stream::WireHeat>) {
+        let app = Arc::new(braidd::AppState::new(
+            self.base.join("home"),
+            self.token.clone(),
+            PORT,
+            false,
+        ));
+        app.load_registry().await;
+        let mut heat = app.agents.edits.changed.subscribe();
+        app.agents.start(app.clone());
+        let nodes = heat.recv().await.unwrap().nodes.to_vec();
+        (app, nodes)
     }
 
     async fn commit(&self, message: &str) -> String {
@@ -603,20 +634,74 @@ async fn the_lens_knows_where_agents_wrote_and_when() {
     }
 
     // It survives a restart of braidd: the log has it all.
-    let app = Arc::new(braidd::AppState::new(
-        lab.base.join("home"),
-        lab.token.clone(),
-        PORT,
-        false,
-    ));
-    app.load_registry().await;
-    let mut heat = app.agents.edits.changed.subscribe();
-    app.agents.start(app.clone());
-    let again = heat.recv().await.unwrap();
+    let (_, again) = lab.restart().await;
     let sum = |n: &[braid_stream::WireHeat]| {
         let mut v: Vec<_> = n.iter().map(|h| (h.id.clone(), h.at, h.added)).collect();
         v.sort();
         v
     };
-    assert_eq!(sum(&again.nodes), sum(&told.nodes));
+    assert_eq!(sum(&again), sum(&told.nodes));
+}
+
+/// An agent that moves between folders and repos: its files and commits
+/// stay where they were, on its page and after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_stays_where_it_was_done_when_the_agent_moves() {
+    let lab = Lab::start_beside(&["api"], |_| {}).await;
+    let api = lab.web.with_file_name("api");
+    lab.hook("m", "UserPromptSubmit", json!({})).await;
+    lab.write("m", "1", "src/pay.ts", "one\ntwo\n").await;
+    let sha = lab.commit("Add pay").await;
+    let src = api.join("src");
+    lab.write_in(&src, "m", "2", "cart.ts", "x\n").await;
+    // Outside the folder it is in, by either kind of name.
+    lab.write_in(&src, "m", "3", "../../web/README.md", "hi\n")
+        .await;
+    let secret = lab.base.join("elsewhere.txt");
+    lab.write_in(&src, "m", "4", secret.to_str().unwrap(), "x\n")
+        .await;
+    let v = lab
+        .until("m", |v| v["files"].as_array().is_some_and(|f| f.len() == 4))
+        .await;
+    let files: Vec<_> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["repo_name"].as_str(), f["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (None, secret.to_str().unwrap()),
+            (Some("web"), "README.md"),
+            (Some("api"), "src/cart.ts"),
+            (Some("web"), "src/pay.ts"),
+        ]
+    );
+    assert_eq!(v["files"][3]["repo"], lab.repo.as_str());
+
+    let id = v["session"]["id"].as_str().unwrap();
+    let t = lab.get(&format!("/v1/sessions/{id}/timeline")).await;
+    let steps = t["turns"][0]["steps"].as_array().unwrap();
+    let commit = steps.iter().find(|s| s["kind"] == "commit").unwrap();
+    assert_eq!(commit["sha"], sha.as_str());
+    assert_eq!(commit["repo"], lab.repo.as_str());
+
+    let (app, _) = lab.restart().await;
+    let mut wrote: Vec<_> = app
+        .agents
+        .edits
+        .by_file(&lab.ws, 0)
+        .into_keys()
+        .map(|(_, checkout, path)| (checkout, path))
+        .collect();
+    wrote.sort();
+    assert_eq!(
+        wrote,
+        [
+            (api, "src/cart.ts".to_string()),
+            (lab.web.clone(), "README.md".to_string()),
+            (lab.web.clone(), "src/pay.ts".to_string()),
+        ]
+    );
 }

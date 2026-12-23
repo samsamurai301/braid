@@ -349,7 +349,7 @@ impl Worker {
                 .map(|s| (s.id.clone(), s.cwd.clone()));
             let Some((id, cwd)) = found else { continue };
             for (path, added, removed) in what.edits() {
-                self.wrote((agent, &id), &cwd.join(path), at, (added, removed));
+                self.wrote((agent, &id), &what.full(path, &cwd), at, (added, removed));
             }
         }
     }

@@ -10,6 +10,8 @@ use axum::Json;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use braid_agents::capture::canonical_file;
+use braid_agents::events::LoggedRow;
 use braid_agents::timeline::{self, Step, StepKind};
 use braid_agents::usage::Total;
 use braid_agents::{EventLog, Session, State as Doing};
@@ -119,14 +121,19 @@ fn find(
     Ok((s, p))
 }
 
+/// Where Braid puts a repo's worktrees.
+fn beside(root: &Path) -> PathBuf {
+    let mut out = root.to_path_buf().into_os_string();
+    out.push(".worktrees");
+    PathBuf::from(out)
+}
+
 /// Where a finished session worked, from its folder's path: its worktree
 /// may be long gone.
 fn placed_by_path(handles: &[Arc<WsHandle>], cwd: &Path) -> Placement {
     let mut best: Option<(usize, Placement)> = None;
     for h in homes(handles) {
-        let mut beside = h.root.clone().into_os_string();
-        beside.push(".worktrees");
-        let beside = PathBuf::from(beside);
+        let beside = beside(&h.root);
         let (root, worktree) = if cwd.starts_with(&h.root) {
             (h.root.clone(), None)
         } else if let Ok(rest) = cwd.strip_prefix(&beside) {
@@ -208,6 +215,69 @@ fn commits_of(app: &AppState, homes: &[Home], key: &str) -> Vec<SessionCommit> {
     out
 }
 
+/// A file a session wrote.
+#[derive(Serialize)]
+struct SessionFile {
+    /// Within its repo when it is in one, whichever checkout it was.
+    path: String,
+    repo: Option<String>,
+    repo_name: Option<String>,
+    added: u64,
+    removed: u64,
+    edits: u32,
+    last: i64,
+}
+
+fn files_of(app: &AppState, homes: &[Home], cwd: &Path, rows: &[LoggedRow]) -> Vec<SessionFile> {
+    let mut roots: Vec<(PathBuf, &Home)> = Vec::new();
+    for h in homes {
+        roots.push((canonical_file(&h.root), h));
+        let id = h.repo.to_string();
+        for w in app.worktrees.list(&h.ws) {
+            if w.repo == id {
+                roots.push((canonical_file(Path::new(&w.path)), h));
+            }
+        }
+    }
+    let within = |file: &Path| {
+        let known = roots
+            .iter()
+            .filter_map(|(root, h)| {
+                Some((root.components().count(), file.strip_prefix(root).ok()?, *h))
+            })
+            .max_by_key(|(depth, ..)| *depth)
+            .map(|(_, rest, h)| (rest.to_path_buf(), h));
+        // Its worktree may be long gone.
+        known.or_else(|| {
+            homes.iter().find_map(|h| {
+                let mut rest = file.strip_prefix(beside(&h.root)).ok()?.components();
+                rest.next();
+                Some((rest.as_path().to_path_buf(), h))
+            })
+        })
+    };
+    timeline::files(rows, cwd)
+        .into_iter()
+        .map(|f| {
+            let full = canonical_file(&f.path);
+            let found = within(&full);
+            let path = match &found {
+                Some((rest, _)) => rest,
+                None => f.path.strip_prefix(cwd).unwrap_or(&f.path),
+            };
+            SessionFile {
+                path: path.display().to_string(),
+                repo: found.as_ref().map(|(_, h)| h.repo.to_string()),
+                repo_name: found.as_ref().map(|(_, h)| h.name.clone()),
+                added: f.added,
+                removed: f.removed,
+                edits: f.edits,
+                last: f.last,
+            }
+        })
+        .collect()
+}
+
 /// A session with lines in a commit, for the commit's details.
 #[derive(Serialize)]
 pub struct CommitSession {
@@ -260,6 +330,7 @@ pub async fn detail(State(app): State<Arc<AppState>>, UrlPath(id): UrlPath<Strin
             .filter(|h| place.ws.as_ref().is_none_or(|ws| *ws == h.ws))
             .collect();
         let commits = commits_of(&app, &near, &s.key);
+        let files = files_of(&app, &near, &s.cwd, &rows);
         let pending = lock(&app.agents.ledger)
             .as_ref()
             .and_then(|l| l.uncommitted(&s.key).ok())
@@ -286,7 +357,7 @@ pub async fn detail(State(app): State<Arc<AppState>>, UrlPath(id): UrlPath<Strin
                 .into_iter()
                 .map(|(model, t)| ModelUse { model, usage: wire_usage(&t) })
                 .collect::<Vec<_>>(),
-            "files": timeline::files(&rows),
+            "files": files,
             "commits": commits,
             "outcome": {
                 "written": s.added,
@@ -378,6 +449,7 @@ pub async fn timeline(
                         added: c.lines + c.mixed,
                         removed: 0,
                         sha: Some(c.sha),
+                        repo: Some(c.repo),
                     },
                 );
             }

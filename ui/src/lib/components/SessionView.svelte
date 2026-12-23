@@ -39,6 +39,7 @@
     took,
     turnLines,
     type SessionDetail,
+    type SessionFile,
     type Step,
     type StepKind,
     type Turn,
@@ -157,30 +158,14 @@
     }
   }
 
-  /** Where the repo's own path starts for a file this agent named: it
-   * names them from the folder it worked in. */
-  function inRepo(path: string): string {
-    const s = session;
-    const repo = app.workspace?.repos.find((r) => r.id === s?.repo);
-    if (!s || !repo || !app.workspace) return path;
-    const top = s.worktree
-      ? app.worktrees.find((w) => w.repo === repo.id && w.name === s.worktree)?.path
-      : repo.path === '.'
-        ? app.workspace.root
-        : `${app.workspace.root}/${repo.path}`;
-    const from = top && s.cwd.startsWith(`${top}/`) ? s.cwd.slice(top.length + 1).split('/') : [];
-    for (const p of path.split('/')) {
-      if (p === '..') from.pop();
-      else if (p !== '.') from.push(p);
-    }
-    return from.join('/');
-  }
-
-  async function show(path: string): Promise<void> {
+  async function show(f: SessionFile): Promise<void> {
     note = null;
-    const repo = session?.repo;
+    if (!f.repo) {
+      note = `${f.path} isn’t in a repo of this workspace.`;
+      return;
+    }
     try {
-      if (!repo || !(await app.flyToPath(repo, inRepo(path)))) note = `${path} isn’t on the map: it’s gone, or only its worktree has it.`;
+      if (!(await app.flyToPath(f.repo, f.path))) note = `${f.path} isn’t on the map: it’s gone, or only its worktree has it.`;
     } catch (e) {
       note = failure(e);
     }
@@ -374,9 +359,9 @@
                           <div class="say" title={full(s.at)}>
                             <span>
                               {w.say}
-                              {#if s.kind === 'commit' && s.sha && session.repo}
-                                {@const sha = s.sha}
-                                <button class="sha" onclick={() => session?.repo && app.openCommit(session.repo, sha)}>{w.code}</button>
+                              {#if s.kind === 'commit' && s.sha && s.repo}
+                                {@const { repo, sha } = s as { repo: string; sha: string }}
+                                <button class="sha" onclick={() => app.openCommit(repo, sha)}>{w.code}</button>
                               {:else if w.code}<code>{w.code}</code>{/if}{w.rest}
                             </span>
                             {#if s.files.length > 1}
@@ -410,15 +395,15 @@
             <p class="msg">It hasn’t written to a file.</p>
           {:else}
             <ul class="rows">
-              {#each detail.files as f (f.path)}
+              {#each detail.files as f (`${f.repo}/${f.path}`)}
                 <li>
-                  <button class="row" title="Show {f.path} on the map" onclick={() => show(f.path)}>
+                  <button class="row" title="Show {f.path} on the map" onclick={() => show(f)}>
                     <code>{f.path}</code>
                     <span class="right">
                       {#if f.added}<span class="bd-add">+{formatNumber(f.added)}</span>{/if}
                       {#if f.removed}<span class="bd-del">−{formatNumber(f.removed)}</span>{/if}
                     </span>
-                    <span class="sub">{formatCount(f.edits, 'edit')}, last {ago(f.last / 1000, now / 1000)}</span>
+                    <span class="sub">{f.repo_name && f.repo !== session.repo ? `${f.repo_name} · ` : ''}{formatCount(f.edits, 'edit')}, last {ago(f.last / 1000, now / 1000)}</span>
                   </button>
                 </li>
               {/each}

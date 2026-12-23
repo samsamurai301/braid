@@ -24,7 +24,9 @@ export interface Step {
   text: string | null;
   added: number;
   removed: number;
+  /** A commit, and the repo it's in: a session can work in several. */
   sha?: string;
+  repo?: string;
 }
 
 export interface Turn {
@@ -57,6 +59,17 @@ export interface SessionCommit {
   at: number;
 }
 
+export interface SessionFile {
+  /** Within its repo when it is in one, whichever checkout it was. */
+  path: string;
+  repo: string | null;
+  repo_name: string | null;
+  added: number;
+  removed: number;
+  edits: number;
+  last: number;
+}
+
 export interface SessionDetail {
   session: Session;
   ws: string | null;
@@ -65,7 +78,7 @@ export interface SessionDetail {
   /** The day the list prices were read. */
   prices_read: string;
   models: (Usage & { model: string })[];
-  files: { path: string; added: number; removed: number; edits: number; last: number }[];
+  files: SessionFile[];
   commits: SessionCommit[];
   outcome: { written: number; committed: number; changed: number; pending: number };
 }

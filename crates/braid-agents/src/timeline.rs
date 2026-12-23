@@ -4,6 +4,9 @@
 //! Everything comes from the redacted event log, so there are no prompts,
 //! no file contents and no output here to leak.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
 use serde::Serialize;
 
 use crate::ToolCall;
@@ -47,8 +50,11 @@ pub struct Step {
     pub text: Option<String>,
     pub added: u64,
     pub removed: u64,
+    /// The commit, and the repo it's in: a session can work in several.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -110,6 +116,7 @@ impl Building {
             added: 0,
             removed: 0,
             sha: None,
+            repo: None,
         });
         self.turn.steps.len() - 1
     }
@@ -278,10 +285,10 @@ pub fn turns(rows: &[LoggedRow], over: Option<i64>) -> Vec<Turn> {
 }
 
 /// What a session did to one file, over its whole log.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileWork {
-    /// Relative to where the agent worked.
-    pub path: String,
+    /// The whole path: the agent may have worked in several folders.
+    pub path: PathBuf,
     pub added: u64,
     pub removed: u64,
     pub edits: u32,
@@ -289,13 +296,14 @@ pub struct FileWork {
     pub last: i64,
 }
 
-/// The files a session edited, the last one first.
-pub fn files(rows: &[LoggedRow]) -> Vec<FileWork> {
-    let mut by: std::collections::HashMap<&str, FileWork> = std::collections::HashMap::new();
+/// The files a session edited, the last one first. `cwd` is where it is now.
+pub fn files(rows: &[LoggedRow], cwd: &Path) -> Vec<FileWork> {
+    let mut by: HashMap<PathBuf, FileWork> = HashMap::new();
     for r in rows.iter().filter(|r| r.what.kind == "tool_end") {
         for (path, added, removed) in r.what.edits() {
-            let f = by.entry(path).or_insert_with(|| FileWork {
-                path: path.to_string(),
+            let path = r.what.full(path, cwd);
+            let f = by.entry(path.clone()).or_insert_with(|| FileWork {
+                path,
                 added: 0,
                 removed: 0,
                 edits: 0,
@@ -572,14 +580,18 @@ mod tests {
                 removed,
             })
             .into();
-        let l = log.call(3, 4, "Edit", "e", "b.ts");
-        l.inserted = 1;
+        // By another name, from another folder.
+        let l = log.call(3, 4, "Edit", "e", "../b.ts");
+        (l.inserted, l.cwd) = (1, Some("/w/src".into()));
         log.call(5, 6, "Read", "r", "c.ts");
-        let f: Vec<_> = files(&log.0)
+        let f: Vec<_> = files(&log.0, Path::new("/w"))
             .into_iter()
             .map(|f| (f.path, f.added, f.removed, f.edits))
             .collect();
-        assert_eq!(f, [("b.ts".into(), 3, 0, 2), ("a.ts".into(), 5, 1, 1)]);
+        assert_eq!(
+            f,
+            [("/w/b.ts".into(), 3, 0, 2), ("/w/a.ts".into(), 5, 1, 1)]
+        );
     }
 
     #[test]
