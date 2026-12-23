@@ -282,25 +282,40 @@ export function deleteBranches(names: string[]): void {
     repo.say('You can’t delete the branch you’re on. Check out another one first.');
     return;
   }
-  const what = names.length === 1 ? names[0] : plural(names.length, 'branch', 'branches');
-  repo.confirm(
-    names.length === 1 ? `Delete ${names[0]}` : `Delete ${what}`,
-    `Delete ${what} from this repo? Remote branches stay. Braid can undo this.`,
-    `Delete ${what}`,
-    async () => {
-      const r = await repo.write('Delete branch', 'branch/delete', { names, force: false }, `Deleted ${what}.`);
-      if (!r && /not fully merged|not merged/i.test(repo.problem?.message ?? '')) {
-        const why = repo.problem?.message ?? '';
-        repo.problem = null;
-        repo.confirm(
-          'Delete unmerged work',
-          `${why} Delete ${what} anyway? Its commits stay in the reflog for a while, and Braid can undo this.`,
-          'Delete anyway',
-          () => repo.write('Delete branch', 'branch/delete', { names, force: true }, `Deleted ${what}.`),
-        );
-      }
+  const what = branchCount(names);
+  repo.confirm(`Delete ${what}`, `Delete ${what} from this repo? Remote branches stay. Braid can undo this.`, `Delete ${what}`, () => deleteNamed(names));
+}
+
+/** One branch by name, more as a count. */
+const branchCount = (names: string[]): string => (names.length === 1 ? (names[0] ?? '') : plural(names.length, 'branch', 'branches'));
+
+/** Deletes branches. braidd deletes none when some have commits no other
+ * branch has: then this asks which of those to delete anyway. */
+export async function deleteNamed(names: string[]): Promise<void> {
+  const del = (list: string[], force: boolean): Promise<unknown> =>
+    repo.write('Delete branches', 'branch/delete', { names: list, force }, `Deleted ${branchCount(list)}.`);
+  await del(names, false);
+  const lost = repo.problem?.unmerged;
+  if (!lost?.length) return;
+  repo.problem = null;
+  const has = (u: { name: string; commits: number }): string => `${u.name} has ${plural(u.commits, 'commit')} that no other branch has`;
+  if (names.length === 1 && lost[0]) {
+    repo.confirm('Delete unmerged work', `${has(lost[0])}. Delete it anyway? Braid can undo this.`, `Delete ${names[0]}`, () => del(names, true));
+    return;
+  }
+  const chosen = (v: Values): string[] => names.filter((n) => !lost.some((u) => u.name === n) || b(v, `b:${n}`));
+  repo.ask({
+    title: 'Delete unmerged work',
+    fields: [
+      { kind: 'note', id: 'why', text: 'Nothing is deleted yet. Some of these have commits that no other branch has: tick the ones to delete anyway. Braid can undo this.' },
+      ...lost.map((u): Field => ({ kind: 'check', id: `b:${u.name}`, label: `${u.name} (${plural(u.commits, 'commit')} only here)`, value: false })),
+    ],
+    submit: (v) => (chosen(v).length ? `Delete ${branchCount(chosen(v))}` : 'Delete nothing'),
+    danger: true,
+    run: async (v) => {
+      if (chosen(v).length) await del(chosen(v), true);
     },
-  );
+  });
 }
 
 export function deleteRemoteBranch(rb: RepoRemoteBranch): void {

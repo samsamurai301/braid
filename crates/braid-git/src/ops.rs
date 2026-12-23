@@ -483,19 +483,82 @@ impl Repo {
         self.done(out)
     }
 
-    /// Deletes local branches. Without `force`, git refuses branches with
-    /// commits no other branch has.
+    /// Deletes local branches: all of them, or none when one can't go.
+    /// Without `force` that includes any with commits no other branch, here
+    /// or on a remote, has. (git's own `branch -d` asks something else: whether
+    /// the upstream or the checked-out branch has them.)
     pub fn branch_delete(&self, names: &[String], force: bool, live: Live<'_>) -> Result<Outcome> {
         if names.is_empty() {
             return Err(Error::Invalid("No branch named.".into()));
         }
+        let branches = self.branches()?;
         for n in names {
             self.check_branch_name(n)?;
+            let Some(b) = branches.iter().find(|b| b.name == *n) else {
+                return Err(Error::Invalid(format!("There is no branch {n}.")));
+            };
+            if b.current || b.worktree.is_some() {
+                return Err(Error::Invalid(format!(
+                    "{n} is checked out{}. Check out another branch there first.",
+                    b.worktree
+                        .as_ref()
+                        .map_or(String::new(), |w| format!(" in {w}"))
+                )));
+            }
         }
-        let mut args = vec!["branch", if force { "-D" } else { "-d" }];
+        if !force {
+            let lost = self.unmerged(names)?;
+            if !lost.is_empty() {
+                return Err(Error::Unmerged(lost));
+            }
+        }
+        let mut args = vec!["branch", "-D"];
         args.extend(names.iter().map(String::as_str));
-        let out = self.write_checked(&args, None, live)?;
-        self.done(out)
+        let out = self.write_checked(&args, None, live);
+        if let Err(Error::Failed { stderr, .. }) = &out {
+            let (kept, gone): (Vec<&String>, Vec<&String>) = names
+                .iter()
+                .partition(|n| self.local_branch_exists(n).unwrap_or(true));
+            if !gone.is_empty() {
+                let list =
+                    |v: &[&String]| v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+                let why = stderr
+                    .lines()
+                    .find_map(|l| l.strip_prefix("error: "))
+                    .unwrap_or("it didn't say why");
+                return Err(Error::Invalid(format!(
+                    "Deleted {}, but git kept {}: {}.",
+                    list(&gone),
+                    list(&kept),
+                    why.trim_end_matches('.')
+                )));
+            }
+        }
+        self.done(out?)
+    }
+
+    /// The branches among `names` with commits that no branch outside
+    /// `names`, no remote branch and not HEAD has, and how many.
+    fn unmerged(&self, names: &[String]) -> Result<Vec<(String, usize)>> {
+        let mut args: Vec<String> = vec!["rev-list".into(), "--count".into()];
+        let mut rest = vec!["--not".to_string(), "HEAD".into()];
+        for n in names {
+            rest.push(format!("--exclude={n}"));
+        }
+        rest.extend(["--branches".into(), "--remotes".into()]);
+        args.push(String::new());
+        args.extend(rest);
+        let mut lost = Vec::new();
+        for n in names {
+            args[2] = format!("refs/heads/{n}");
+            let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+            let out = self.run(&argv)?;
+            let count: usize = String::from_utf8_lossy(&out).trim().parse().unwrap_or(0);
+            if count > 0 {
+                lost.push((n.clone(), count));
+            }
+        }
+        Ok(lost)
     }
 
     /// Sets or removes a branch's upstream.

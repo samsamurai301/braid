@@ -342,6 +342,15 @@ export interface WriteResult {
   url?: string;
 }
 
+/** Why something didn't happen, in words, with git's own output. */
+export interface Problem {
+  message: string;
+  output: string | null;
+  /** Deleting branches: the ones with commits no other branch has. Nothing
+   * was deleted then. */
+  unmerged?: { name: string; commits: number }[];
+}
+
 export interface Activity {
   id: string;
   ws: string;

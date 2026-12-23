@@ -297,6 +297,17 @@ pub fn git_err(e: braid_git::Error, activity: Option<String>) -> Response {
             Json(json!({ "error": E::Stale.to_string(), "activity": activity })),
         )
             .into_response(),
+        E::Unmerged(ref list) => {
+            let list: Vec<_> = list
+                .iter()
+                .map(|(name, n)| json!({ "name": name, "commits": n }))
+                .collect();
+            (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": e.to_string(), "unmerged": list, "activity": activity })),
+            )
+                .into_response()
+        }
         E::Cancelled => (
             StatusCode::CONFLICT,
             Json(json!({ "error": "Cancelled.", "activity": activity })),

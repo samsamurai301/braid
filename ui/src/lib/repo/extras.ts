@@ -417,7 +417,7 @@ export async function cleanUpBranches(): Promise<void> {
   repo.ask({
     title: 'Clean up branches',
     fields: [
-      { kind: 'note', id: 'what', text: `Merged into ${st.into}, or their upstream is gone. Deleting a branch keeps its commits on the branches that have them.` },
+      { kind: 'note', id: 'what', text: `Merged into ${st.into}, or their upstream is gone. Braid asks again before deleting commits that no other branch has.` },
       ...choices.map(
         (c): Field => ({
           kind: 'check',
@@ -434,18 +434,7 @@ export async function cleanUpBranches(): Promise<void> {
     danger: true,
     run: async (v) => {
       const names = choices.filter((c) => b(v, `b:${c.name}`)).map((c) => c.name);
-      if (!names.length) return;
-      await repo.write('Delete branches', 'branch/delete', { names, force: false }, `Deleted ${plural(names.length, 'branch', 'branches')}.`);
-      // Gone branches may hold commits nothing else has: ask before forcing.
-      const left = names.filter((n) => repo.refs?.branches.some((x) => x.name === n));
-      if (!left.length) return;
-      repo.problem = null;
-      repo.confirm(
-        'Delete unmerged branches',
-        `${plural(left.length, 'branch has', 'branches have')} commits no other branch has: ${left.join(', ')}. Delete anyway? Braid can undo it.`,
-        `Delete ${plural(left.length, 'branch', 'branches')}`,
-        () => repo.write('Delete branches', 'branch/delete', { names: left, force: true }, `Deleted ${plural(left.length, 'branch', 'branches')}.`),
-      );
+      if (names.length) await act.deleteNamed(names);
     },
   });
 }

@@ -6,7 +6,8 @@
 
 mod common;
 
-use common::Daemon;
+use axum::http::StatusCode;
+use common::{Daemon, git_stops};
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -222,4 +223,98 @@ async fn line_history_reads_the_lines_where_they_were_picked() {
         subjects(line_history(&d, "again.txt", "5,5", "INDEX").await),
         ["two", "base"]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn branches_are_deleted_together_or_not_at_all() {
+    let d = Daemon::start().await;
+    let base = d.tip("main");
+    for name in ["merged/a", "merged/b", "only/x"] {
+        d.git(&["branch", name]);
+    }
+    d.git(&["switch", "-q", "only/x"]);
+    d.commit("x.txt", "1\n", "x one");
+    let x = d.commit("x.txt", "2\n", "x two");
+    // On a branch that doesn't have main's newest commit: "merged" is about
+    // any other branch, not the one checked out.
+    d.git(&["switch", "-qc", "here", "main"]);
+    d.git(&["switch", "-q", "main"]);
+    let newer = d.commit("m.txt", "m\n", "newer main");
+    d.git(&["branch", "merged/c"]);
+    d.git(&["switch", "-q", "here"]);
+
+    let names = json!(["merged/a", "only/x", "merged/b", "merged/c"]);
+    let (status, v) = d
+        .post("branch/delete", json!({ "names": names, "force": false }))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+    assert_eq!(
+        v["unmerged"],
+        json!([{ "name": "only/x", "commits": 2 }]),
+        "{v}"
+    );
+    assert_eq!(d.tip("merged/a"), base, "nothing went");
+
+    d.ok(
+        "branch/delete",
+        json!({ "names": ["merged/a", "merged/b", "merged/c"], "force": false }),
+    )
+    .await;
+    assert_eq!(d.at("merged/c"), None);
+    d.undo("Delete 3 branches").await;
+    assert_eq!(d.at("merged/a"), Some(base.clone()));
+    assert_eq!(d.at("merged/c"), Some(newer));
+
+    d.ok("branch/delete", json!({ "names": names, "force": true }))
+        .await;
+    assert_eq!(d.at("only/x"), None);
+    d.undo("Delete 4 branches").await;
+    assert_eq!(d.at("only/x"), Some(x));
+
+    // Two that share commits nothing else has: deleting one is safe,
+    // deleting both loses them.
+    d.git(&["branch", "only/y", "only/x"]);
+    let (_, v) = d
+        .post(
+            "branch/delete",
+            json!({ "names": ["only/x", "only/y"], "force": false }),
+        )
+        .await;
+    assert_eq!(v["unmerged"].as_array().unwrap().len(), 2, "{v}");
+    d.ok(
+        "branch/delete",
+        json!({ "names": ["only/y"], "force": false }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_git_does_only_in_part_says_so_and_can_be_undone() {
+    let d = Daemon::start().await;
+    d.git(&["branch", "free"]);
+    let free = d.tip("free");
+    // Another worktree is in the middle of rebasing `held`: git keeps it.
+    d.git(&["switch", "-qc", "held"]);
+    d.commit("a.txt", "held\n", "held");
+    d.git(&["switch", "-q", "main"]);
+    d.commit("a.txt", "main\n", "main");
+    let wt = d.root.join("web.worktrees/held");
+    d.git(&["worktree", "add", "-q", wt.to_str().unwrap(), "held"]);
+    git_stops(&wt, &["rebase", "main"]);
+
+    let (status, v) = d
+        .post(
+            "branch/delete",
+            json!({ "names": ["free", "held"], "force": true }),
+        )
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    let said = v["error"].as_str().unwrap();
+    assert!(
+        said.starts_with("Deleted free, but git kept held"),
+        "{said}"
+    );
+    assert_eq!(d.at("free"), None);
+    d.undo("Delete 2 branches").await;
+    assert_eq!(d.at("free"), Some(free));
 }

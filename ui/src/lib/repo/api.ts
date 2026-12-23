@@ -23,6 +23,7 @@ import type {
   Log,
   LogQuery,
   Prediction,
+  Problem,
   PullRequest,
   RebasePlan,
   Reflog,
@@ -249,10 +250,11 @@ export function clone(body: { url: string; into: string; name?: string; ws?: str
 }
 
 /** What braidd said went wrong, with git's own words when it sent them. */
-export function failure(e: unknown): { message: string; output: string | null } {
+export function failure(e: unknown): Problem {
   if (e instanceof ApiError) {
     const out = typeof e.body.output === 'string' && e.body.output.trim() ? e.body.output : null;
-    return { message: e.message, output: out };
+    const unmerged = Array.isArray(e.body.unmerged) ? (e.body.unmerged as Problem['unmerged']) : undefined;
+    return { message: e.message, output: out, ...(unmerged ? { unmerged } : {}) };
   }
   return { message: 'Can’t reach braidd. Is it running?', output: null };
 }

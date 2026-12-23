@@ -58,8 +58,20 @@ pub enum Error {
     /// The file changed since the selection was made.
     #[error("The file changed since you looked at it. Look again, then choose the lines.")]
     Stale,
+    /// Branches whose commits no other branch has, with how many: deleting
+    /// them would lose work, so Braid deletes nothing unless told to.
+    #[error("{}. Nothing was deleted.", unmerged(.0))]
+    Unmerged(Vec<(String, usize)>),
     #[error("Cancelled.")]
     Cancelled,
+}
+
+fn unmerged(branches: &[(String, usize)]) -> String {
+    let each: Vec<String> = branches
+        .iter()
+        .map(|(name, n)| format!("{name} has {n} commit{}", if *n == 1 { "" } else { "s" }))
+        .collect();
+    format!("{} that no other branch has", each.join(", "))
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

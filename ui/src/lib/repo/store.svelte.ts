@@ -18,6 +18,7 @@ import type {
   FileStatus,
   Log,
   LogQuery,
+  Problem,
   Refs,
   RepoState,
   UndoEntry,
@@ -66,11 +67,6 @@ export function savePref(key: string, value: string): void {
 
 const PAGE = 500;
 const MAX = 5000;
-
-export interface Problem {
-  message: string;
-  output: string | null;
-}
 
 class RepoStore {
   api = $state<RepoApi | null>(null);

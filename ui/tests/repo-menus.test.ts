@@ -1,7 +1,8 @@
 // What the Repository view's menus and dialogs offer, and what they send:
 // each test goes from the menu item to the request braidd gets.
-import { describe, expect, it } from 'vitest';
-import { branchMenu } from '../src/lib/repo/menus.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { branchesMenu, branchMenu } from '../src/lib/repo/menus.ts';
+import { repo } from '../src/lib/repo/store.svelte.ts';
 import { branch, client, refs, remote } from './support/client.ts';
 
 describe('push', () => {
@@ -39,5 +40,39 @@ describe('push', () => {
     client.pick(branchMenu(y), 'Push y…');
     await client.submit();
     expect(client.sent[0]?.body).toMatchObject({ remote: 'origin', branch: 'y', to: 'y', set_upstream: true });
+  });
+});
+
+describe('deleting branches', () => {
+  /** braidd's answer when some branches have commits of their own. */
+  const refuse = (lost: { name: string; commits: number }[]) => (body: Record<string, unknown>) =>
+    body.force ? { body: { ok: true, activity: 'a' } } : { status: 409, body: { error: 'x', activity: 'a', unmerged: lost } };
+
+  it('asks again, with the count, before one with commits of its own goes', async () => {
+    const x = branch('x', 'f00');
+    client.show({ refs: { branches: [...refs().branches, x] } });
+    client.on('branch/delete', refuse([{ name: 'x', commits: 2 }]));
+    client.pick(branchMenu(x), 'Delete x…');
+    await client.submit();
+    expect(client.words()).toContain('x has 2 commits that no other branch has.');
+    expect(repo.problem).toBeNull();
+    await client.submit();
+    expect(client.sent.map((s) => s.body)).toEqual([
+      { names: ['x'], force: false },
+      { names: ['x'], force: true },
+    ]);
+  });
+
+  it('cleaning up deletes nothing until each unmerged one is decided', async () => {
+    client.show();
+    client.on('branches/stale', { body: { into: 'main', merged: ['a', 'b'], gone: ['c', 'd'] } });
+    client.on('branch/delete', refuse([{ name: 'c', commits: 1 }, { name: 'd', commits: 3 }]));
+    client.pick(branchesMenu(), 'Clean up branches…');
+    await vi.waitFor(() => client.dialog);
+    await client.submit({ 'b:c': true, 'b:d': true });
+    expect(client.sent).toEqual([{ path: 'branch/delete', body: { names: ['a', 'b', 'c', 'd'], force: false } }]);
+    expect(client.button()).toBe('Delete 2 branches');
+    await client.submit({ 'b:d': true });
+    expect(client.sent[1]).toEqual({ path: 'branch/delete', body: { names: ['a', 'b', 'd'], force: true } });
   });
 });

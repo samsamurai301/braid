@@ -200,6 +200,14 @@ impl Daemon {
         git(&self.web, &["rev-parse", rev])
     }
 
+    /// Where a branch is, None when there's no such branch.
+    pub fn at(&self, branch: &str) -> Option<String> {
+        let r = format!("refs/heads/{branch}");
+        let out = run(&self.web, &["rev-parse", "--verify", "-q", &r]);
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Some(sha).filter(|s| !s.is_empty())
+    }
+
     pub fn branch(&self) -> String {
         git(&self.web, &["branch", "--show-current"])
     }
