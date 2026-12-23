@@ -1237,3 +1237,55 @@ async fn stashes_are_rows_in_the_graph_without_their_inner_commits() {
     let main = d.get("log?scope=refs&refs=refs/heads/main").await;
     assert_eq!(main["commits"].as_array().unwrap().len(), commits.len() - 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_compares_with_head_and_with_the_files_on_disk() {
+    let d = Daemon::start().await;
+    git(&d.web, &["tag", "v1"]);
+    git(&d.web, &["checkout", "-q", "-b", "feat/x"]);
+    std::fs::write(d.web.join("src/cart.ts"), "committed\n").unwrap();
+    git(&d.web, &["commit", "-qam", "on the branch"]);
+    let c = d.get("compare?from=refs/tags/v1&to=HEAD").await;
+    assert_eq!(
+        (c["only_from"].clone(), c["only_to"].clone()),
+        (json!(0), json!(1))
+    );
+    assert_eq!(c["to"], d.get("state").await["head"]["sha"]);
+
+    // Staged, edited since, renamed and new: all of it, once per file.
+    std::fs::write(d.web.join("src/cart.ts"), "staged\n").unwrap();
+    git(&d.web, &["add", "src/cart.ts"]);
+    std::fs::write(d.web.join("src/cart.ts"), "on disk\n").unwrap();
+    std::fs::write(d.web.join("new file.txt"), "one\ntwo\n").unwrap();
+    let before = std::fs::read(d.web.join(".git/index")).unwrap();
+    let diff = d.get("diff?from=tree&base=refs/tags/v1").await;
+    assert_eq!(std::fs::read(d.web.join(".git/index")).unwrap(), before);
+    let files = diff["files"].as_array().unwrap();
+    let file = |p: &str| files.iter().find(|f| f["path"] == p).unwrap();
+    assert_eq!(files.len(), 2, "{files:#?}");
+    let added = |f: &Value| -> Vec<String> {
+        f["hunks"][0]["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["k"] == "+")
+            .map(|l| l["t"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(added(file("src/cart.ts")), ["on disk"]);
+    assert_eq!(file("new file.txt")["status"], "A");
+    assert_eq!(added(file("new file.txt")), ["one", "two"]);
+    let status = d.get("status").await;
+    assert_eq!(
+        status["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == "new file.txt")
+            .unwrap()["work"],
+        "?",
+        "comparing adds nothing"
+    );
+    let (status, _) = d.call("GET", &d.url("diff?from=tree"), None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

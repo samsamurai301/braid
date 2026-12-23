@@ -260,7 +260,8 @@ export interface Diff {
   files: DiffFile[];
 }
 
-export type DiffFrom = 'work' | 'index' | 'commit' | 'range' | 'stash';
+/** `tree` is `base` against the files on disk. */
+export type DiffFrom = 'work' | 'index' | 'commit' | 'range' | 'tree' | 'stash';
 export type Whitespace = 'none' | 'all' | 'change' | 'eol';
 
 export interface DiffQuery {
@@ -275,6 +276,14 @@ export interface DiffQuery {
   ws?: Whitespace;
   context?: number;
   full?: boolean;
+}
+
+/** Two revisions, and the commits each has that the other doesn't. */
+export interface Comparison {
+  from: string;
+  to: string;
+  only_from: number;
+  only_to: number;
 }
 
 export type AuthorKind = 'human' | 'ai' | 'mixed' | 'unknown';

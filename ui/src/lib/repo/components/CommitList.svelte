@@ -137,6 +137,7 @@
       anchor = c.sha;
     }
     repo.selected = c.sha;
+    repo.compare = null;
     repo.mode = 'history';
   }
 

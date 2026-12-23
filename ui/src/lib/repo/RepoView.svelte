@@ -18,7 +18,7 @@
   import { toolbarMore } from './menus.ts';
   import { repo } from './store.svelte.ts';
   import { Tabs } from './tabs.svelte.ts';
-  import { opSentence, plural, pullLabel, pushLabel, tabInfo } from './text.ts';
+  import { compareNote, opSentence, plural, pullLabel, pushLabel, tabInfo } from './text.ts';
   import ActionDialog from './components/ActionDialog.svelte';
   import ActivityPanel from './components/ActivityPanel.svelte';
   import BlameView from './components/BlameView.svelte';
@@ -60,13 +60,19 @@
   const st = $derived(repo.state);
   const up = $derived(st?.upstream ?? null);
   const running = $derived(app.activities.filter((a) => a.state === 'running' && a.repo === app.repo).length);
+  let flipped = $state(false);
   const ordered = $derived.by(() => {
     if (repo.picked.length !== 2 || !repo.log) return null;
     const order = new Map(repo.log.commits.map((c, i) => [c.sha, i]));
     const [a, b] = repo.picked as [string, string];
-    // Older (further down the list) is the base.
-    return (order.get(a) ?? 0) > (order.get(b) ?? 0) ? { base: a, sha: b } : { base: b, sha: a };
+    // Older (further down the list) is the base, unless swapped.
+    return (order.get(a) ?? 0) > (order.get(b) ?? 0) !== flipped ? { base: a, sha: b } : { base: b, sha: a };
   });
+  $effect(() => {
+    void repo.picked;
+    flipped = false;
+  });
+  const compare = $derived(repo.compare);
 
   // The repo shown follows the app: first repo when none was picked.
   $effect(() => {
@@ -391,8 +397,27 @@
               onpointerdown={startResize}
               onkeydown={resizeKey}
             ></div>
-            {#if ordered}
-              {#key `${ordered.base}..${ordered.sha}`}<RangeView base={ordered.base} sha={ordered.sha} />{/key}
+            {#if compare}
+              {#key `${compare.from.name}..${compare.to?.name}`}
+                <RangeView
+                  base={compare.from.sha}
+                  sha={compare.to?.sha ?? null}
+                  disk={!compare.to}
+                  names={{ base: compare.from.name, sha: compare.to?.name ?? 'working tree' }}
+                  note={compareNote(compare)}
+                  onswap={compare.to ? () => repo.swapCompare() : undefined}
+                  onstop={() => (repo.compare = null)}
+                />
+              {/key}
+            {:else if ordered}
+              {#key `${ordered.base}..${ordered.sha}`}
+                <RangeView
+                  base={ordered.base}
+                  sha={ordered.sha}
+                  onswap={() => (flipped = !flipped)}
+                  onstop={() => (repo.picked = repo.selected ? [repo.selected] : [])}
+                />
+              {/key}
             {:else if repo.picked.length > 2}
               <div class="multi">
                 <h2>{plural(movable.length, 'commit')} picked</h2>

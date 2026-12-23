@@ -253,7 +253,8 @@ Every repo route is `/v1/repos/{ws}/{repo}/…`, where `{ws}` is the workspace I
 | `GET refs` | Branches, remotes with their branches, tags, stashes, worktrees, submodules |
 | `GET log` | Commits with parents, ref labels and AI marks, plus graph rows; filters below |
 | `GET commit/{sha}` | Full details, changed files with line counts, signature, authorship summary |
-| `GET diff` | Structured diff for the working tree, the index, a commit, a range or a stash |
+| `GET diff` | Structured diff for the working tree, the index, a commit, a range, a revision against the files on disk, or a stash |
+| `GET compare` | Two revisions (`from`, `to`) resolved, and how many commits each has that the other doesn't |
 | `GET blob` | Raw bytes of a file at a revision, in the index or on disk (images, binaries) |
 | `GET blame` | Lines with commit, author, time, authorship kind, grade and agent |
 | `GET history` | Commits touching a path, following renames |
@@ -563,7 +564,9 @@ interface CommitDetail {
   files: ChangedFile[]; signature: Signature; ai: AiSummary | null;
 }
 
-// GET diff?from=work|index|commit|range|stash&path=&orig=&sha=&base=&index=&parent=&ws=none|all|change|eol&context=3
+// GET compare?from=&to= → { from: string; to: string; only_from: number; only_to: number }   (SHAs, commit counts)
+// GET diff?from=tree&base=: base against the files on disk, staged or not, new files included.
+// GET diff?from=work|index|commit|range|tree|stash&path=&orig=&sha=&base=&index=&parent=&ws=none|all|change|eol&context=3
 //   work: index → working tree (untracked files diff against nothing)
 //   index: HEAD → index
 //   commit: sha's parent (parent=N, default 1) → sha

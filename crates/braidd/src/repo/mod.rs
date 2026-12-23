@@ -113,6 +113,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/log"), get(reads::log))
         .route(&format!("{r}/commit/{{sha}}"), get(reads::commit))
         .route(&format!("{r}/diff"), get(reads::diff))
+        .route(&format!("{r}/compare"), get(reads::compare))
         .route(&format!("{r}/blob"), get(reads::blob))
         .route(&format!("{r}/blame"), get(reads::blame))
         .route(&format!("{r}/history"), get(reads::history))

@@ -174,6 +174,17 @@ export function renamedFrom(files: FileStatus[], path: string, side: 'work' | 'i
   return code === 'R' || code === 'C' ? f.orig : null;
 }
 
+/** `3 commits only in feat/x, 1 only in main`. */
+export function compareNote(c: { from: { name: string }; to: { name: string } | null; onlyFrom: number; onlyTo: number }): string {
+  if (!c.to) return '';
+  const parts = [
+    { n: c.onlyTo, name: c.to.name },
+    { n: c.onlyFrom, name: c.from.name },
+  ].filter((p) => p.n > 0);
+  if (!parts.length) return 'The same commit';
+  return parts.map((p, i) => `${i ? p.n : plural(p.n, 'commit')} only in ${p.name}`).join(', ');
+}
+
 export interface TabInfo {
   branch: string | null;
   changed: number;

@@ -541,6 +541,15 @@ pub async fn diff(
                 );
             }
         },
+        "tree" => match some(p.base.clone()) {
+            Some(base) => DiffSpec::Tree { base },
+            None => {
+                return err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Name what to compare your files with.",
+                );
+            }
+        },
         "stash" => DiffSpec::Stash {
             index: p.index.unwrap_or(0),
         },
@@ -565,6 +574,33 @@ pub async fn diff(
         full: flag(&p.full),
     };
     read(&t, move |r| Ok(json!({ "files": r.diff(&spec, &opts)? }))).await
+}
+
+#[derive(Deserialize)]
+pub struct CompareParams {
+    wt: Option<String>,
+    from: String,
+    to: String,
+}
+
+/// Two revisions: their commits, and how many each has that the other
+/// doesn't, which says how to read their diff.
+pub async fn compare(
+    State(app): State<Arc<AppState>>,
+    UrlPath((ws, repo)): UrlPath<(String, String)>,
+    Query(p): Query<CompareParams>,
+) -> Response {
+    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    read(&t, move |r| {
+        let from = r.commit_sha(p.from.trim())?;
+        let to = r.commit_sha(p.to.trim())?;
+        let (only_to, only_from) = r.ahead_behind(&from, &to)?;
+        Ok(json!({ "from": from, "to": to, "only_from": only_from, "only_to": only_to }))
+    })
+    .await
 }
 
 #[derive(Deserialize, Default)]

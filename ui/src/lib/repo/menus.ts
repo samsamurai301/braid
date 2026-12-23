@@ -53,10 +53,19 @@ function shownItems(ref: string, current = false): MenuItem[] {
   ];
 }
 
+/** Compare a commit or ref with HEAD and with the files on disk. */
+function compareItems(rev: string, name: string, sha: string): MenuItem[] {
+  const head = repo.state?.head.sha;
+  return [
+    { label: `Compare with ${current()}`, disabled: !head || head === sha, run: () => void repo.compareWith(rev, name) },
+    { label: 'Compare with the working tree', disabled: !head, run: () => void repo.compareWith(rev, name, true) },
+  ];
+}
+
 export function branchMenu(b: Branch): MenuItem[] {
   const items: MenuItem[] = [];
   if (!b.current) items.push({ label: `Check out ${b.name}`, run: () => act.checkoutBranch(b.name) });
-  items.push(...shownItems(localRef(b.name), b.current));
+  items.push(...shownItems(localRef(b.name), b.current), ...compareItems(localRef(b.name), b.name, b.sha));
   if (!b.current) {
     items.push(
       { label: `Merge ${b.name} into ${current()}`, run: () => act.merge(b.name) },
@@ -169,6 +178,7 @@ export function remoteBranchMenu(rb: RemoteBranch): MenuItem[] {
   return [
     { label: `Check out ${rb.full}`, run: () => act.checkoutRemote(rb) },
     ...shownItems(remoteRef(rb.full)),
+    ...compareItems(remoteRef(rb.full), rb.full, rb.sha),
     { label: `Merge ${rb.full} into ${current()}`, run: () => act.merge(rb.full) },
     { label: `Rebase ${current()} onto ${rb.full}`, run: () => act.rebaseOnto(rb.full) },
     sep,
@@ -190,6 +200,7 @@ export function tagMenu(t: Tag): MenuItem[] {
     { label: `Show ${t.name}`, run: () => repo.showCommit(t.sha) },
     { label: `Check out ${t.name}`, run: () => act.checkoutCommit(t.sha) },
     ...shownItems(tagRef(t.name)),
+    ...compareItems(tagRef(t.name), t.name, t.sha),
     { label: `Merge ${t.name} into ${current()}`, run: () => act.merge(t.name) },
     sep,
     { label: `Push ${t.name}…`, run: () => act.pushTag(t.name) },
@@ -286,17 +297,7 @@ export function commitMenu(c: LogCommit): MenuItem[] {
     items.push(
       { label: `Reset ${current()} to here…`, run: () => act.reset(c.sha), danger: true },
       sep,
-      {
-        label: 'Compare with HEAD',
-        disabled: !repo.state?.head.sha || repo.state.head.sha === c.sha,
-        run: () => {
-          const head = repo.state?.head.sha;
-          if (!head) return;
-          repo.mode = 'history';
-          repo.selected = head;
-          repo.picked = [c.sha, head];
-        },
-      },
+      ...compareItems(c.sha, repo.nameOf(c.sha), c.sha),
       { label: 'Copy SHA', run: () => void copy(c.sha, 'the SHA') },
       { label: 'Copy subject', run: () => void copy(c.subject, 'the subject') },
       {

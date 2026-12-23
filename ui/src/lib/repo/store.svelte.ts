@@ -35,6 +35,21 @@ export type Panel =
   | { kind: 'locks' }
   | { kind: 'review'; title: string; text: string | null; error: string | null; started: number };
 
+export interface CompareSide {
+  /** What was named, so a branch that moves is followed. */
+  rev: string;
+  sha: string;
+  name: string;
+}
+
+/** Two revisions side by side, or one and the files on disk (`to` null). */
+export interface Compare {
+  from: CompareSide;
+  to: CompareSide | null;
+  onlyFrom: number;
+  onlyTo: number;
+}
+
 export const defaultQuery = (): LogQuery => ({
   limit: 500,
   order: 'topo',
@@ -88,6 +103,8 @@ class RepoStore {
   /** Commits picked together (shift or ⌘ click): two compare, more
    * cherry-pick or revert together. Always includes `selected`. */
   picked = $state<string[]>([]);
+  /** What the history view compares, when it was asked to by name. */
+  compare = $state.raw<Compare | null>(null);
   /** The open context menu. */
   menu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null);
   /** The file blame or file history shows, and blame's revision. */
@@ -154,6 +171,7 @@ class RepoStore {
     this.choosing = false;
     this.selected = null;
     this.picked = [];
+    this.compare = null;
     this.menu = null;
     this.path = null;
     this.rev = null;
@@ -215,6 +233,7 @@ class RepoStore {
         }),
       );
     if (parts.includes('log')) jobs.push(this.loadLog());
+    if (this.compare) jobs.push(this.recompare(api, this.compare));
     if (parts.includes('refs')) this.loadExtras(api, key);
     const results = await Promise.allSettled(jobs);
     const bad = results.find((r) => r.status === 'rejected');
@@ -378,8 +397,47 @@ class RepoStore {
     );
   }
 
+  /** Compares `rev` with HEAD, or with the files on disk. */
+  async compareWith(rev: string, name: string, disk = false): Promise<void> {
+    const api = this.api;
+    if (!api) return;
+    const key = this.key;
+    try {
+      const c = await api.compare(rev, 'HEAD');
+      if (this.key !== key) return;
+      const it = { rev, name, sha: c.from };
+      const head = { rev: 'HEAD', name: this.state?.head.branch ?? 'HEAD', sha: c.to };
+      this.mode = 'history';
+      if (disk) this.compare = { from: it, to: null, onlyFrom: 0, onlyTo: 0 };
+      // Read forwards in time: from HEAD to what the other adds, unless
+      // HEAD already has all of it.
+      else if (c.only_from === 0) this.compare = { from: it, to: head, onlyFrom: 0, onlyTo: c.only_to };
+      else this.compare = { from: head, to: it, onlyFrom: c.only_to, onlyTo: c.only_from };
+    } catch (e) {
+      if (this.key === key) this.problem = failure(e);
+    }
+  }
+
+  swapCompare(): void {
+    const c = this.compare;
+    if (c?.to) this.compare = { from: c.to, to: c.from, onlyFrom: c.onlyTo, onlyTo: c.onlyFrom };
+  }
+
+  /** The same comparison after its branches moved. Gone with them. */
+  private async recompare(api: RepoApi, was: Compare): Promise<void> {
+    const c = await api.compare(was.from.rev, was.to?.rev ?? 'HEAD').catch(() => null);
+    if (this.compare !== was) return;
+    if (!c) {
+      this.compare = null;
+      return;
+    }
+    const to = was.to && { ...was.to, sha: c.to };
+    this.compare = { from: { ...was.from, sha: c.from }, to, onlyFrom: to ? c.only_from : 0, onlyTo: to ? c.only_to : 0 };
+  }
+
   /** Shows a commit in history, selected. */
   showCommit(sha: string): void {
+    this.compare = null;
     this.mode = 'history';
     this.selected = sha;
     this.picked = [sha];

@@ -11,6 +11,7 @@ import type {
   Blame,
   Commands,
   CommitDetail,
+  Comparison,
   Conflict,
   Diff,
   DiffQuery,
@@ -144,6 +145,9 @@ export class RepoApi {
   /** A commit; its files are the changes against its `parent`th parent. */
   commit(sha: string, parent = 1): Promise<CommitDetail> {
     return this.get(`commit/${encodeURIComponent(sha)}`, { parent: parent > 1 ? parent : null });
+  }
+  compare(from: string, to: string): Promise<Comparison> {
+    return this.get('compare', { from, to });
   }
   diff(q: DiffQuery): Promise<Diff> {
     return this.get('diff', diffParams(q));

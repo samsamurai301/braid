@@ -7,10 +7,13 @@
 //! (only whitespace changed and it's ignored) or two (its type changed).
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
 use crate::history::{EMPTY_TREE, unquote_c};
+use crate::run::Exec;
 use crate::{Error, Repo, Result};
 
 /// Diffs longer than this many lines are cut unless asked for in full.
@@ -70,6 +73,8 @@ pub enum DiffSpec {
     Commit { sha: String, parent: usize },
     /// `base` → `sha`.
     Range { base: String, sha: String },
+    /// `base` → the files on disk, staged or not, new files included.
+    Tree { base: String },
     /// A stash entry against the commit it was made on, plus the
     /// untracked files it saved.
     Stash { index: u32 },
@@ -165,6 +170,10 @@ impl Repo {
                 let sha = self.commit_sha(sha)?;
                 files.extend(self.diff_run(&args, &[&base, &sha], &opts.paths)?);
             }
+            DiffSpec::Tree { base } => {
+                let base = self.commit_sha(base)?;
+                files.extend(self.diff_tree(&args, &base, &opts.paths)?);
+            }
             DiffSpec::Stash { index } => {
                 let tip = self.commit_sha(&format!("stash@{{{index}}}"))?;
                 let base = self.parent_of(&tip, 1)?;
@@ -221,12 +230,81 @@ impl Repo {
         parse_diff(&out)
     }
 
+    /// `base` → the files on disk. Git leaves untracked files out, so they
+    /// are marked as "to be added" in a copy of the index and git reads
+    /// that: the person's own index isn't touched.
+    fn diff_tree(&self, args: &[String], base: &str, paths: &[String]) -> Result<Vec<DiffFile>> {
+        let mut ls = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        ls.extend(paths.iter().map(String::as_str));
+        let mut untracked = self.run(&ls)?;
+        // A folder in the list is a repo inside this one: not its files.
+        untracked = untracked
+            .split_inclusive(|b| *b == 0)
+            .filter(|p| !p.ends_with(b"/\0"))
+            .collect::<Vec<_>>()
+            .concat();
+        if untracked.is_empty() {
+            return self.diff_run(args, &[base], paths);
+        }
+        let copy = IndexCopy::new(&self.git_dir()?.join("index"))?;
+        let index = copy.0.display().to_string();
+        let env = [("GIT_INDEX_FILE", index.as_str())];
+        let add = [
+            "add",
+            "--intent-to-add",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ];
+        self.exec(
+            &add,
+            Exec {
+                input: Some(&untracked),
+                env: &env,
+                ..Exec::default()
+            },
+        )?
+        .check(self, &add)?;
+        let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        argv.extend([base, "--"]);
+        argv.extend(paths.iter().map(String::as_str));
+        let exec = Exec {
+            env: &env,
+            ..Exec::default()
+        };
+        parse_diff(&self.exec(&argv, exec)?.check(self, &argv)?.stdout)
+    }
+
     fn diff_untracked(&self, args: &[String], path: &str) -> Result<Vec<DiffFile>> {
         let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
         argv.extend(["--no-index", "--", "/dev/null", path]);
         // Exit 1 means "they differ", which is the point.
         let out = self.run_with_input(&argv, &[], &[0, 1])?;
         parse_diff(&out)
+    }
+}
+
+/// A throwaway copy of an index file, outside the repo so that nothing
+/// watching the repo sees it.
+struct IndexCopy(PathBuf);
+
+impl IndexCopy {
+    fn new(index: &Path) -> Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let to = std::env::temp_dir().join(format!("braid-index-{}-{n}", std::process::id()));
+        // No index yet: git makes one.
+        if index.exists() {
+            std::fs::copy(index, &to).map_err(|e| {
+                Error::Invalid(format!("Braid couldn't copy the index to compare: {e}"))
+            })?;
+        }
+        Ok(Self(to))
+    }
+}
+
+impl Drop for IndexCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
