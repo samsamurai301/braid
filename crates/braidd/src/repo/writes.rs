@@ -1271,34 +1271,6 @@ pub async fn ignore(
 }
 
 #[derive(Deserialize)]
-pub struct PatchIn {
-    patch: String,
-    #[serde(default)]
-    check: bool,
-    #[serde(default)]
-    index: bool,
-}
-
-pub async fn patch_apply(
-    State(app): State<Arc<AppState>>,
-    ids: Ids,
-    Query(at): Query<At>,
-    Json(b): Json<PatchIn>,
-) -> Response {
-    let t = resolve!(app, ids, at);
-    let title = if b.check {
-        "Check a patch"
-    } else {
-        "Apply a patch"
-    };
-    run_write(app, t, w(title, "git apply", Plan::None), move |r, live| {
-        let text = r.apply_patch(&b.patch, b.check, b.index, live)?;
-        ok_outcome(r, text)
-    })
-    .await
-}
-
-#[derive(Deserialize)]
 pub struct SubmoduleIn {
     action: String,
     #[serde(default)]

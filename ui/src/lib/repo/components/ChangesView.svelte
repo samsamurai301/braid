@@ -178,7 +178,7 @@
       if (!c || c.from !== side) return;
       const f = list.find((x) => x.path === c.path);
       const el = document.getElementById(`ch-${side}-${CSS.escape(c.path)}`);
-      if (f && el) repo.openMenu(c.path, changeMenu(c.path, side, f.index === '?'), el);
+      if (f && el) repo.openMenu(c.path, changeMenu(c.path, side, f.index === '?', f.orig), el);
     }
   }
 
@@ -326,7 +326,7 @@
         oncontextmenu={(e) => {
           e.preventDefault();
           select(side, f.path);
-          repo.openMenu(f.path, changeMenu(f.path, side, f.index === '?'), { x: e.clientX, y: e.clientY });
+          repo.openMenu(f.path, changeMenu(f.path, side, f.index === '?', f.orig), { x: e.clientX, y: e.clientY });
         }}
         onkeydown={() => {}}
       >

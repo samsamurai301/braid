@@ -581,6 +581,35 @@ pub struct DiffParams {
     full: Option<String>,
 }
 
+/// What `from` and its companions ask to compare.
+pub fn spec_of(
+    from: &str,
+    sha: Option<String>,
+    base: Option<String>,
+    index: Option<u32>,
+    parent: Option<usize>,
+) -> Result<DiffSpec, String> {
+    Ok(match from {
+        "work" => DiffSpec::Work,
+        "index" => DiffSpec::Index,
+        "commit" => DiffSpec::Commit {
+            sha: sha.ok_or("Name the commit.")?,
+            parent: parent.unwrap_or(1),
+        },
+        "range" => match (base, sha) {
+            (Some(base), Some(sha)) => DiffSpec::Range { base, sha },
+            _ => return Err("Name both ends of the range.".into()),
+        },
+        "tree" => DiffSpec::Tree {
+            base: base.ok_or("Name what to compare your files with.")?,
+        },
+        "stash" => DiffSpec::Stash {
+            index: index.unwrap_or(0),
+        },
+        other => return Err(format!("Braid can't diff from {other}.")),
+    })
+}
+
 pub async fn diff(
     State(app): State<Arc<AppState>>,
     UrlPath((ws, repo)): UrlPath<(String, String)>,
@@ -590,44 +619,11 @@ pub async fn diff(
         Ok(t) => t,
         Err(r) => return r,
     };
-    let sha = some(p.sha.clone());
-    let spec = match p.from.as_deref().unwrap_or("work") {
-        "work" => DiffSpec::Work,
-        "index" => DiffSpec::Index,
-        "commit" => match sha {
-            Some(sha) => DiffSpec::Commit {
-                sha,
-                parent: p.parent.unwrap_or(1),
-            },
-            None => return err(StatusCode::UNPROCESSABLE_ENTITY, "Name the commit."),
-        },
-        "range" => match (some(p.base.clone()), sha) {
-            (Some(base), Some(sha)) => DiffSpec::Range { base, sha },
-            _ => {
-                return err(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Name both ends of the range.",
-                );
-            }
-        },
-        "tree" => match some(p.base.clone()) {
-            Some(base) => DiffSpec::Tree { base },
-            None => {
-                return err(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Name what to compare your files with.",
-                );
-            }
-        },
-        "stash" => DiffSpec::Stash {
-            index: p.index.unwrap_or(0),
-        },
-        other => {
-            return err(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                &format!("Braid can't diff from {other}."),
-            );
-        }
+    let from = p.from.as_deref().unwrap_or("work");
+    let (sha, base) = (some(p.sha.clone()), some(p.base.clone()));
+    let spec = match spec_of(from, sha, base, p.index, p.parent) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
     let path = some(p.path.clone());
     let orig = some(p.orig.clone()).filter(|_| path.is_some());
@@ -1016,44 +1012,6 @@ pub async fn rebase_plan(
         Ok(json!({ "onto": onto, "commits": commits }))
     })
     .await
-}
-
-#[derive(Deserialize, Default)]
-pub struct PatchParams {
-    wt: Option<String>,
-    sha: Option<String>,
-    base: Option<String>,
-    staged: Option<String>,
-}
-
-pub async fn patch(
-    State(app): State<Arc<AppState>>,
-    UrlPath((ws, repo)): UrlPath<(String, String)>,
-    Query(p): Query<PatchParams>,
-) -> Response {
-    let t = match target(&app, &ws, &repo, p.wt.clone()).await {
-        Ok(t) => t,
-        Err(r) => return r,
-    };
-    let (sha, base, staged) = (some(p.sha.clone()), some(p.base.clone()), flag(&p.staged));
-    let at = t.at.clone();
-    let made = tokio::task::spawn_blocking(move || {
-        Repo::open(&at).and_then(|r| r.patch(sha.as_deref(), base.as_deref(), staged))
-    })
-    .await;
-    // Plain text, ready to save as a .patch file or copy.
-    match made {
-        Ok(Ok(text)) => {
-            let mut res = text.into_response();
-            res.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/plain; charset=utf-8"),
-            );
-            res
-        }
-        Ok(Err(e)) => git_err(e, None),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
-    }
 }
 
 pub async fn undo_list(

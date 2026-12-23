@@ -2,12 +2,14 @@
   // A whole diff at once: two commits compared, one with the files on disk,
   // or a stash's changes. The files come from the diff itself.
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import { stashApply, stashDrop } from '../actions.ts';
   import { failure } from '../api.ts';
   import { countLines } from '../diff.ts';
   import { fileMenu } from '../menus.ts';
+  import { patchItems, patchName } from '../patches.ts';
   import { repo } from '../store.svelte.ts';
-    import type { DiffFile, FileItem } from '../types.ts';
+  import type { DiffFile, FileItem, PatchOf } from '../types.ts';
   import DiffView from './DiffView.svelte';
   import EmptyDiff from './EmptyDiff.svelte';
   import FileList from './FileList.svelte';
@@ -46,14 +48,19 @@
 
   const info = $derived(stash !== null ? repo.refs?.stashes.find((s) => s.index === stash) : null);
 
+  /** What is compared, in the words braidd takes. */
+  const of = $derived<PatchOf>(
+    stash !== null
+      ? { from: 'stash', index: stash }
+      : disk
+        ? { from: 'tree', base: base ?? undefined }
+        : { from: 'range', base: base ?? undefined, sha: sha ?? undefined },
+  );
+  const patch = $derived(patchName(stash !== null ? info?.message || `stash-${stash}` : `${from}-to-${to}`));
+
   $effect(() => {
     const api = repo.api;
-    const q =
-      stash !== null
-        ? { from: 'stash' as const, index: stash }
-        : disk
-          ? { from: 'tree' as const, base: base ?? undefined }
-          : { from: 'range' as const, base: base ?? undefined, sha: sha ?? undefined };
+    const q = of;
     const opts = { ws: repo.ws, context: repo.context, full };
     void repo.version;
     if (!api) return;
@@ -84,6 +91,19 @@
   const file = $derived(files.find((f) => f.path === path) ?? null);
 </script>
 
+{#snippet more()}
+  {#if files.length}
+    <button
+      class="bd-btn bd-btn--sm bd-btn--ghost icon"
+      aria-label="Patch of these changes"
+      title="Copy or save these changes as a patch"
+      onclick={(e) => repo.openMenu('These changes', patchItems(of, [], patch), e.currentTarget)}
+    >
+      <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
+  {/if}
+{/snippet}
+
 <section class="range" aria-label={stash !== null ? `Stash ${stash}` : `Comparing ${from} with ${to}`}>
   <header>
     {#if stash !== null}
@@ -91,6 +111,7 @@
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, false)}>Apply</button>
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, true)}>Pop</button>
       <button class="bd-btn bd-btn--sm bd-btn--ghost danger" onclick={() => stashDrop([stash as number])}>Drop</button>
+      {@render more()}
     {:else}
       <h2>
         Comparing <span class="mono">{from}</span> → <span class="mono">{to}</span>
@@ -102,6 +123,7 @@
           Swap
         </button>
       {/if}
+      {@render more()}
       {#if onstop}<button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={onstop}>Stop comparing</button>{/if}
     {/if}
   </header>
@@ -116,7 +138,7 @@
         selected={path}
         label="Changed files"
         onselect={(p) => (path = p)}
-        onmenu={(p, at) => repo.openMenu(p, fileMenu(p, stash === null ? sha : null), at)}
+        onmenu={(p, at) => repo.openMenu(p, fileMenu(p, stash === null ? sha : null, of, files.find((f) => f.path === p)?.orig ?? null), at)}
       />
       {#if file}
         <DiffView
@@ -170,6 +192,11 @@
   }
   .danger {
     color: var(--crit);
+  }
+  .icon {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
   }
   .split {
     display: grid;

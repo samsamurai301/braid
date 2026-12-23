@@ -1212,19 +1212,160 @@ fn commit_details_files_children_and_patches() {
     assert_eq!(repo.children_of(&one, 1000).unwrap(), vec![two.clone()]);
     let sums = repo.summaries(&[one.clone(), two.clone()]).unwrap();
     assert_eq!(sums[&two].2, "Two");
+}
 
-    let patch = repo.patch(Some(&two), None, false).unwrap();
-    assert!(patch.contains("Subject: [PATCH] Two"));
-    // Apply one commit's patch on a branch from its parent.
-    git(d, &["checkout", "-q", "-b", "replay", &one]);
-    let text_patch = git(d, &["diff", &one, &two, "--", "new.txt", "old.txt"]) + "\n";
-    repo.apply_patch(&text_patch, true, false, quiet()).unwrap();
-    repo.apply_patch(&text_patch, false, true, quiet()).unwrap();
-    assert_eq!(read(d, "new.txt"), "a\nb\nc\n");
-    assert!(
-        repo.apply_patch("not a patch", true, false, quiet())
-            .is_err()
+#[test]
+fn patches_carry_any_change_to_another_checkout() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    // Settings that change how a diff looks must not change a patch.
+    git(d, &["config", "diff.noprefix", "true"]);
+    git(d, &["config", "format.noprefix", "true"]);
+    write(d, "old name.txt", "a\nb\nc\nd\n");
+    std::fs::write(d.join("bin.dat"), [0u8, 9]).unwrap();
+    std::fs::write(d.join("latin.txt"), b"caf\xe9\n").unwrap();
+    let one = commit_all(d, "one");
+    // Another checkout at the same commit takes each patch.
+    let other = tempfile::tempdir().unwrap();
+    let o = other.path().join("copy");
+    let from = d.display().to_string();
+    git(other.path(), &["clone", "-q", &from, "copy"]);
+    pin_config(&o);
+    let there = Repo::open(&o).unwrap();
+    let same = |what: &str| {
+        for f in ["bin.dat", "latin.txt", "new.txt", "old name.txt", "own.txt"] {
+            assert_eq!(
+                std::fs::read(d.join(f)).ok(),
+                std::fs::read(o.join(f)).ok(),
+                "{what}: {f}"
+            );
+        }
+    };
+    let apply = |patch: &[u8], what: &str| {
+        let c = there.check_patch(patch).unwrap();
+        assert_eq!((c.problem, c.here), (None, false), "{what}");
+        there.apply_patch(patch, quiet()).unwrap();
+        same(what);
+        let again = there.check_patch(patch).unwrap();
+        assert!(again.problem.is_some() && again.here, "{what}");
+        git(&o, &["reset", "-q", "--hard"]);
+        git(&o, &["clean", "-qfd"]);
+    };
+
+    // Everything local: staged, unstaged, new, binary, not UTF-8, renamed.
+    git(d, &["mv", "old name.txt", "new.txt"]);
+    write(d, "new.txt", "a\nb\nc\nd\ne\n");
+    std::fs::write(d.join("bin.dat"), [0u8, 1, 2]).unwrap();
+    git(d, &["add", "bin.dat"]);
+    std::fs::write(d.join("latin.txt"), b"caf\xe9s\n").unwrap();
+    write(d, "own.txt", "mine\n");
+    let head = DiffSpec::Tree {
+        base: "HEAD".into(),
+    };
+    let all = repo.patch(&head, &[]).unwrap();
+    apply(&all, "local changes");
+    assert_eq!(git(d, &["status", "--porcelain", "own.txt"]), "?? own.txt");
+    let c = there.check_patch(&all).unwrap();
+    let files: Vec<_> = c.files.iter().map(|f| (f.path.as_str(), f.added)).collect();
+    let want = [
+        ("bin.dat", None),
+        ("latin.txt", Some(1)),
+        ("new.txt", Some(1)),
+        ("own.txt", Some(1)),
+    ];
+    assert_eq!(files, want);
+    let touched = there.patch_paths(&all).unwrap();
+    assert_eq!(
+        touched,
+        ["bin.dat", "latin.txt", "new.txt", "old name.txt", "own.txt"]
     );
+
+    // One file, of one side.
+    let one_file = |spec: &DiffSpec, p: &str| {
+        String::from_utf8_lossy(&repo.patch(spec, &[p.to_string()]).unwrap()).into_owned()
+    };
+    let work = one_file(&DiffSpec::Work, "own.txt");
+    assert!(
+        work.starts_with("diff --git a/own.txt b/own.txt\nnew file"),
+        "{work}"
+    );
+    assert!(
+        one_file(&DiffSpec::Work, "bin.dat").is_empty(),
+        "it's staged"
+    );
+    assert!(one_file(&DiffSpec::Index, "bin.dat").contains("GIT binary patch"));
+
+    // A commit with its message, and one file of it; the first one too.
+    git(d, &["add", "-A"]);
+    git(d, &["commit", "-qm", "Two\n\nWith a body."]);
+    let commit = |sha: &str| DiffSpec::Commit {
+        sha: sha.into(),
+        parent: 1,
+    };
+    let mail = repo.patch(&commit("HEAD"), &[]).unwrap();
+    assert!(String::from_utf8_lossy(&mail).contains("Subject: [PATCH] Two\n\nWith a body."));
+    apply(&mail, "a commit");
+    let part = one_file(&commit("HEAD"), "own.txt");
+    assert!(
+        part.contains("Subject: [PATCH] Two") && !part.contains("latin.txt"),
+        "{part}"
+    );
+    assert!(one_file(&commit(&one), "bin.dat").contains("Subject: [PATCH] one"));
+    assert!(
+        one_file(&commit("HEAD"), "nowhere.txt").is_empty(),
+        "never another commit's"
+    );
+    let range = DiffSpec::Range {
+        base: one.clone(),
+        sha: "HEAD".into(),
+    };
+    apply(&repo.patch(&range, &[]).unwrap(), "a range");
+
+    // A merge as it reads against its first parent, and a stash with the
+    // new file it holds.
+    git(d, &["checkout", "-q", "-b", "side", &one]);
+    write(d, "side.txt", "s\n");
+    commit_all(d, "side");
+    git(d, &["merge", "-q", "--no-edit", "main"]);
+    let merge = one_file(&commit("HEAD"), "own.txt");
+    assert!(
+        merge.starts_with("diff --git a/own.txt b/own.txt"),
+        "{merge}"
+    );
+    write(d, "own.txt", "stashed\n");
+    write(d, "brand new.txt", "n\n");
+    git(d, &["stash", "push", "-q", "-u"]);
+    let stash = repo.patch(&DiffSpec::Stash { index: 0 }, &[]).unwrap();
+    let stash = String::from_utf8_lossy(&stash);
+    assert!(
+        stash.contains("+stashed") && stash.contains("+++ b/brand new.txt"),
+        "{stash}"
+    );
+
+    // What doesn't fit says so and changes nothing; what isn't a patch too.
+    write(&o, "latin.txt", "something else\n");
+    let c = there.check_patch(&mail).unwrap();
+    assert!(c.problem.unwrap().contains("latin.txt"));
+    assert!(!c.here);
+    assert!(there.apply_patch(&mail, quiet()).is_err());
+    assert!(!o.join("own.txt").exists(), "all or nothing");
+    assert!(there.check_patch(b"not a patch").is_err());
+
+    // Nor is a conflict a patch, but the files as they are now can be one.
+    git(d, &["checkout", "-qf", "-b", "clash", &one]);
+    std::fs::write(d.join("latin.txt"), "clash\n").unwrap();
+    commit_all(d, "clash");
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(d)
+        .args(["merge", "-q", "main"])
+        .output()
+        .unwrap();
+    let e = repo
+        .patch(&DiffSpec::Work, &["latin.txt".into()])
+        .unwrap_err();
+    assert!(e.to_string().contains("conflicts"), "{e}");
+    assert!(one_file(&head, "latin.txt").contains("+<<<<<<<"));
 }
 
 #[test]

@@ -17,6 +17,7 @@ pub mod lfs;
 pub mod log;
 pub mod ops;
 mod parse;
+pub mod patch;
 pub mod rebase;
 pub mod refs;
 pub mod remote;

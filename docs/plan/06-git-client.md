@@ -261,7 +261,7 @@ Every repo route is `/v1/repos/{ws}/{repo}/…`, where `{ws}` is the workspace I
 | `GET reflog` | Reflog entries of HEAD or a branch |
 | `GET conflict` | Base, ours, theirs and the current result for one conflicted file |
 | `GET rebase/plan` | Commits an interactive rebase onto a revision would replay |
-| `GET patch` | A patch for a commit, a range or the working tree |
+| `GET patch` | Any `diff` as patch text: `from` and its companions, `paths` a JSON list; one commit comes as `git am` takes it |
 
 `log` takes `limit` (default 500, at most 5,000), `order` (`topo` or `date`), `scope` (`all`, `head` or `refs` with `refs=<full names separated by spaces>`), `hide` (refs left out of `all`, written the same way; `refs/remotes/origin/*` hides a whole remote, `refs/stash` the stashes, which are otherwise one row each, labelled `stash@{n}`), `first_parent`, `reflog`, and the search filters `q` (message, case-insensitive; a SHA prefix of 4 or more brings back the whole history around its commit instead, named in `found`), `author`, `path` and `content` (commits whose diff adds or removes text matching it, `-G`).
 
@@ -301,7 +301,9 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `bisect` | `{ action: 'start'|'good'|'bad'|'skip'|'reset', rev? }` |
 | `ignore` | `{ pattern, where: 'gitignore'|'exclude' }` |
 | `undo` | `{ id }` |
-| `submodule`, `patch/apply` | `{ action, paths? }`, `{ patch, check?, index? }` (G6) |
+| `submodule` | `{ action, paths? }` (G6) |
+| `patch/save` | `{ from, sha?, base?, index?, parent?, paths, to }`: writes a new `.patch` or `.diff` file, never over one (G6) |
+| `patch/check`, `patch/apply` | `{ patch }`, or `{ base64 }` when it isn't UTF-8. The check answers `PatchCheck`; applying changes files on disk only and can be undone (G6) |
 
 Workspace level: `POST /v1/clone { url, into, name? }` and `POST /v1/init { path }` (G4, G6); `GET /v1/activity?ws=` and `POST /v1/activity/{id}/cancel`.
 
@@ -731,6 +733,11 @@ interface Stats {
 // GET editor → Editors; POST editor { editor: string | null } → Editors (one of `editors`, null: Braid picks)
 //   Order: `editor` in ~/.braid/settings.toml (a known one, or a command with {file} and {line} written there by
 //   hand), git's core.editor and $VISUAL when they name a graphical editor, then the first one installed.
+interface PatchCheck {
+  files: { path: string; added: number | null; removed: number | null }[];   // null: binary
+  problem: string | null;             // git's words when it doesn't fit
+  here: boolean;                      // because its changes are here already
+}
 interface EditorUse { id: string | null; name: string; why: 'setting' | 'core.editor' | 'VISUAL' | 'installed' }
 interface Editors { setting: string | null; uses: EditorUse | null; automatic: EditorUse | null; problem: string | null; file: string; editors: { id: string; name: string; installed: boolean }[] }
 // POST external { kind: 'diff' | 'merge', path, from?: 'work' | 'index' | 'commit', sha? }

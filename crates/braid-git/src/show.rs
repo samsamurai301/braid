@@ -238,58 +238,6 @@ impl Repo {
             .collect())
     }
 
-    /// A patch: one commit or `base..sha` as `format-patch` writes it, or
-    /// the working tree (`staged`: the index) as `git diff` does.
-    pub fn patch(&self, sha: Option<&str>, base: Option<&str>, staged: bool) -> Result<String> {
-        let out = match (sha, base) {
-            (Some(sha), Some(base)) => {
-                let range = format!("{}..{}", self.commit_sha(base)?, self.commit_sha(sha)?);
-                self.run(&["format-patch", "--stdout", "--no-signature", &range, "--"])?
-            }
-            (Some(sha), None) => {
-                let sha = self.commit_sha(sha)?;
-                self.run(&[
-                    "format-patch",
-                    "--stdout",
-                    "--no-signature",
-                    "-1",
-                    &sha,
-                    "--",
-                ])?
-            }
-            (None, _) => {
-                let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--binary"];
-                if staged {
-                    args.push("--cached");
-                }
-                args.push("--");
-                self.run(&args)?
-            }
-        };
-        Ok(String::from_utf8_lossy(&out).into_owned())
-    }
-
-    /// Applies a patch to the working tree (and index when `index`), or
-    /// only checks it applies.
-    pub fn apply_patch(
-        &self,
-        patch: &str,
-        check: bool,
-        index: bool,
-        live: Live<'_>,
-    ) -> Result<String> {
-        let mut args = vec!["apply", "--whitespace=nowarn"];
-        if check {
-            args.push("--check");
-        }
-        if index {
-            args.push("--index");
-        }
-        args.push("-");
-        let out = self.write(&args, Some(patch.as_bytes()), live)?;
-        Ok(out.check(self, &args)?.text)
-    }
-
     // Undo primitives ---------------------------------------------------
 
     /// Where HEAD points: `Ok(Some(branch))` on a branch, `Ok(None)` when

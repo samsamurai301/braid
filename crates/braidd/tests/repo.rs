@@ -521,7 +521,7 @@ async fn bodies_as_the_ui_sends_them() {
     assert_eq!(made["ok"], true);
     let sha = git(&d.web, &["rev-parse", "HEAD"]);
     let (status, text) = d
-        .call("GET", &d.url(&format!("patch?kind=commit&sha={sha}")), None)
+        .call("GET", &d.url(&format!("patch?from=commit&sha={sha}")), None)
         .await;
     assert_eq!(status, StatusCode::OK);
     assert!(text.as_str().unwrap().starts_with("From "), "{text}");
@@ -1581,4 +1581,96 @@ async fn the_editor_is_a_setting_then_what_git_uses() {
             .unwrap()
             .contains("settings.toml")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_is_copied_saved_checked_applied_and_undone() {
+    let d = Daemon::start().await;
+    std::fs::write(d.web.join("src/cart.ts"), "a\nB\nc\nd\n").unwrap();
+    std::fs::write(d.web.join("new one.ts"), "n\n").unwrap();
+
+    // As the UI asks: local changes, one file of them, a commit's file.
+    let all = d.get("patch?from=tree&base=HEAD").await;
+    let all = all.as_str().unwrap();
+    assert!(
+        all.contains("+d") && all.contains("+++ b/new one.ts"),
+        "{all}"
+    );
+    let one = d
+        .get("patch?from=work&paths=%5B%22new%20one.ts%22%5D")
+        .await;
+    assert!(!one.as_str().unwrap().contains("cart.ts"));
+    let commit = d
+        .get("patch?from=commit&sha=HEAD&parent=1&paths=%5B%22src%2Fcart.ts%22%5D")
+        .await;
+    assert!(commit.as_str().unwrap().contains("Subject: [PATCH] second"));
+    let (status, v) = d.call("GET", &d.url("patch?from=index"), None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+
+    // Saved to a new file, never over one, and never as anything else.
+    let to = d.web.join("../local.patch").display().to_string();
+    let save = json!({ "from": "tree", "base": "HEAD", "paths": [], "to": to });
+    assert_eq!(d.ok("patch/save", save.clone()).await["bytes"], all.len());
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), all);
+    let (status, v) = d.post("patch/save", save).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v.to_string().contains("exists already"), "{v}");
+    let rc = json!({ "from": "tree", "base": "HEAD", "paths": [], "to": d.web.join("../.zshrc") });
+    assert_eq!(
+        d.post("patch/save", rc).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // Here already; then, on a clean checkout, it fits and goes in.
+    let check = d.ok("patch/check", json!({ "patch": all })).await;
+    assert_eq!(check["here"], true, "{check}");
+    git(&d.web, &["checkout", "-q", "."]);
+    std::fs::remove_file(d.web.join("new one.ts")).unwrap();
+    let check = d.ok("patch/check", json!({ "patch": all })).await;
+    assert_eq!(
+        (&check["problem"], &check["here"]),
+        (&Value::Null, &json!(false))
+    );
+    assert_eq!(
+        check["files"],
+        json!([
+            { "path": "new one.ts", "added": 1, "removed": 0 },
+            { "path": "src/cart.ts", "added": 1, "removed": 0 },
+        ])
+    );
+    assert_eq!(
+        git(&d.web, &["status", "--porcelain"]),
+        "",
+        "a check changes nothing"
+    );
+    let r = d.ok("patch/apply", json!({ "patch": all })).await;
+    let undo = r["undo"].as_str().unwrap().to_string();
+    let read = |p: &str| std::fs::read_to_string(d.web.join(p)).ok();
+    assert_eq!(
+        (
+            read("new one.ts").as_deref(),
+            read("src/cart.ts").as_deref()
+        ),
+        (Some("n\n"), Some("a\nB\nc\nd\n"))
+    );
+    d.ok("undo", json!({ "id": undo })).await;
+    assert_eq!(
+        (read("new one.ts"), read("src/cart.ts").as_deref()),
+        (None, Some("a\nB\nc\n"))
+    );
+
+    // Bytes that aren't UTF-8 travel as base64: "caf\xe9\n" here.
+    let latin = "ZGlmZiAtLWdpdCBhL2wudHh0IGIvbC50eHQKbmV3IGZpbGUgbW9kZSAxMDA2NDQKLS0tIC9kZXYvbnVsbAorKysgYi9sLnR4dApAQCAtMCwwICsxIEBACitjYWbpCg==";
+    d.ok("patch/apply", json!({ "base64": latin })).await;
+    assert_eq!(std::fs::read(d.web.join("l.txt")).unwrap(), b"caf\xe9\n");
+    for bad in [
+        json!({ "patch": "hello" }),
+        json!({ "patch": " \n" }),
+        json!({}),
+    ] {
+        assert_eq!(
+            d.post("patch/check", bad).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
 }

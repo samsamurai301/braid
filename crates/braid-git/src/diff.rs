@@ -184,7 +184,9 @@ impl Repo {
             }
             DiffSpec::Tree { base } => {
                 let base = self.commit_sha(base)?;
-                files.extend(self.diff_tree(&args, &base, &opts.paths)?);
+                let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+                let out = self.diff_with_untracked(&argv, &[&base], &opts.paths)?;
+                files.extend(parse_diff(&out)?);
             }
             DiffSpec::Stash { index } => {
                 let tip = self.commit_sha(&format!("stash@{{{index}}}"))?;
@@ -270,7 +272,7 @@ impl Repo {
 
     /// The `n`th parent of `sha` (1-based), or the empty tree for a root
     /// commit.
-    fn parent_of(&self, sha: &str, n: usize) -> Result<String> {
+    pub(crate) fn parent_of(&self, sha: &str, n: usize) -> Result<String> {
         let spec = format!("{sha}^{}", n.max(1));
         match self.resolve(&spec)? {
             Some(p) => Ok(p),
@@ -288,10 +290,19 @@ impl Repo {
         parse_diff(&out)
     }
 
-    /// `base` → the files on disk. Git leaves untracked files out, so they
-    /// are marked as "to be added" in a copy of the index and git reads
-    /// that: the person's own index isn't touched.
-    fn diff_tree(&self, args: &[String], base: &str, paths: &[String]) -> Result<Vec<DiffFile>> {
+    /// Runs a diff of the files on disk that takes in the untracked ones.
+    /// Git leaves those out, so they are marked as "to be added" in a copy
+    /// of the index and git reads that: the person's own isn't touched.
+    pub(crate) fn diff_with_untracked(
+        &self,
+        args: &[&str],
+        revs: &[&str],
+        paths: &[String],
+    ) -> Result<Vec<u8>> {
+        let mut argv = args.to_vec();
+        argv.extend(revs);
+        argv.push("--");
+        argv.extend(paths.iter().map(String::as_str));
         let mut ls = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
         ls.extend(paths.iter().map(String::as_str));
         let mut untracked = self.run(&ls)?;
@@ -302,7 +313,7 @@ impl Repo {
             .collect::<Vec<_>>()
             .concat();
         if untracked.is_empty() {
-            return self.diff_run(args, &[base], paths);
+            return self.run(&argv);
         }
         let copy = IndexCopy::new(&self.git_dir()?.join("index"))?;
         let index = copy.0.display().to_string();
@@ -322,14 +333,11 @@ impl Repo {
             },
         )?
         .check(self, &add)?;
-        let mut argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        argv.extend([base, "--"]);
-        argv.extend(paths.iter().map(String::as_str));
         let exec = Exec {
             env: &env,
             ..Exec::default()
         };
-        parse_diff(&self.exec(&argv, exec)?.check(self, &argv)?.stdout)
+        Ok(self.exec(&argv, exec)?.check(self, &argv)?.stdout)
     }
 
     fn diff_untracked(&self, args: &[String], path: &str) -> Result<Vec<DiffFile>> {

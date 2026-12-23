@@ -11,6 +11,7 @@ mod ai;
 mod commands;
 mod editor;
 mod forge;
+mod patch;
 mod reads;
 mod tools;
 pub mod undo;
@@ -121,7 +122,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/reflog"), get(reads::reflog))
         .route(&format!("{r}/conflict"), get(reads::conflict))
         .route(&format!("{r}/rebase/plan"), get(reads::rebase_plan))
-        .route(&format!("{r}/patch"), get(reads::patch))
+        .route(&format!("{r}/patch"), get(patch::get))
         .route(
             &format!("{r}/undo"),
             get(reads::undo_list).post(writes::undo),
@@ -167,7 +168,9 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/push"), post(writes::push))
         .route(&format!("{r}/bisect"), post(writes::bisect))
         .route(&format!("{r}/ignore"), post(writes::ignore))
-        .route(&format!("{r}/patch/apply"), post(writes::patch_apply))
+        .route(&format!("{r}/patch/apply"), post(patch::apply))
+        .route(&format!("{r}/patch/check"), post(patch::check))
+        .route(&format!("{r}/patch/save"), post(patch::save))
         .route(&format!("{r}/submodule"), post(writes::submodule))
         .route(&format!("{r}/lfs"), get(tools::lfs).post(tools::lfs_write))
         .route(&format!("{r}/lfs/locks"), get(tools::lfs_locks))

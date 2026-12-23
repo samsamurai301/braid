@@ -24,6 +24,9 @@ import type {
   LfsLock,
   Log,
   LogQuery,
+  PatchCheck,
+  PatchOf,
+  PatchText,
   Prediction,
   PullRequest,
   RebasePlan,
@@ -197,8 +200,6 @@ export class RepoApi {
   aiReview(agent: AgentId, base: string | null): Promise<{ review: string; activity: string }> {
     return this.post('ai/review', { agent, base });
   }
-  /** Opens the repo, a folder or a file in the editor, a terminal or the
-   * file manager on this machine. */
   editors(): Promise<Editors> {
     return this.get('editor');
   }
@@ -206,6 +207,8 @@ export class RepoApi {
   setEditor(editor: string | null): Promise<Editors> {
     return this.post('editor', { editor });
   }
+  /** Opens the repo, a folder or a file in the editor, a terminal or the
+   * file manager on this machine. */
   open(what: 'files' | 'terminal' | 'editor', path: string | null = null, line: number | null = null): Promise<{ ok: boolean; message: string }> {
     return this.post('open', { what, path, line });
   }
@@ -222,11 +225,26 @@ export class RepoApi {
     return this.get('undo');
   }
 
-  /** A patch as text: a commit, a range or the working tree. */
-  async patch(params: Record<string, Param>): Promise<string> {
+  /** A change as patch text. */
+  async patch(of: PatchOf, paths: string[] = []): Promise<string> {
+    const params = { ...of, paths: paths.length ? JSON.stringify(paths) : null };
     const res = await fetch(this.url('patch', params), { headers: { authorization: `Bearer ${currentToken() ?? ''}` } });
-    if (!res.ok) throw new ApiError(res.status, `Braid couldn’t make the patch (${res.status}).`);
-    return res.text();
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new ApiError(res.status, body?.error ?? `Braid couldn’t make the patch (${res.status}).`);
+    }
+    try {
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await res.arrayBuffer());
+    } catch {
+      throw new ApiError(422, 'This patch has text that isn’t UTF-8, and copying would change it. Save it as a file instead.');
+    }
+  }
+  /** Writes it to a new file on this machine. */
+  savePatch(of: PatchOf, paths: string[], to: string): Promise<{ ok: boolean; file: string; bytes: number }> {
+    return this.post('patch/save', { ...of, paths, to });
+  }
+  checkPatch(text: PatchText): Promise<PatchCheck> {
+    return this.post('patch/check', text);
   }
 
   /** An image at a revision, in the index (`INDEX`) or on disk (`WORK`),

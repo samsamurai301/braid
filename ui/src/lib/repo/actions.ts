@@ -9,6 +9,7 @@ import { clone as cloneRepo, failure } from './api.ts';
 import { NO_COLLAPSE } from './collapse.ts';
 import type { Field, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
+import { applyPatchClipboard, applyPatchFile, copyPatch, LOCAL, localName, savePatch } from './patches.ts';
 import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
 import { badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
@@ -848,6 +849,10 @@ function moreActions(): RepoAction[] {
     { id: 'g:editor', label: 'Choose the editor', detail: 'What “Open in editor” uses', run: () => void ex.chooseEditor() },
     { id: 'g:open-terminal', label: 'Open the repo in a terminal', run: () => void ex.openIn('terminal') },
     { id: 'g:open-files', label: `Show the repo in ${ex.filesName()}`, run: () => void ex.openIn('files') },
+    { id: 'g:patch-copy', label: 'Copy local changes as a patch', run: () => void copyPatch(LOCAL) },
+    { id: 'g:patch-save', label: 'Save local changes as a patch', run: () => savePatch(LOCAL, [], localName()) },
+    { id: 'g:patch-apply', label: 'Apply a patch file', detail: 'Checked before anything changes', run: () => applyPatchFile() },
+    { id: 'g:patch-paste', label: 'Apply the patch on the clipboard', detail: 'Checked before anything changes', run: () => void applyPatchClipboard() },
     { id: 'g:cleanup', label: 'Clean up branches', detail: 'Merged branches, and ones whose upstream is gone', run: () => void ex.cleanUpBranches() },
     { id: 'g:init', label: 'Create a repository', run: () => ex.createRepo() },
     { id: 'g:ignore-template', label: 'Add an ignore template', detail: 'Node, Rust, macOS and more', run: () => void ex.addIgnoreTemplate() },

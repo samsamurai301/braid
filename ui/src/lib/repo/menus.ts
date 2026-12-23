@@ -5,10 +5,11 @@ import * as act from './actions.ts';
 import { sideCount } from './collapse.ts';
 import { COLUMNS, NO_COLUMNS, toggleColumn } from './columns.ts';
 import * as ex from './extras.ts';
+import { applyPatchClipboard, applyPatchFile, commitPatch, copyPatch, LOCAL, localName, patchItems, patchName, savePatch } from './patches.ts';
 import { isShown, localRef, remoteRef, STASHES, tagRef, wholeRemote } from './shown.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
 import { plural, short } from './text.ts';
-import type { Branch, CommandOn, FlowKind, LogCommit, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
+import type { Branch, CommandOn, FlowKind, LogCommit, PatchOf, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
 import { app } from '../app.svelte.ts';
 
 const sep: MenuItem = { separator: true };
@@ -230,6 +231,7 @@ export function stashMenu(s: Stash): MenuItem[] {
     { label: 'Apply', run: () => act.stashApply(s.index, false) },
     { label: 'Pop (apply and drop)', run: () => act.stashApply(s.index, true) },
     { label: 'Rename…', run: () => ex.renameStash(s.index, s.message) },
+    ...patchItems({ from: 'stash', index: s.index }, [], patchName(s.message || `stash-${s.index}`)),
     sep,
     { label: 'Drop…', run: () => act.stashDrop([s.index]), danger: true },
   ];
@@ -314,14 +316,7 @@ export function commitMenu(c: LogCommit): MenuItem[] {
       ...compareItems(c.sha, repo.nameOf(c.sha), c.sha),
       { label: 'Copy SHA', run: () => void copy(c.sha, 'the SHA') },
       { label: 'Copy subject', run: () => void copy(c.subject, 'the subject') },
-      {
-        label: 'Copy as patch',
-        run: () =>
-          void repo.api
-            ?.patch({ kind: 'commit', sha: c.sha })
-            .then((p) => copy(p, 'the patch'))
-            .catch(() => repo.say('Braid couldn’t make the patch.')),
-      },
+      ...patchItems(...commitPatch(c.sha, c.subject)),
     );
     if (!bisecting) items.push({ label: 'Start bisecting', run: () => act.bisect('start') });
     items.push(...commandItems('commit', { sha: c.sha, branch: repo.state?.head.branch ?? null }));
@@ -329,8 +324,9 @@ export function commitMenu(c: LogCommit): MenuItem[] {
   return items;
 }
 
-/** A file in a commit, a stash or a compare. */
-export function fileMenu(path: string, rev: string | null): MenuItem[] {
+/** A file in a commit, a stash or a compare; `diff` is what the list
+ * shows, and `orig` where the file was before a rename. */
+export function fileMenu(path: string, rev: string | null, diff: PatchOf | null = null, orig: string | null = null): MenuItem[] {
   const items: MenuItem[] = [
     { label: 'Blame', run: () => showBlame(path, rev) },
     { label: 'History of this file', run: () => showHistory(path) },
@@ -339,12 +335,13 @@ export function fileMenu(path: string, rev: string | null): MenuItem[] {
   items.push(sep, ...openItems(path));
   if (rev) items.push({ label: 'Open in diff tool', run: () => ex.externalTool('diff', path, 'commit', rev) });
   items.push(...commandItems('file', { file: path, sha: rev }));
+  if (diff) items.push(sep, ...patchItems(diff, withOrig(path, orig), patchName(baseName(path))));
   items.push(sep, { label: 'Copy path', run: () => void copy(path, 'the path') });
   return items;
 }
 
 /** A file in Local changes. */
-export function changeMenu(path: string, side: 'work' | 'index', untracked: boolean): MenuItem[] {
+export function changeMenu(path: string, side: 'work' | 'index', untracked: boolean, orig: string | null = null): MenuItem[] {
   const items: MenuItem[] =
     side === 'work'
       ? [
@@ -360,9 +357,13 @@ export function changeMenu(path: string, side: 'work' | 'index', untracked: bool
   items.push(sep, ...openItems(path));
   if (!untracked) items.push({ label: 'Open in diff tool', run: () => ex.externalTool('diff', path, side) });
   items.push(...commandItems('file', { file: path }));
-  items.push(sep, { label: 'Copy path', run: () => void copy(path, 'the path') });
+  items.push(sep, ...patchItems({ from: side }, withOrig(path, orig), patchName(baseName(path))), { label: 'Copy path', run: () => void copy(path, 'the path') });
   return items;
 }
+
+const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+/** A rename is a rename only with both names. */
+const withOrig = (path: string, orig: string | null): string[] => (orig && orig !== path ? [orig, path] : [path]);
 
 export function showBlame(path: string, rev: string | null): void {
   repo.path = path;
@@ -392,6 +393,11 @@ export function toolbarMore(): MenuItem[] {
     sep,
     ...openItems(null, null, true),
     { label: 'Choose the editor…', run: () => void ex.chooseEditor() },
+    sep,
+    { label: 'Copy local changes as a patch', run: () => void copyPatch(LOCAL) },
+    { label: 'Save local changes as a patch…', run: () => savePatch(LOCAL, [], localName()) },
+    { label: 'Apply a patch file…', run: () => applyPatchFile() },
+    { label: 'Apply the patch on the clipboard…', run: () => void applyPatchClipboard() },
   ];
   const cmds = ex.commandsFor('repo');
   if (cmds.length) items.push(sep, ...cmds.map((c) => ({ label: `${c.name}${c.confirm || c.inputs.length ? '…' : ''}`, run: () => ex.runCommand(c, { branch: repo.state?.head.branch ?? null, sha: repo.state?.head.sha ?? null }) })));

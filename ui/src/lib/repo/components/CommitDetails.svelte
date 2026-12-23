@@ -6,7 +6,7 @@
   import { ago } from '../../format.ts';
   import { failure } from '../api.ts';
   import { fileMenu } from '../menus.ts';
-  import { repo } from '../store.svelte.ts';
+  import { repo, type MenuItem } from '../store.svelte.ts';
   import Linked from './Linked.svelte';
   import { dateTime, refWords, short } from '../text.ts';
   import type { CommitDetail, DiffFile } from '../types.ts';
@@ -90,6 +90,11 @@
     } catch {
       repo.say('The browser didn’t allow copying here.');
     }
+  }
+
+  function patchMenu(p: string): MenuItem[] {
+    const orig = detail?.files.find((f) => f.path === p)?.orig ?? null;
+    return fileMenu(p, detail?.sha ?? null, detail ? { from: 'commit', sha: detail.sha, parent: against } : null, orig);
   }
 
   const sig = $derived.by(() => {
@@ -180,7 +185,7 @@
           path = p;
           full = false;
         }}
-        onmenu={(p, at) => repo.openMenu(p, fileMenu(p, detail?.sha ?? null), at)}
+        onmenu={(p, at) => repo.openMenu(p, patchMenu(p), at)}
       />
       {#if detail.files.length}
         <DiffPane

@@ -622,3 +622,24 @@ export interface Editors {
   file: string;
   editors: { id: string; name: string; installed: boolean }[];
 }
+
+/** What a patch is made of, in the words `diff` takes. */
+export interface PatchOf {
+  from: DiffFrom;
+  sha?: string;
+  base?: string;
+  index?: number;
+  parent?: number;
+}
+
+/** A patch on its way to braidd: base64 when it isn't UTF-8. */
+export type PatchText = { patch: string } | { base64: string };
+
+export interface PatchCheck {
+  /** `added` and `removed` are null for binary files. */
+  files: { path: string; added: number | null; removed: number | null }[];
+  /** Git's words when it doesn't fit the files here. */
+  problem: string | null;
+  /** It doesn't fit because its changes are here already. */
+  here: boolean;
+}
