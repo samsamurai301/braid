@@ -1310,6 +1310,18 @@ fn commit_details_files_children_and_patches() {
         repo.children_of(&one, info.commit_time, 1000).unwrap(),
         vec![two.clone()]
     );
+    // Nobody's work: what a stash is made of, and what Braid keeps to undo.
+    std::fs::write(repo.root().join("stashed.txt"), "s\n").unwrap();
+    git(repo.root(), &["add", "stashed.txt"]);
+    let kept = git(repo.root(), &["stash", "create"]);
+    git(repo.root(), &["stash", "store", &kept]);
+    git(
+        repo.root(),
+        &["update-ref", "refs/braid/undo/1/work", &kept],
+    );
+    let tip = git(repo.root(), &["rev-parse", "HEAD"]);
+    let none: Vec<String> = Vec::new();
+    assert_eq!(repo.children_of(&tip, 0, 1000).unwrap(), none);
     let sums = repo.summaries(&[one.clone(), two.clone()]).unwrap();
     assert_eq!(sums[&two].2, "Two");
 }

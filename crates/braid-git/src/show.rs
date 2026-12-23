@@ -195,8 +195,9 @@ impl Repo {
         Ok(out)
     }
 
-    /// Commits whose parent `sha` is, among those reachable from any ref
-    /// (at most `scan` commits back from the tips). `since` is when `sha`
+    /// Commits whose parent `sha` is, among those reachable from HEAD or any
+    /// branch or tag (at most `scan` commits back from the tips): what a
+    /// stash is made of and what Braid keeps for undo aren't anyone's work. `since` is when `sha`
     /// was committed: nothing older can be its child, give or take a clock
     /// that was wrong by a day.
     pub fn children_of(&self, sha: &str, since: i64, scan: usize) -> Result<Vec<String>> {
@@ -204,7 +205,17 @@ impl Repo {
         let max = format!("--max-count={scan}");
         // Not `--since`, which takes a small number for a day or a year.
         let since = format!("--max-age={}", (since - 86_400).max(0));
-        let out = self.run(&["rev-list", "--all", "--parents", &since, &max, "--"])?;
+        let out = self.run(&[
+            "rev-list",
+            "--exclude=refs/stash",
+            "--exclude=refs/braid/*",
+            "--exclude=refs/notes/*",
+            "--all",
+            "--parents",
+            &since,
+            &max,
+            "--",
+        ])?;
         Ok(String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|l| {

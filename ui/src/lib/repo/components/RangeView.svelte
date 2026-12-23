@@ -122,7 +122,7 @@
 <section class="range" aria-label={stash !== null ? `Stash ${stash}` : `Comparing ${from} with ${to}`}>
   <header>
     {#if stash !== null}
-      <h2>{info?.message || `stash@{${stash}}`}{#if onDisk}<span class="against"> → on disk</span>{/if}</h2>
+      <h2>{info?.message || `stash@{${stash}}`}{#if onDisk}{' '}<span class="against">→ on disk</span>{/if}</h2>
       <button class="bd-btn bd-btn--sm" aria-pressed={onDisk} onclick={() => (repo.stashOnDisk = !onDisk)}>Compare with disk</button>
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, false)}>Apply</button>
       <button class="bd-btn bd-btn--sm" onclick={() => stashApply(stash as number, true)}>Pop</button>
