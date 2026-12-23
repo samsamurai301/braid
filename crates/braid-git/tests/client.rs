@@ -1990,3 +1990,60 @@ fn a_pattern_shows_what_it_would_ignore_first() {
     );
     assert_eq!(read(d, ".gitignore"), "old/\n", "only here");
 }
+
+#[test]
+fn a_name_with_brackets_or_a_star_means_that_file_only() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    for f in ["[id].ts", "i.ts", "a*.ts", "ab.ts"] {
+        write(d, f, "1\n");
+    }
+    commit_all(d, "one");
+    for f in ["[id].ts", "i.ts", "a*.ts", "ab.ts"] {
+        write(d, f, "2\n");
+    }
+    let picked = ["[id].ts".to_string(), "a*.ts".to_string()];
+    let staged = |repo: &Repo| -> Vec<String> {
+        let files = repo.status().unwrap().files;
+        files
+            .into_iter()
+            .filter(|f| f.index == 'M')
+            .map(|f| f.path)
+            .collect()
+    };
+    repo.stage(&picked, false, quiet()).unwrap();
+    assert_eq!(staged(&repo), ["[id].ts", "a*.ts"]);
+    let patch = repo.patch(&DiffSpec::Index, &picked[..1]).unwrap();
+    assert_eq!(
+        String::from_utf8(patch)
+            .unwrap()
+            .matches("diff --git")
+            .count(),
+        1
+    );
+    repo.unstage(&picked[..1], false, quiet()).unwrap();
+    assert_eq!(staged(&repo), ["a*.ts"]);
+    repo.unstage(&picked, false, quiet()).unwrap();
+    repo.discard(&picked, quiet()).unwrap();
+    assert_eq!(
+        (read(d, "[id].ts").as_str(), read(d, "a*.ts").as_str()),
+        ("1\n", "1\n")
+    );
+    assert_eq!(
+        (read(d, "i.ts").as_str(), read(d, "ab.ts").as_str()),
+        ("2\n", "2\n"),
+        "not picked"
+    );
+    git(d, &["commit", "-qam", "only i and ab"]);
+    assert_eq!(repo.file_history("[id].ts", 9).unwrap().len(), 1);
+    let typed = LogQuery {
+        limit: 10,
+        path: Some("i*.ts".into()),
+        ..LogQuery::default()
+    };
+    assert_eq!(
+        repo.log(&typed).unwrap().0.len(),
+        2,
+        "a typed filter may be a pattern"
+    );
+}

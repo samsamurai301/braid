@@ -302,6 +302,9 @@ impl Repo {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if names_paths(args) {
+            cmd.env("GIT_LITERAL_PATHSPECS", "1");
+        }
         cmd
     }
 
@@ -346,6 +349,22 @@ impl Repo {
             })
         }
     }
+}
+
+/// Whether git is given paths, which are always files the person picked and
+/// never patterns: `[id].ts` must not take `i.ts` along. Not said to every
+/// command, because git hands it on to hooks and tools it starts, whose own
+/// patterns would stop working. The log's path filter is typed, so that may
+/// be a pattern; a file's history names one file.
+fn names_paths(args: &[&str]) -> bool {
+    let end = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+    let (opts, paths) = args.split_at(end);
+    let typed = opts.contains(&"log") && !opts.contains(&"--follow");
+    (paths.len() > 1 || opts.iter().any(|a| a.starts_with("--pathspec-from-file")))
+        && !opts
+            .iter()
+            .any(|a| matches!(*a, "clone" | "lfs" | "submodule"))
+        && !typed
 }
 
 fn split_z(bytes: &[u8]) -> Vec<String> {
