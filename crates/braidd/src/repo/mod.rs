@@ -17,10 +17,13 @@ mod writes;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use axum::extract::DefaultBodyLimit;
-use axum::http::StatusCode;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -138,6 +141,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(writes::branch_upstream),
         )
         .route(&format!("{r}/branch/ff"), post(writes::branch_ff))
+        .route(&format!("{r}/tag"), get(tools::tag))
         .route(&format!("{r}/tag/create"), post(writes::tag_create))
         .route(&format!("{r}/tag/delete"), post(writes::tag_delete))
         .route(&format!("{r}/tag/push"), post(writes::tag_push))
@@ -163,6 +167,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/fetch"), post(writes::fetch))
         .route(&format!("{r}/pull"), post(writes::pull))
         .route(&format!("{r}/push"), post(writes::push))
+        .route(&format!("{r}/push/branches"), post(writes::push_branches))
         .route(&format!("{r}/bisect"), post(writes::bisect))
         .route(&format!("{r}/ignore"), post(writes::ignore))
         .route(&format!("{r}/patch/apply"), post(writes::patch_apply))
@@ -202,6 +207,25 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/v1/activity", get(reads::activity_list))
         .route("/v1/activity/{id}/cancel", post(writes::activity_cancel))
         .layer(DefaultBodyLimit::max(BODY_MAX))
+        .layer(axum::middleware::from_fn(to_the_end))
+}
+
+/// Runs every write to its end, also when the page that asked for it is
+/// closed meanwhile: git goes on regardless, so its lock, its activity and
+/// its undo entry must too. Notes the activity ID the client picked.
+async fn to_the_end(req: Request, next: Next) -> Response {
+    if req.method() != Method::POST {
+        return next.run(req).await;
+    }
+    let id = req
+        .headers()
+        .get("x-braid-activity")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| (4..=64).contains(&v.len()))
+        .filter(|v| v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .map(str::to_string);
+    let done = tokio::spawn(activity::WANTED.scope(id, next.run(req))).await;
+    done.unwrap_or_else(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."))
 }
 
 /// `?wt=` on every repo route.
@@ -297,9 +321,20 @@ pub fn git_err(e: braid_git::Error, activity: Option<String>) -> Response {
             Json(json!({ "error": E::Stale.to_string(), "activity": activity })),
         )
             .into_response(),
+        E::Unmerged(ref list) => {
+            let list: Vec<_> = list
+                .iter()
+                .map(|(name, n)| json!({ "name": name, "commits": n }))
+                .collect();
+            (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": e.to_string(), "unmerged": list, "activity": activity })),
+            )
+                .into_response()
+        }
         E::Cancelled => (
             StatusCode::CONFLICT,
-            Json(json!({ "error": "Cancelled.", "activity": activity })),
+            Json(json!({ "error": "Cancelled.", "cancelled": true, "activity": activity })),
         )
             .into_response(),
         E::Failed { stderr, .. } => (
@@ -409,38 +444,48 @@ pub async fn run_write<F>(app: Arc<AppState>, t: Target, w: Write, f: F) -> Resp
 where
     F: FnOnce(&Repo, Live<'_>) -> braid_git::Result<Outcome> + Send + 'static,
 {
-    let gate = app.repos.lock_for(&t.at);
-    let _guard = gate.lock().await;
     let act = app
         .repos
         .activities
         .start(&app.repos.events, &t.ws, &t.repo, &w.title, &w.command);
+    let gate = app.repos.lock_for(&t.at);
+    let Some(_guard) = turn(&gate, &act).await else {
+        act.finish("cancelled", None);
+        return git_err(braid_git::Error::Cancelled, Some(act.id()));
+    };
     let worker = act.clone();
     let at = t.at.clone();
     let plan = w.plan.clone();
     let done = tokio::task::spawn_blocking(move || {
         let repo = Repo::open(&at)?;
+        let start = repo.op_start().ok().flatten();
         let before = undo::before(&repo, &plan);
         let line = |l: &str| worker.line(l);
         let live = Live {
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        let out = f(&repo, live)?;
-        let action = if out.ok {
-            undo::after(&repo, &plan, before)
-        } else {
-            None
-        };
-        Ok::<_, braid_git::Error>((out, action))
+        let out = f(&repo, live);
+        // Even when it failed: some of it may have happened.
+        let left = undo::record(&repo, &plan, before, start.as_ref());
+        Ok::<_, braid_git::Error>((out, left))
     })
     .await;
+    let done = done.map(|r| {
+        r.and_then(|(out, left)| {
+            let undo = left.map(|(title, action)| {
+                app.repos
+                    .undo
+                    .push(&t.at, title.as_deref().unwrap_or(&w.title), action)
+            });
+            out.map(|o| (o, undo))
+        })
+    });
     app.repos.changed(&t.ws, &t.repo);
     let id = act.id();
     match done {
-        Ok(Ok((out, action))) => {
+        Ok(Ok((out, undo))) => {
             act.finish(if out.ok { "ok" } else { "failed" }, Some(&out.output));
-            let undo = action.map(|a| app.repos.undo.push(&t.at, &w.title, a));
             Json(WriteOut {
                 ok: out.ok,
                 activity: id,
@@ -452,16 +497,7 @@ where
             .into_response()
         }
         Ok(Err(e)) => {
-            let state = if matches!(e, braid_git::Error::Cancelled) {
-                "cancelled"
-            } else {
-                "failed"
-            };
-            let text = match &e {
-                braid_git::Error::Failed { stderr, .. } => Some(stderr.clone()),
-                other => Some(other.to_string()),
-            };
-            act.finish(state, text.as_deref());
+            finish_with(&act, &e);
             git_err(e, Some(id))
         }
         Err(_) => {
@@ -469,6 +505,105 @@ where
             err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped.")
         }
     }
+}
+
+/// Waits until the checkout's other write has finished; None when this one
+/// is cancelled first.
+async fn turn<'a>(
+    gate: &'a tokio::sync::Mutex<()>,
+    act: &activity::Act,
+) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+    if let Ok(guard) = gate.try_lock() {
+        return Some(guard);
+    }
+    act.line("Waiting for the git command before it to finish.");
+    // One place in the queue, kept: a commit asked for after a stage runs
+    // after it.
+    let mine = gate.lock();
+    tokio::pin!(mine);
+    loop {
+        tokio::select! {
+            guard = &mut mine => return Some(guard),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {
+                if act.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// How long a program that runs beside the client has to fail before Braid
+/// answers that it's open.
+const OPENING: Duration = Duration::from_millis(1500);
+
+/// Runs something that stays open until the person closes it, like a diff or
+/// merge tool: an activity with output and cancel, but no lock and no undo,
+/// so everything else keeps working meanwhile. Answers once it has opened, or
+/// has ended before that.
+pub async fn run_beside<F>(app: Arc<AppState>, t: Target, w: Write, f: F) -> Response
+where
+    F: FnOnce(&Repo, Live<'_>) -> braid_git::Result<Outcome> + Send + 'static,
+{
+    let act = app
+        .repos
+        .activities
+        .start(&app.repos.events, &t.ws, &t.repo, &w.title, &w.command);
+    let id = act.id();
+    let (tell, told) = tokio::sync::oneshot::channel();
+    // A thread of its own: the daemon can stop while the tool is open.
+    std::thread::spawn(move || {
+        let line = |l: &str| act.line(l);
+        let live = Live {
+            line: Some(&line),
+            cancel: Some(&act.cancel),
+        };
+        let done = Repo::open(&t.at).and_then(|r| f(&r, live));
+        match &done {
+            Ok(out) => act.finish(if out.ok { "ok" } else { "failed" }, Some(&out.output)),
+            Err(e) => finish_with(&act, e),
+        }
+        // A merge tool leaves a resolved file behind.
+        app.repos.changed(&t.ws, &t.repo);
+        let _ = tell.send(done);
+    });
+    let out = match tokio::time::timeout(OPENING, told).await {
+        Ok(Ok(Err(e))) => return git_err(e, Some(id)),
+        Ok(Ok(Ok(out))) if !out.ok => {
+            let e = braid_git::Error::Failed {
+                repo: PathBuf::new(),
+                args: w.command,
+                stderr: out.output,
+            };
+            return git_err(e, Some(id));
+        }
+        Ok(Ok(Ok(out))) => out.output,
+        // Still open.
+        _ => String::new(),
+    };
+    Json(WriteOut {
+        ok: true,
+        activity: id,
+        sha: None,
+        conflicts: Vec::new(),
+        undo: None,
+        output: out,
+    })
+    .into_response()
+}
+
+/// Ends an activity with what went wrong.
+fn finish_with(act: &activity::Act, e: &braid_git::Error) {
+    let state = if matches!(e, braid_git::Error::Cancelled) {
+        "cancelled"
+    } else {
+        "failed"
+    };
+    let text = match e {
+        braid_git::Error::Failed { stderr, .. } => stderr.clone(),
+        other => other.to_string(),
+    };
+    act.finish(state, Some(&text));
 }
 
 /// Runs a read off the async threads.

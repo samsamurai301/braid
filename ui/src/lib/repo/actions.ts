@@ -5,28 +5,33 @@
 
 import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
-import { clone as cloneRepo, failure } from './api.ts';
+import { clone as cloneRepo } from './api.ts';
 import { NO_COLLAPSE } from './collapse.ts';
 import type { Field, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
 import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
-import { badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
+import { abortText, badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
+import { basename } from './tree.ts';
 import type { WorkspaceInfo } from '../types.ts';
-import type { Branch as RepoBranch, LogCommit, RemoteBranch as RepoRemoteBranch } from './types.ts';
+import { slug } from '../worktrees.ts';
+import type { Branch as RepoBranch, LogCommit, RemoteBranch as RepoRemoteBranch, Stash } from './types.ts';
 
 const s = (v: Values, id: string): string => (typeof v[id] === 'string' ? (v[id] as string) : '');
 const b = (v: Values, id: string): boolean => v[id] === true;
 
 const current = (): string => repo.state?.head.branch ?? 'HEAD';
 const remotes = (): string[] => repo.refs?.remotes.map((r) => r.name) ?? [];
-const upstream = (): { remote: string; branch: string } | null => {
-  const u = repo.state?.upstream?.name;
-  if (!u) return null;
-  const known = remotes().find((r) => u.startsWith(`${r}/`));
-  if (!known) return null;
-  return { remote: known, branch: u.slice(known.length + 1) };
+/** `fork/feat/x` as its remote and the branch there; null when it isn't on
+ * a remote (a branch can track another one here). A remote's own name may
+ * hold a slash, so the longest that fits is the one. */
+const onRemote = (full: string | null | undefined): { remote: string; branch: string } | null => {
+  const known = remotes()
+    .filter((r) => full?.startsWith(`${r}/`))
+    .sort((a, b) => b.length - a.length)[0];
+  return full && known ? { remote: known, branch: full.slice(known.length + 1) } : null;
 };
+const upstream = (): { remote: string; branch: string } | null => onRemote(repo.state?.upstream?.name);
 const defaultRemote = (): string => upstream()?.remote ?? (remotes().includes('origin') ? 'origin' : (remotes()[0] ?? 'origin'));
 
 const nameField = (id: string, label: string, value = ''): Field => ({
@@ -117,8 +122,9 @@ export function push(branch?: string): void {
     return;
   }
   const isCurrent = name === repo.state?.head.branch;
-  const up = isCurrent ? upstream() : null;
   const local = repo.refs?.branches.find((x) => x.name === name);
+  const tracks = (isCurrent ? repo.state?.upstream?.name : null) ?? local?.upstream ?? null;
+  const up = onRemote(tracks);
   const ahead = isCurrent ? (repo.state?.upstream?.ahead ?? 0) : (local?.ahead ?? 0);
   repo.ask({
     title: 'Push',
@@ -147,7 +153,7 @@ export function push(branch?: string): void {
               ? 'Force with lease rewrites the remote branch, but stops if someone pushed since your last fetch.'
               : '',
       },
-      { kind: 'check', id: 'upstream', label: 'Track the remote branch', value: !up },
+      { kind: 'check', id: 'upstream', label: 'Track the remote branch', value: !tracks, help: tracks ? `${name} tracks ${tracks} now.` : undefined },
       { kind: 'check', id: 'tags', label: 'Push tags too', value: false },
     ],
     submit: (v) => pushLabel(ahead, `${s(v, 'remote')}/${s(v, 'to')}`),
@@ -225,17 +231,12 @@ export function clone(): void {
     ],
     submit: () => 'Clone',
     run: async (v) => {
-      repo.busy = 'Clone';
-      try {
-        await cloneRepo({ url: s(v, 'url').trim(), into: s(v, 'into').trim(), name: s(v, 'name').trim() || undefined, ws: ws?.id });
-        app.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
-        repo.say('Cloned. It’s in the repo tabs now.');
-      } catch (e) {
-        repo.problem = failure(e);
-        return false;
-      } finally {
-        repo.busy = null;
-      }
+      const body = { url: s(v, 'url').trim(), into: s(v, 'into').trim(), name: s(v, 'name').trim() || undefined, ws: ws?.id };
+      const r = await repo.run('Clone', (id) => cloneRepo(body, id));
+      // Failed: the URL and folder are still there to put right.
+      if (!r) return !repo.problem;
+      app.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
+      repo.say('Cloned. It’s in the repo tabs now.');
     },
   });
 }
@@ -259,15 +260,51 @@ export function newBranch(at?: string): void {
   });
 }
 
+/** The remote branch each of these tracks, when it's there and no branch
+ * that stays tracks it too: what can go, or be renamed, with them. */
+function copiesOf(names: string[]): string[] {
+  const all = repo.refs?.branches ?? [];
+  const there = new Set(repo.refs?.remotes.flatMap((r) => r.branches.map((b) => b.full)));
+  const up = (br: RepoBranch): string[] => (br.upstream && !br.gone && there.has(br.upstream) ? [br.upstream] : []);
+  const kept = new Set(all.filter((br) => !names.includes(br.name)).flatMap(up));
+  return [...new Set(all.filter((br) => names.includes(br.name)).flatMap(up))].filter((u) => !kept.has(u));
+}
+
+/** The remotes of remote branches: `origin`, or `origin and fork`. */
+const remotesOf = (full: string[]): string => [...new Set(full.map((f) => onRemote(f)?.remote ?? f))].join(' and ');
+
 export function renameBranch(from: string): void {
+  const [copy] = copiesOf([from]);
+  const remote = copy ? remotesOf([copy]) : '';
   repo.ask({
     title: `Rename ${from}`,
-    fields: [nameField('to', 'New name', from)],
-    submit: (v) => `Rename to ${s(v, 'to') || '…'}`,
+    fields: [
+      nameField('to', 'New name', from),
+      ...(copy
+        ? [
+            { kind: 'check', id: 'remote', label: `Rename ${copy} too`, value: false } as const,
+            {
+              kind: 'note',
+              id: 'warn',
+              text: (v: Values) =>
+                b(v, 'remote')
+                  ? `On ${remote}, ${copy} goes and ${remote}/${s(v, 'to').trim() || '…'} takes its place, for everyone who uses it. An open pull request from it closes. Commits you haven’t pushed stay here. Braid can undo the rename here, not on ${remote}.`
+                  : '',
+            } as const,
+          ]
+        : []),
+    ],
+    submit: (v) => `Rename to ${s(v, 'to') || '…'}${copy && b(v, 'remote') ? ` here and on ${remote}` : ''}`,
     run: async (v) => {
       const to = s(v, 'to').trim();
       if (to === from) return;
-      await repo.write('Rename branch', 'branch/rename', { from, to }, `Renamed ${from} to ${to}.`);
+      const both = copy !== undefined && b(v, 'remote');
+      await repo.write(
+        'Rename branch',
+        'branch/rename',
+        { from, to, on_remote: both ? copy : null },
+        `Renamed ${from} to ${to}${both ? ` here and on ${remote}` : ''}.`,
+      );
     },
   });
 }
@@ -278,33 +315,99 @@ export function deleteBranches(names: string[]): void {
     repo.say('You can’t delete the branch you’re on. Check out another one first.');
     return;
   }
-  const what = names.length === 1 ? names[0] : plural(names.length, 'branch', 'branches');
-  repo.confirm(
-    names.length === 1 ? `Delete ${names[0]}` : `Delete ${what}`,
-    `Delete ${what} from this repo? Remote branches stay. Braid can undo this.`,
-    `Delete ${what}`,
-    async () => {
-      const r = await repo.write('Delete branch', 'branch/delete', { names, force: false }, `Deleted ${what}.`);
-      if (!r && /not fully merged|not merged/i.test(repo.problem?.message ?? '')) {
-        const why = repo.problem?.message ?? '';
-        repo.problem = null;
-        repo.confirm(
-          'Delete unmerged work',
-          `${why} Delete ${what} anyway? Its commits stay in the reflog for a while, and Braid can undo this.`,
-          'Delete anyway',
-          () => repo.write('Delete branch', 'branch/delete', { names, force: true }, `Deleted ${what}.`),
-        );
-      }
+  const what = branchCount(names);
+  const copies = copiesOf(names);
+  const remote = remotesOf(copies);
+  const both = (v: Values): boolean => copies.length > 0 && b(v, 'remote');
+  repo.ask({
+    title: `Delete ${what}`,
+    fields: [
+      {
+        kind: 'note',
+        id: 'why',
+        text: (v) =>
+          both(v)
+            ? `Delete ${what} from this repo, and ${copies.join(', ')}? Everyone who uses ${remote} loses ${copies.length === 1 ? 'it' : 'them'} there. Braid can undo the deletion here, not on ${remote}.`
+            : `Delete ${what} from this repo? Remote branches stay. Braid can undo this.`,
+      },
+      ...(copies.length
+        ? [
+            {
+              kind: 'check',
+              id: 'remote',
+              label: `Delete ${copies.length === 1 ? copies[0] : `the ${copies.length} remote branches they track`} too`,
+              value: false,
+            } as const,
+          ]
+        : []),
+    ],
+    submit: (v) => `Delete ${what}${both(v) ? ` here and on ${remote}` : ''}`,
+    danger: true,
+    run: async (v) => {
+      await deleteNamed(names, both(v) ? copies : []);
     },
-  );
+  });
 }
 
-export function deleteRemoteBranch(rb: RepoRemoteBranch): void {
+/** One branch by name, more as a count. */
+const branchCount = (names: string[]): string => (names.length === 1 ? (names[0] ?? '') : plural(names.length, 'branch', 'branches'));
+
+/** Deletes branches, with the remote branches `copies` that they track.
+ * braidd deletes none when some have commits no other branch has: then this
+ * asks which of those to delete anyway. */
+export async function deleteNamed(names: string[], copies: string[] = []): Promise<void> {
+  const del = (list: string[], force: boolean): Promise<unknown> => {
+    const going = copies.filter((c) => list.some((n) => repo.refs?.branches.find((x) => x.name === n)?.upstream === c));
+    return repo.write(
+      'Delete branches',
+      'branch/delete',
+      { names: list, force, on_remotes: going },
+      `Deleted ${branchCount(list)}${going.length ? ` here and on ${remotesOf(going)}` : ''}.`,
+    );
+  };
+  await del(names, false);
+  const lost = repo.problem?.unmerged;
+  if (!lost?.length) return;
+  repo.problem = null;
+  const undoable = copies.length ? `Braid can undo the deletion here, not on ${remotesOf(copies)}.` : 'Braid can undo this.';
+  const has = (u: { name: string; commits: number }): string => `${u.name} has ${plural(u.commits, 'commit')} that no other branch has`;
+  if (names.length === 1 && lost[0]) {
+    repo.confirm('Delete unmerged work', `${has(lost[0])}. Delete it anyway? ${undoable}`, `Delete ${names[0]}`, () => del(names, true));
+    return;
+  }
+  const chosen = (v: Values): string[] => names.filter((n) => !lost.some((u) => u.name === n) || b(v, `b:${n}`));
+  repo.ask({
+    title: 'Delete unmerged work',
+    fields: [
+      { kind: 'note', id: 'why', text: 'Nothing is deleted yet. Some of these have commits that no other branch has: tick the ones to delete anyway. ' + undoable },
+      ...lost.map((u): Field => ({ kind: 'check', id: `b:${u.name}`, label: `${u.name} (${plural(u.commits, 'commit')} only here)`, value: false })),
+    ],
+    submit: (v) => (chosen(v).length ? `Delete ${branchCount(chosen(v))}` : 'Delete nothing'),
+    danger: true,
+    run: async (v) => {
+      if (chosen(v).length) await del(chosen(v), true);
+    },
+  });
+}
+
+/** Deletes branches on their remotes, one push per remote. braidd refuses a
+ * push when one of its branches changed since the last fetch. */
+export function deleteRemoteBranches(list: RepoRemoteBranch[]): void {
+  if (!list.length) return;
+  const on = [...new Set(list.map((x) => x.remote))];
+  const what = list.length === 1 ? (list[0]?.full ?? '') : `${list.length} remote branches`;
+  const them = list.length === 1 ? 'the branch' : 'them';
   repo.confirm(
-    `Delete ${rb.full}`,
-    `Delete ${rb.name} on ${rb.remote}? Everyone who uses ${rb.remote} loses the branch there. Your local branches stay.`,
-    `Delete ${rb.full}`,
-    () => repo.write('Delete remote branch', 'branch/delete', { names: [rb.name], remote: rb.remote, force: false }, `Deleted ${rb.full}.`),
+    `Delete ${what}`,
+    `Delete ${list.map((x) => x.full).join(', ')}? Everyone who uses ${on.join(' and ')} loses ${them} there, and Braid can’t undo it. Your local branches stay.`,
+    `Delete ${what}`,
+    async () => {
+      for (const remote of on) {
+        const names = list.filter((x) => x.remote === remote).map((x) => x.name);
+        const done = names.length === 1 ? `Deleted ${remote}/${names[0]}.` : `Deleted ${names.length} branches on ${remote}.`;
+        if (!(await repo.write('Delete remote branches', 'remote/delete-branch', { remote, names }, done))) return;
+      }
+    },
   );
 }
 
@@ -336,6 +439,68 @@ export function fastForward(br: RepoBranch): void {
   );
 }
 
+/** What fast-forwarding would move: branches that are only behind, and not
+ * checked out in another worktree. */
+export const canFastForward = (br: RepoBranch): boolean => !!br.upstream && !br.gone && br.behind > 0 && br.ahead === 0 && !br.worktree;
+
+export function fastForwardAll(list: RepoBranch[]): void {
+  void repo.write(
+    'Fast-forward',
+    'branch/ff',
+    { branches: list.map((x) => x.name) },
+    `Fast-forwarded ${list.length === 1 ? list[0]?.name : plural(list.length, 'branch', 'branches')}.`,
+  );
+}
+
+/** Pushes several branches, each to the one it tracks; those that track
+ * none go to one remote, under their own names, and track that. */
+export function pushBranches(list: RepoBranch[]): void {
+  if (!remotes().length) {
+    repo.say('This repo has no remotes. Add one to push.');
+    return;
+  }
+  const what = plural(list.length, 'branch', 'branches');
+  const fresh = list.filter((x) => !onRemote(x.upstream));
+  const places = (v: Values): { branch: string; remote: string; to: string; track: boolean }[] =>
+    list.map((x) => {
+      const up = onRemote(x.upstream);
+      return { branch: x.name, remote: up?.remote ?? s(v, 'remote'), to: up?.branch ?? x.name, track: !up };
+    });
+  repo.ask({
+    title: `Push ${what}`,
+    fields: [
+      ...(fresh.length
+        ? [
+            {
+              kind: 'select',
+              id: 'remote',
+              label: `${fresh.map((x) => x.name).join(', ')} to`,
+              value: defaultRemote(),
+              options: remotes().map((r) => ({ value: r, label: r })),
+              help: 'Not on a remote yet. From then on it’s tracked there.',
+            } as Field,
+          ]
+        : []),
+      {
+        kind: 'code',
+        id: 'places',
+        label: 'What goes where',
+        text: (v) =>
+          places(v)
+            .map((x, i) => {
+              const n = list[i]?.ahead ?? 0;
+              return `${x.branch} → ${x.remote}/${x.to}${x.track ? ' (new)' : n ? ` (${plural(n, 'commit')})` : ' (nothing new)'}`;
+            })
+            .join('\n'),
+      },
+    ],
+    submit: () => `Push ${what}`,
+    run: async (v) => {
+      await repo.write('Push', 'push/branches', { branches: places(v) }, `Pushed ${what}.`);
+    },
+  });
+}
+
 /** Checks out a branch by name; a remote branch gets a local branch that
  * tracks it, unless one of that name exists. */
 export function checkoutBranch(name: string): void {
@@ -353,6 +518,50 @@ export function checkoutRemote(rb: RepoRemoteBranch): void {
     return;
   }
   void repo.write('Check out', 'checkout', { rev: rb.full, create: rb.name, track: true }, `On ${rb.name} now, tracking ${rb.full}.`);
+}
+
+/** Checks out a branch, here or on a remote, in a worktree of its own
+ * beside the repo, leaving this checkout as it is. */
+export function checkoutWorktree(from: RepoBranch | RepoRemoteBranch): void {
+  const rb = 'full' in from ? from : null;
+  const full = rb?.full ?? from.name;
+  const local = repo.refs?.branches.find((x) => x.name === from.name);
+  const at = local?.current ? 'here' : local?.worktree ? `in ${local.worktree}` : null;
+  if (at) {
+    repo.say(`${from.name} is checked out ${at} already.`);
+    return;
+  }
+  const main = repo.refs?.worktrees.find((w) => w.main)?.path ?? repo.state?.root ?? repo.repoName;
+  const folder = (v: Values): string => `${basename(main)}.worktrees/${slug(s(v, 'name')) ?? '…'}`;
+  repo.ask({
+    title: `Check out ${full} as a worktree`,
+    fields: [
+      {
+        kind: 'text',
+        id: 'name',
+        label: 'Folder name',
+        value: slug(from.name) ?? '',
+        mono: true,
+        validate: (v) => (slug(v) ? null : 'Use letters or digits.'),
+      },
+      {
+        kind: 'note',
+        id: 'where',
+        text: (v) =>
+          `${local || !rb ? from.name : `A new branch ${from.name}, tracking ${full},`} is checked out in ${folder(v)}. This checkout stays as it is. The repo’s setup command runs there, if it has one.`,
+      },
+      { kind: 'check', id: 'show', label: 'Show it here afterwards', value: true },
+    ],
+    submit: () => 'Check out as a worktree',
+    run: async (v) => {
+      const id = app.repo;
+      if (!id) return;
+      const wt = await repo.run('Check out as a worktree', () => app.createWorktree(id, s(v, 'name'), '', full));
+      if (!wt) return false;
+      repo.say(`${wt.branch ?? from.name} is checked out in ${folder(v)}.`);
+      if (b(v, 'show')) app.openRepo(id, wt.path);
+    },
+  });
 }
 
 export function checkoutCommit(sha: string): void {
@@ -389,16 +598,30 @@ export function newTag(at?: string): void {
         { name, at: s(v, 'at').trim(), message: message || null, sign: b(v, 'sign') },
         `Tagged ${name}.`,
       );
-      if (r && b(v, 'push')) pushTag(name, true);
+      if (r && b(v, 'push')) await repo.write('Push tag', 'tag/push', { remote: defaultRemote(), names: [name] }, `Pushed ${name} to ${defaultRemote()}.`);
     },
   });
 }
 
-export function pushTag(name: string, now = false): void {
-  const run = (): Promise<unknown> =>
-    repo.write('Push tag', 'push', { remote: defaultRemote(), branch: `refs/tags/${name}`, to: `refs/tags/${name}`, force: 'no' }, `Pushed ${name} to ${defaultRemote()}.`);
-  if (now) void run();
-  else repo.confirm(`Push ${name}`, `Push the tag ${name} to ${defaultRemote()}?`, `Push ${name}`, run, false);
+export function pushTags(names: string[]): void {
+  const rs = remotes();
+  if (!rs.length) {
+    repo.say('This repo has no remotes. Add one to push.');
+    return;
+  }
+  const what = names.length === 1 ? names[0] : plural(names.length, 'tag');
+  repo.ask({
+    title: `Push ${what}`,
+    fields: [
+      { kind: 'note', id: 'why', text: `Push ${names.join(', ')}? A tag the remote has already, on another commit, is refused.` },
+      { kind: 'select', id: 'remote', label: 'To', value: defaultRemote(), options: rs.map((r) => ({ value: r, label: r })) },
+    ],
+    submit: (v) => `Push ${what} to ${s(v, 'remote')}`,
+    run: async (v) => {
+      const remote = s(v, 'remote');
+      await repo.write('Push tags', 'tag/push', { remote, names }, `Pushed ${what} to ${remote}.`);
+    },
+  });
 }
 
 export function deleteTags(names: string[]): void {
@@ -408,10 +631,17 @@ export function deleteTags(names: string[]): void {
   repo.ask({
     title: `Delete ${what}`,
     fields: [
-      { kind: 'note', id: 'why', text: `Delete ${what} from this repo?` },
+      {
+        kind: 'note',
+        id: 'why',
+        text: (v) =>
+          b(v, 'remote')
+            ? `Delete ${names.join(', ')} here and on ${defaultRemote()}? Braid can undo the deletion here, not on ${defaultRemote()}.`
+            : `Delete ${names.join(', ')} from this repo? Braid can undo this.`,
+      },
       ...(rs.length ? [{ kind: 'check', id: 'remote', label: `Also delete on ${defaultRemote()}`, value: false } as Field] : []),
     ],
-    submit: () => `Delete ${what}`,
+    submit: (v) => `Delete ${what}${b(v, 'remote') ? ` here and on ${defaultRemote()}` : ''}`,
     danger: true,
     run: async (v) => {
       await repo.write('Delete tag', 'tag/delete', { names, remote: b(v, 'remote') ? defaultRemote() : null }, `Deleted ${what}.`);
@@ -430,40 +660,51 @@ export function merge(rev?: string): void {
       revField('rev', 'Merge', rev ?? (repo.selected ? repo.nameOf(repo.selected) : '')),
       {
         kind: 'select',
-        id: 'ff',
-        label: 'Fast-forward',
+        id: 'how',
+        label: 'How',
         value: 'auto',
         options: [
-          { value: 'auto', label: 'When possible' },
-          { value: 'no', label: 'Never: always make a merge commit' },
-          { value: 'only', label: 'Only: refuse if a merge commit is needed' },
+          { value: 'auto', label: 'Fast-forward when possible, else make a merge commit' },
+          { value: 'no', label: 'Always make a merge commit' },
+          { value: 'only', label: 'Only fast-forward: refuse if a merge commit is needed' },
+          { value: 'stop', label: 'Merge, but stop before committing' },
+          { value: 'squash', label: 'Squash: stage its changes, without a merge' },
         ],
       },
-      { kind: 'check', id: 'squash', label: 'Squash into one set of staged changes', value: false },
-      { kind: 'check', id: 'no_commit', label: 'Stop before committing', value: false },
       { kind: 'textarea', id: 'message', label: 'Message', value: '', rows: 2, help: 'Leave empty for git’s own message.' },
-      { kind: 'note', id: 'predict', text: (v) => predictor.note('merge', s(v, 'rev'), into), tone: () => predictor.tone },
+      { kind: 'note', id: 'predict', text: (v) => foresee('merge', s(v, 'rev').trim(), into), tone: () => predictor.tone },
     ],
     submit: (v) => `Merge ${s(v, 'rev') || '…'} into ${into}`,
     run: async (v) => {
-      await repo.write(
+      const rev = s(v, 'rev').trim();
+      const how = s(v, 'how');
+      const done: Record<string, string> = {
+        stop: `Merged ${rev} into ${into}. Look it over, then commit it.`,
+        squash: `The changes of ${rev} are staged on ${into}. Commit them to keep them.`,
+      };
+      const r = await repo.write(
         'Merge',
         'merge',
         {
-          rev: s(v, 'rev').trim(),
-          ff: s(v, 'ff') || 'auto',
-          squash: b(v, 'squash'),
-          no_commit: b(v, 'no_commit'),
+          rev,
+          ff: how === 'no' || how === 'stop' ? 'no' : how === 'only' ? 'only' : 'auto',
+          squash: how === 'squash',
+          no_commit: how === 'stop',
           message: s(v, 'message').trim() || null,
         },
-        `Merged ${s(v, 'rev')} into ${into}.`,
+        done[how] ?? `Merged ${rev} into ${into}.`,
       );
+      if (r?.ok && done[how]) repo.mode = 'changes';
     },
   });
 }
 
+/** The note's words for one revision, or nothing until there is one. */
+const foresee = (op: 'merge' | 'rebase', rev: string, into: string): string => predictor.note(rev ? { op, rev } : null, rev, into);
+
 export function rebaseOnto(onto?: string): void {
   const branch = current();
+  predictor.reset();
   repo.ask({
     title: `Rebase ${branch}`,
     fields: [
@@ -471,12 +712,13 @@ export function rebaseOnto(onto?: string): void {
       { kind: 'check', id: 'interactive', label: 'Choose what happens to each commit first', value: false },
       { kind: 'check', id: 'autostash', label: 'Stash local changes first and reapply them', value: true },
       { kind: 'check', id: 'update_refs', label: 'Move branches that point into the rebased commits too', value: false },
+      { kind: 'note', id: 'predict', text: (v) => foresee('rebase', s(v, 'onto').trim(), branch), tone: () => predictor.tone },
     ],
     submit: (v) => (b(v, 'interactive') ? 'Plan the rebase' : `Rebase ${branch} onto ${s(v, 'onto') || '…'}`),
     run: async (v) => {
       const target = s(v, 'onto').trim();
       if (b(v, 'interactive')) {
-        repo.rebase = { onto: target, label: target };
+        repo.rebase = { onto: target, label: target, moveBranches: b(v, 'update_refs') };
         return;
       }
       await repo.write(
@@ -489,13 +731,13 @@ export function rebaseOnto(onto?: string): void {
   });
 }
 
-/** Interactive rebase of the commits after `onto`. */
-export function interactive(onto: string, label?: string): void {
+/** Interactive rebase of the commits after `onto`, or of every one. */
+export function interactive(onto: string | null, label?: string): void {
   if (repo.state?.op) {
     repo.say('Finish or abort the operation in progress first.');
     return;
   }
-  repo.rebase = { onto, label: label ?? short(onto) };
+  repo.rebase = { onto, label: label ?? (onto ? short(onto) : 'the first commit') };
 }
 
 function mainlineField(commits: LogCommit[]): Field[] {
@@ -513,13 +755,16 @@ function mainlineField(commits: LogCommit[]): Field[] {
   ];
 }
 
-/** A conflict prediction for one commit; several are applied one after
- * another, which merge-tree can't foresee, so they get none. */
-function predictField(op: 'cherry-pick' | 'revert', shas: string[]): Field[] {
+/** Whether replaying these commits conflicts, with the side of the merges
+ * among them that's chosen. */
+function predictField(op: 'cherry-pick' | 'revert', shas: string[], what: string): Field {
   predictor.reset();
-  const only = shas.length === 1 ? shas[0] : undefined;
-  if (!only) return [];
-  return [{ kind: 'note', id: 'predict', text: () => predictor.note(op, only, current()), tone: () => predictor.tone }];
+  return {
+    kind: 'note',
+    id: 'predict',
+    text: (v) => predictor.note({ op, revs: shas, mainline: s(v, 'mainline') ? Number(s(v, 'mainline')) : null }, what, current()),
+    tone: () => predictor.tone,
+  };
 }
 
 /** Commits oldest first (lowest in the list first), as git applies them. */
@@ -543,7 +788,7 @@ export function cherryPick(picked: string[]): void {
       ...mainlineField(commits),
       { kind: 'check', id: 'x', label: 'Note the original commit in the message (-x)', value: false },
       { kind: 'check', id: 'no_commit', label: 'Apply the changes without committing', value: false },
-      ...predictField('cherry-pick', shas),
+      predictField('cherry-pick', shas, what),
     ],
     submit: () => `Cherry-pick ${what} onto ${current()}`,
     run: async (v) => {
@@ -567,7 +812,7 @@ export function revert(picked: string[]): void {
     fields: [
       ...mainlineField(commits),
       { kind: 'check', id: 'no_commit', label: 'Undo the changes without committing', value: false },
-      ...predictField('revert', shas),
+      predictField('revert', shas, what),
     ],
     submit: () => `Revert ${what}`,
     run: async (v) => {
@@ -604,7 +849,7 @@ export function reset(to: string): void {
         tone: 'crit',
         text: (v) =>
           v.mode === 'hard'
-            ? `A hard reset discards changes in ${plural(changed, 'file')} as well as the commits after ${short(to)}. Braid can undo the branch move; uncommitted changes go.`
+            ? `A hard reset discards changes in ${plural(changed, 'file')} as well as the commits after ${short(to)}. Braid keeps a copy of both, so you can undo it.`
             : '',
       },
     ],
@@ -663,10 +908,11 @@ export function stashApply(index: number, pop: boolean): void {
   });
 }
 
-export function stashDrop(indexes: number[]): void {
-  const what = indexes.length === 1 ? `stash@{${indexes[0]}}` : plural(indexes.length, 'stash', 'stashes');
-  repo.confirm(`Drop ${what}`, `Drop ${what}? Its changes are gone unless Braid can undo it.`, `Drop ${what}`, () =>
-    repo.write('Drop stash', 'stash/drop', { indexes }, `Dropped ${what}.`),
+export function stashDrop(list: Stash[]): void {
+  if (!list.length) return;
+  const what = list.length === 1 ? `stash@{${list[0]?.index}}` : plural(list.length, 'stash', 'stashes');
+  repo.confirm(`Drop ${what}`, `Drop ${list.map((x) => x.message || `stash@{${x.index}}`).join(', ')}? Braid can undo this.`, `Drop ${what}`, () =>
+    repo.write('Drop stash', 'stash/drop', { indexes: list.map((x) => x.index), shas: list.map((x) => x.sha) }, `Dropped ${what}.`),
   );
 }
 
@@ -725,13 +971,13 @@ export function ignore(path: string): void {
 // Operations ------------------------------------------------------------
 
 export function op(action: 'continue' | 'skip' | 'abort'): void {
-  const kind = repo.state?.op?.kind;
-  if (!kind) return;
-  const name = kind === 'cherry-pick' ? 'cherry-pick' : kind;
+  const st = repo.state;
+  const name = st?.op?.kind;
+  if (!st || !name) return;
   if (action === 'abort') {
     repo.confirm(
       `Abort the ${name}`,
-      `Abort the ${name}? ${repo.state?.head.branch ?? 'HEAD'} goes back to where it was before it started, and conflict resolutions so far are lost.`,
+      abortText(st),
       `Abort the ${name}`,
       () => repo.write('Abort', 'op', { action }, `Aborted the ${name}.`),
     );
@@ -775,8 +1021,10 @@ export function actionList(): RepoAction[] {
     { id: 'g:tag', label: 'New tag', hint: 'T', run: () => newTag() },
     { id: 'g:merge', label: `Merge into ${current()}`, hint: 'M', run: () => merge() },
     { id: 'g:rebase', label: `Rebase ${current()} onto…`, hint: 'R', run: () => rebaseOnto() },
+    { id: 'g:edit-all', label: `Edit the commits of ${current()} from the first one`, run: () => interactive(null) },
     { id: 'g:stash', label: 'Stash changes', run: () => stashPush() },
     { id: 'g:undo', label: 'Undo the last git action', hint: '⌘Z', run: () => void repo.undo() },
+    { id: 'g:undos', label: 'Show what can be undone', run: () => (repo.panel = { kind: 'undo' }) },
     { id: 'g:activity', label: 'Show git activity', run: () => (repo.activityOpen = true) },
     { id: 'g:reflog', label: 'Show the reflog', run: () => (repo.mode = 'reflog') },
     { id: 'g:remote', label: 'Add a remote', run: () => addRemote() },

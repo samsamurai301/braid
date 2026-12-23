@@ -13,6 +13,13 @@ use tokio::sync::broadcast;
 use super::RepoEvent;
 use crate::state::lock;
 
+tokio::task_local! {
+    /// The ID the client wants its write's activity to have (the
+    /// `x-braid-activity` header), so it can cancel it without waiting to be
+    /// told which one it is.
+    pub static WANTED: Option<String>;
+}
+
 /// Output kept per activity.
 const OUTPUT_MAX: usize = 16 * 1024;
 /// Activities kept for the panel.
@@ -121,8 +128,12 @@ impl Activities {
         title: &str,
         command: &str,
     ) -> Arc<Act> {
+        let wanted = WANTED.try_with(Clone::clone).ok().flatten();
+        let id = wanted
+            .filter(|id| !lock(&self.list).iter().any(|a| a.id() == *id))
+            .unwrap_or_else(|| ulid::Ulid::new().to_string());
         let wire = WireActivity {
-            id: ulid::Ulid::new().to_string(),
+            id,
             ws: ws.to_string(),
             repo: repo.to_string(),
             title: title.to_string(),
@@ -142,7 +153,12 @@ impl Activities {
         {
             let mut list = lock(&self.list);
             list.push_front(act.clone());
-            list.truncate(KEEP);
+            // The oldest that ended goes; one still running can be cancelled.
+            while list.len() > KEEP
+                && let Some(i) = list.iter().rposition(|a| a.snapshot().state != "running")
+            {
+                list.remove(i);
+            }
         }
         let _ = events.send(RepoEvent::Activity(wire));
         act

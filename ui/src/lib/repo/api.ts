@@ -3,6 +3,7 @@
 // worktree, ?wt=<path>.
 
 import { api, ApiError, currentToken } from '../api.ts';
+import type { LineSpot } from './lines.ts';
 import type {
   Activity,
   AgentId,
@@ -21,7 +22,9 @@ import type {
   LfsLock,
   Log,
   LogQuery,
+  PredictAsk,
   Prediction,
+  Problem,
   PullRequest,
   RebasePlan,
   Reflog,
@@ -30,6 +33,7 @@ import type {
   Stale,
   Stats,
   Status,
+  TagInfo,
   UndoEntry,
   WriteResult,
 } from './types.ts';
@@ -77,6 +81,11 @@ export function diffParams(q: DiffQuery): Record<string, Param> {
   };
 }
 
+const as = (activity?: string): Record<string, string> => (activity ? { 'x-braid-activity': activity } : {});
+
+/** An ID for a write's activity, picked here. */
+export const newActivity = (): string => crypto.randomUUID();
+
 export class RepoApi {
   constructor(
     readonly ws: string,
@@ -93,10 +102,12 @@ export class RepoApi {
     return api<T>(this.url(path, params));
   }
 
-  post<T = WriteResult>(path: string, body: object = {}): Promise<T> {
+  /** Posts a write. With `activity`, braidd runs it under that ID, so it
+   * can be cancelled while it runs. */
+  post<T = WriteResult>(path: string, body: object = {}, activity?: string): Promise<T> {
     return api<T>(this.url(path), {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...as(activity) },
       body: JSON.stringify(body),
     });
   }
@@ -137,9 +148,9 @@ export class RepoApi {
     return this.get('blame', { path, rev });
   }
   /** A file's history, or with `lines` the commits that changed those
-   * lines (`git log -L`). */
-  history(path: string, limit = 300, lines: [number, number] | null = null): Promise<History> {
-    return this.get('history', { path, limit, lines: lines ? `${lines[0]},${lines[1]}` : null });
+   * lines of it, as counted in `lines.rev`. */
+  history(path: string, limit = 300, lines: LineSpot | null = null): Promise<History> {
+    return this.get('history', { path, limit, lines: lines ? `${lines.from},${lines.to}` : null, rev: lines?.rev });
   }
   lfs(): Promise<Lfs> {
     return this.get('lfs');
@@ -160,11 +171,14 @@ export class RepoApi {
   forge(): Promise<Forge> {
     return this.get('forge');
   }
+  tag(name: string): Promise<TagInfo> {
+    return this.get('tag', { name });
+  }
   stale(into: string): Promise<Stale> {
     return this.get('branches/stale', { into });
   }
-  predict(op: 'merge' | 'cherry-pick' | 'revert', rev: string): Promise<Prediction> {
-    return this.get('predict', { op, rev });
+  predict(ask: PredictAsk): Promise<Prediction> {
+    return this.get('predict', { op: ask.op, rev: ask.rev, revs: ask.revs?.join(','), mainline: ask.mainline });
   }
   prs(state: 'open' | 'closed' | 'merged' | 'all'): Promise<{ prs: PullRequest[] }> {
     return this.get('prs', { state });
@@ -173,8 +187,10 @@ export class RepoApi {
   aiMessage(agent: AgentId, amend: boolean): Promise<{ message: string; activity: string }> {
     return this.post('ai/message', { agent, amend });
   }
-  aiReview(agent: AgentId, base: string | null): Promise<{ review: string; activity: string }> {
-    return this.post('ai/review', { agent, base });
+  /** Reviews `branch` (null: the one checked out) against where it left
+   * `base` (null: the default branch). */
+  aiReview(agent: AgentId, base: string | null, branch: string | null): Promise<{ review: string; activity: string }> {
+    return this.post('ai/review', { agent, base, branch });
   }
   /** Opens the repo, a folder or a file in the editor, a terminal or the
    * file manager on this machine. */
@@ -187,7 +203,8 @@ export class RepoApi {
   conflict(path: string): Promise<Conflict> {
     return this.get('conflict', { path });
   }
-  rebasePlan(onto: string): Promise<RebasePlan> {
+  /** The commits a rebase onto `onto` replays, or every one with null. */
+  rebasePlan(onto: string | null): Promise<RebasePlan> {
     return this.get('rebase/plan', { onto });
   }
   undoList(): Promise<UndoEntry[]> {
@@ -237,19 +254,20 @@ export function initRepo(body: { path: string; ws?: string }): Promise<{ ok: boo
 }
 
 /** Clones into a folder; braidd adds the repo to the workspace. */
-export function clone(body: { url: string; into: string; name?: string; ws?: string }): Promise<WriteResult> {
+export function clone(body: { url: string; into: string; name?: string; ws?: string }, activity?: string): Promise<WriteResult> {
   return api<WriteResult>('/v1/clone', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...as(activity) },
     body: JSON.stringify(body),
   });
 }
 
 /** What braidd said went wrong, with git's own words when it sent them. */
-export function failure(e: unknown): { message: string; output: string | null } {
+export function failure(e: unknown): Problem {
   if (e instanceof ApiError) {
     const out = typeof e.body.output === 'string' && e.body.output.trim() ? e.body.output : null;
-    return { message: e.message, output: out };
+    const unmerged = Array.isArray(e.body.unmerged) ? (e.body.unmerged as Problem['unmerged']) : undefined;
+    return { message: e.message, output: out, ...(unmerged ? { unmerged } : {}), ...(e.body.cancelled === true ? { cancelled: true } : {}) };
   }
   return { message: 'Can’t reach braidd. Is it running?', output: null };
 }

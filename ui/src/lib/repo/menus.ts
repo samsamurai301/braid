@@ -7,6 +7,7 @@ import * as ex from './extras.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
 import { plural, short } from './text.ts';
 import type { Branch, CommandOn, FlowKind, LogCommit, RemoteBranch, Stash, Submodule, Tag, WorktreeRef } from './types.ts';
+import type { TreeNode } from './tree.ts';
 import { app } from '../app.svelte.ts';
 
 const sep: MenuItem = { separator: true };
@@ -41,20 +42,18 @@ function openItems(path: string | null, line: number | null = null, folder = fal
 export function branchMenu(b: Branch): MenuItem[] {
   const items: MenuItem[] = [];
   if (!b.current) items.push({ label: `Check out ${b.name}`, run: () => act.checkoutBranch(b.name) });
+  if (!b.current && !b.worktree) items.push({ label: 'Check out as a worktree…', run: () => act.checkoutWorktree(b) });
   items.push({ label: 'Show its commits only', run: () => repo.setQuery({ scope: 'refs', refs: [b.name] }) });
   if (!b.current) {
     items.push(
       { label: `Merge ${b.name} into ${current()}`, run: () => act.merge(b.name) },
       { label: `Rebase ${current()} onto ${b.name}`, run: () => act.rebaseOnto(b.name) },
     );
-    // What dropping another branch on this one offers, by key.
-    if (!b.worktree) {
-      items.push({
-        label: `Check out ${b.name}, then merge into it…`,
-        run: () => void ex.checkoutThen(b.name, 'merge'),
-      });
-    }
   }
+  // What dragging this branch onto another offers, and another onto this
+  // one, by key.
+  items.push({ label: `Bring ${b.name} to another branch…`, run: () => ex.bring(b.name) });
+  if (!b.worktree) items.push({ label: `Bring another branch to ${b.name}…`, run: () => ex.bring(null, b.name) });
   items.push(
     sep,
     { label: `Push ${b.name}…`, run: () => act.push(b.name) },
@@ -143,15 +142,14 @@ export function remoteBranchMenu(rb: RemoteBranch): MenuItem[] {
     { label: 'Show its commits only', run: () => repo.setQuery({ scope: 'refs', refs: [rb.full] }) },
     { label: `Merge ${rb.full} into ${current()}`, run: () => act.merge(rb.full) },
     { label: `Rebase ${current()} onto ${rb.full}`, run: () => act.rebaseOnto(rb.full) },
+    { label: `Bring ${rb.full} to another branch…`, run: () => ex.bring(rb.full) },
     sep,
     { label: 'New branch from here…', run: () => act.newBranch(rb.full) },
     {
       label: 'Check out as a worktree…',
-      run: () => {
-        app.newWorktree();
-      },
+      run: () => act.checkoutWorktree(rb),
     },
-    { label: `Delete ${rb.full} on ${rb.remote}…`, run: () => act.deleteRemoteBranch(rb), danger: true },
+    { label: `Delete ${rb.full} on ${rb.remote}…`, run: () => act.deleteRemoteBranches([rb]), danger: true },
     sep,
     { label: 'Copy name', run: () => void copy(rb.full, 'the branch name') },
   ];
@@ -160,14 +158,61 @@ export function remoteBranchMenu(rb: RemoteBranch): MenuItem[] {
 export function tagMenu(t: Tag): MenuItem[] {
   return [
     { label: `Show ${t.name}`, run: () => repo.showCommit(t.sha) },
+    { label: `Details of ${t.name}`, run: () => (repo.panel = { kind: 'tag', name: t.name }) },
     { label: `Check out ${t.name}`, run: () => act.checkoutCommit(t.sha) },
     { label: `Merge ${t.name} into ${current()}`, run: () => act.merge(t.name) },
     sep,
-    { label: `Push ${t.name}…`, run: () => act.pushTag(t.name) },
+    { label: `Push ${t.name}…`, run: () => act.pushTags([t.name]) },
     { label: `Delete ${t.name}…`, run: () => act.deleteTags([t.name]), danger: true },
     sep,
     { label: 'Copy name', run: () => void copy(t.name, 'the tag name') },
   ];
+}
+
+/** Several rows of one kind picked in the sidebar: what can be done with
+ * all of them, with how many of them that is. */
+export function pickedMenu(rows: TreeNode[]): MenuItem[] {
+  const list = rows.map((r) => r.data);
+  const branches = list.flatMap((d) => (d.kind === 'branch' ? [d.branch] : []));
+  const there = list.flatMap((d) => (d.kind === 'remote-branch' ? [d.branch] : []));
+  const tags = list.flatMap((d) => (d.kind === 'tag' ? [d.tag.name] : []));
+  const stashes = list.flatMap((d) => (d.kind === 'stash' ? [d.stash] : []));
+  if (branches.length) {
+    const forward = branches.filter(act.canFastForward);
+    const here = branches.some((b) => b.current);
+    return [
+      { label: 'Show only their commits', run: () => repo.setQuery({ scope: 'refs', refs: branches.map((b) => b.name) }) },
+      sep,
+      { label: `Push ${plural(branches.length, 'branch', 'branches')}…`, run: () => act.pushBranches(branches) },
+      {
+        label: forward.length ? `Fast-forward ${plural(forward.length, 'branch', 'branches')}` : 'None can fast-forward',
+        disabled: !forward.length,
+        run: () => act.fastForwardAll(forward),
+      },
+      sep,
+      {
+        label: here ? 'Can’t delete the branch you’re on' : `Delete ${plural(branches.length, 'branch', 'branches')}…`,
+        disabled: here,
+        danger: true,
+        run: () => act.deleteBranches(branches.map((b) => b.name)),
+      },
+    ];
+  }
+  if (there.length) {
+    return [
+      { label: 'Show only their commits', run: () => repo.setQuery({ scope: 'refs', refs: there.map((b) => b.full) }) },
+      sep,
+      { label: `Delete ${there.length} remote branches…`, run: () => act.deleteRemoteBranches(there), danger: true },
+    ];
+  }
+  if (tags.length) {
+    return [
+      { label: `Push ${plural(tags.length, 'tag')}…`, run: () => act.pushTags(tags) },
+      sep,
+      { label: `Delete ${plural(tags.length, 'tag')}…`, run: () => act.deleteTags(tags), danger: true },
+    ];
+  }
+  return [{ label: `Drop ${plural(stashes.length, 'stash', 'stashes')}…`, run: () => act.stashDrop(stashes), danger: true }];
 }
 
 export function stashMenu(s: Stash): MenuItem[] {
@@ -177,7 +222,7 @@ export function stashMenu(s: Stash): MenuItem[] {
     { label: 'Pop (apply and drop)', run: () => act.stashApply(s.index, true) },
     { label: 'Rename…', run: () => ex.renameStash(s.index, s.message) },
     sep,
-    { label: 'Drop…', run: () => act.stashDrop([s.index]), danger: true },
+    { label: 'Drop…', run: () => act.stashDrop([s]), danger: true },
   ];
 }
 
@@ -193,8 +238,7 @@ export function worktreeMenu(w: WorktreeRef): MenuItem[] {
       disabled: w.current,
       run: () => app.openRepo(app.repo, w.main ? null : w.path),
     },
-    { label: `Show in ${ex.filesName()}`, run: () => void ex.openIn('files', w.path) },
-    { label: 'Open in terminal', run: () => void ex.openIn('terminal', w.path) },
+    ...openItems(w.path, null, true),
     { label: 'Copy path', run: () => void copy(w.path, 'the path') },
   ];
 }
@@ -244,8 +288,7 @@ export function commitMenu(c: LogCommit): MenuItem[] {
       { label: `Rebase ${current()} onto here…`, run: () => act.rebaseOnto(repo.nameOf(c.sha)) },
       { label: 'Edit the commits after this one…', run: () => act.interactive(c.sha, short(c.sha)) },
     );
-    const parent = c.parents[0];
-    if (parent) items.push({ label: 'Edit from this commit on…', run: () => act.interactive(parent, short(parent)) });
+    items.push({ label: 'Edit from this commit on…', run: () => act.interactive(c.parents[0] ?? null) });
   }
   items.push(
     { label: many ? `Cherry-pick ${picked.length} commits onto ${current()}…` : `Cherry-pick onto ${current()}…`, run: () => act.cherryPick(picked) },

@@ -13,6 +13,7 @@ use braid_git::ops::{
     CommitOpts, FastForward, LinesAction, LinesFrom, LinesRequest, OpAction, ResetMode, StashOpts,
     Take,
 };
+use braid_git::predict::Ask;
 use braid_git::rebase::{RebaseOpts, Step, StepAction};
 use braid_git::remote::{Force, PushOpts};
 use braid_git::run::Live;
@@ -700,6 +701,27 @@ fn tags_are_made_and_removed() {
     repo.tag_delete(&["v1.0".into(), "v2.0".into()], quiet())
         .unwrap();
     assert!(repo.tags().unwrap().is_empty());
+    let newest_first = [
+        "v1.10.0",
+        "v1.9.0",
+        "v1.0.1",
+        "v1.0.0",
+        "v1.0.0-rc.10",
+        "v1.0.0-rc.2",
+        "v1.0.0-beta.1",
+        "v1.0.0-alpha",
+        "v0.9.0",
+        "v0.9.0rc1",
+        "v0.9.0beta2",
+    ];
+    for name in newest_first.iter().rev() {
+        repo.tag_create(name, "HEAD", None, false, quiet()).unwrap();
+    }
+    let names: Vec<String> = repo.tags().unwrap().into_iter().map(|t| t.name).collect();
+    assert_eq!(
+        names, newest_first,
+        "a pre-release is older than its release"
+    );
 }
 
 /// Two branches that change the same line.
@@ -1106,7 +1128,7 @@ fn remotes_fetch_pull_push_and_clone() {
         quiet(),
     )
     .unwrap();
-    repo.delete_remote_refs("origin", &["copy".into()], false, quiet())
+    repo.delete_remote_branches("origin", &["copy".into()], quiet())
         .unwrap();
     assert_eq!(git(bare.path(), &["branch", "--list", "copy"]), "");
     assert!(repo.remote_test("origin", quiet()).unwrap().ok);
@@ -1396,6 +1418,14 @@ fn stats_count_authors_times_months_and_ai() {
     assert_eq!(recent.commits, 3);
 }
 
+fn ask<'a>(op: &'a str, rev: &'a str) -> Ask<'a> {
+    Ask {
+        op,
+        rev: Some(rev),
+        ..Ask::default()
+    }
+}
+
 #[test]
 fn line_history_stale_branches_prediction_and_stash_rename() {
     let (tmp, repo) = new_repo();
@@ -1407,14 +1437,14 @@ fn line_history_stale_branches_prediction_and_stash_rename() {
     commit_all(d, "two");
     write(d, "l.txt", "1\nTWO\n3\n4\nFIVE\n");
     commit_all(d, "five");
-    let lines = repo.line_history("l.txt", 2, 2, 50).unwrap();
-    let subjects: Vec<&str> = lines.iter().map(|c| c.subject.as_str()).collect();
+    let lines = repo.line_history("l.txt", (2, 2), "HEAD", 50).unwrap();
+    let subjects: Vec<&str> = lines.iter().map(|c| c.commit.subject.as_str()).collect();
     assert_eq!(
         subjects,
         ["two", "base"],
         "line 5's change isn't in line 2's history"
     );
-    assert!(repo.line_history("l.txt", 3, 1, 50).is_err());
+    assert!(repo.line_history("l.txt", (3, 1), "HEAD", 50).is_err());
 
     git(d, &["branch", "merged-one"]);
     git(d, &["checkout", "-q", "-b", "theirs"]);
@@ -1425,16 +1455,18 @@ fn line_history_stale_branches_prediction_and_stash_rename() {
     assert_eq!(stale.merged, vec!["merged-one"]);
     assert!(stale.gone.is_empty());
 
-    let clean = repo.predict("merge", "theirs").unwrap();
+    let clean = repo.predict(&ask("merge", "theirs")).unwrap();
     assert!(clean.supported && clean.clean);
     write(d, "c.txt", "ours\n");
     commit_all(d, "ours");
     let before = git(d, &["status", "--porcelain"]);
-    let p = repo.predict("merge", "theirs").unwrap();
+    let p = repo.predict(&ask("merge", "theirs")).unwrap();
     assert!(!p.clean);
     assert_eq!(p.conflicts, vec!["c.txt"]);
     assert_eq!(
-        repo.predict("cherry-pick", &theirs).unwrap().conflicts,
+        repo.predict(&ask("cherry-pick", &theirs))
+            .unwrap()
+            .conflicts,
         vec!["c.txt"]
     );
     assert_eq!(
@@ -1512,4 +1544,159 @@ fn ignore_templates_add_only_new_lines_once() {
     assert!(repo.ignore_template("nope", false).is_err());
     repo.ignore_template("macos", true).unwrap();
     assert!(read(d, ".git/info/exclude").contains(".DS_Store"));
+}
+
+/// What git does with `args`, then everything put back: the files in
+/// conflict and the commit it stopped at.
+fn really(d: &Path, args: &[&str], abort: &str) -> (bool, Vec<String>) {
+    let tip = git(d, &["rev-parse", "HEAD"]);
+    let done = Command::new("git")
+        .arg("-C")
+        .arg(d)
+        .args(args)
+        .env("GIT_EDITOR", "true")
+        .output()
+        .unwrap()
+        .status
+        .success();
+    let files = git(d, &["diff", "--name-only", "--diff-filter=U"]);
+    if !done {
+        git(d, &[abort, "--abort"]);
+    }
+    git(d, &["reset", "-q", "--hard", &tip]);
+    (done, files.lines().map(str::to_string).collect())
+}
+
+#[test]
+fn a_series_is_foreseen_as_git_replays_it() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    let lines = |marks: &[(usize, &str)]| -> String {
+        (1..=9)
+            .map(|i| {
+                let mark = marks.iter().find(|(n, _)| *n == i);
+                format!("{}\n", mark.map_or(i.to_string(), |m| m.1.to_string()))
+            })
+            .collect()
+    };
+    write(d, "a.txt", &lines(&[]));
+    commit_all(d, "base");
+    git(d, &["switch", "-qc", "feat"]);
+    // Two that build on each other, then one that clashes with main, then
+    // one that would clash too.
+    write(d, "a.txt", &lines(&[(1, "one")]));
+    commit_all(d, "one");
+    write(d, "a.txt", &lines(&[(1, "one more")]));
+    commit_all(d, "one more");
+    write(d, "a.txt", &lines(&[(1, "one more"), (9, "nine")]));
+    commit_all(d, "nine");
+    write(d, "b.txt", "feat\n");
+    commit_all(d, "b");
+    let shas: Vec<String> = git(d, &["rev-list", "--reverse", "main..feat"])
+        .lines()
+        .map(str::to_string)
+        .collect();
+    git(d, &["switch", "-q", "main"]);
+    write(d, "a.txt", &lines(&[(9, "NINE")]));
+    write(d, "b.txt", "main\n");
+    commit_all(d, "main moved");
+    let main = git(d, &["rev-parse", "main"]);
+
+    let several = |op: &'static str, revs: &[&String]| {
+        let revs: Vec<String> = revs.iter().map(|s| (*s).clone()).collect();
+        let ask = Ask {
+            op,
+            revs: &revs,
+            ..Ask::default()
+        };
+        repo.predict(&ask).unwrap()
+    };
+    // Whatever order they're asked in.
+    let p = several("cherry-pick", &[&shas[1], &shas[0]]);
+    assert_eq!((p.clean, p.checked, p.total), (true, 2, 2));
+    assert!(really(d, &["cherry-pick", &shas[0], &shas[1]], "cherry-pick").0);
+    // The second alone needs the first.
+    let p = repo.predict(&ask("cherry-pick", &shas[1])).unwrap();
+    assert!(!p.clean && p.at.is_none(), "{p:?}");
+    assert!(!really(d, &["cherry-pick", &shas[1]], "cherry-pick").0);
+    let p = several("cherry-pick", &[&shas[0], &shas[1], &shas[2], &shas[3]]);
+    let at = p.at.unwrap();
+    assert_eq!(
+        (at.sha.as_str(), at.step, p.total),
+        (shas[2].as_str(), 3, 4)
+    );
+    assert_eq!(at.subject, "nine");
+    let args = ["cherry-pick", &shas[0], &shas[1], &shas[2], &shas[3]];
+    assert_eq!(p.conflicts, really(d, &args, "cherry-pick").1);
+
+    // A rebase, and a plan that leaves the clashing ones out.
+    git(d, &["switch", "-q", "feat"]);
+    let p = repo.predict(&ask("rebase", "main")).unwrap();
+    assert_eq!(p.at.map(|a| a.step), Some(3));
+    assert_eq!(p.conflicts, really(d, &["rebase", "main"], "rebase").1);
+    let kept = [shas[1].clone(), shas[0].clone()];
+    let plan = Ask {
+        revs: &kept,
+        ..ask("rebase", "main")
+    };
+    assert!(!repo.predict(&plan).unwrap().clean, "the other way round");
+    let plan = Ask {
+        revs: &shas[..2],
+        ..ask("rebase", "main")
+    };
+    assert!(repo.predict(&plan).unwrap().clean);
+    // One that main has already isn't replayed.
+    git(d, &["switch", "-qc", "part", &shas[0]]);
+    write(d, "c.txt", "c\n");
+    commit_all(d, "c");
+    git(d, &["switch", "-q", "main"]);
+    git(d, &["cherry-pick", &shas[0]]);
+    write(d, "a.txt", &lines(&[(1, "uno"), (9, "NINE")]));
+    commit_all(d, "uno");
+    git(d, &["switch", "-q", "part"]);
+    let p = repo.predict(&ask("rebase", "main")).unwrap();
+    assert_eq!((p.clean, p.total), (true, 1));
+    assert!(really(d, &["rebase", "main"], "rebase").0);
+
+    // From the first commit: without it, the next has nothing to change.
+    let from_first = |revs: &[String]| {
+        let ask = Ask {
+            op: "rebase",
+            revs,
+            ..Ask::default()
+        };
+        repo.predict(&ask).unwrap()
+    };
+    assert!(from_first(&[]).clean);
+    assert_eq!(from_first(&shas[..1]).conflicts, ["a.txt"]);
+
+    // Reverts go newest first, or the older one would clash.
+    git(d, &["switch", "-q", "feat"]);
+    assert!(!repo.predict(&ask("revert", &shas[0])).unwrap().clean);
+    let p = several("revert", &[&shas[0], &shas[1]]);
+    assert_eq!((p.clean, p.checked), (true, 2));
+    assert!(really(d, &["revert", "--no-edit", &shas[1], &shas[0]], "revert").0);
+
+    // A merge has two sides, and which one is kept matters.
+    git(d, &["switch", "-qc", "side", &main]);
+    write(d, "side.txt", "side\n");
+    commit_all(d, "side");
+    git(d, &["merge", "-q", "--no-ff", "-m", "merged", "part"]);
+    let merge = git(d, &["rev-parse", "HEAD"]);
+    git(d, &["switch", "-q", "feat"]);
+    let mut clash = Vec::new();
+    for m in [1, 2] {
+        let p = repo
+            .predict(&Ask {
+                mainline: Some(m),
+                ..ask("cherry-pick", &merge)
+            })
+            .unwrap();
+        let n = m.to_string();
+        let (done, files) = really(d, &["cherry-pick", "-m", &n, &merge], "cherry-pick");
+        assert_eq!((p.clean, &p.conflicts), (done, &files), "mainline {m}");
+        clash.push(files);
+    }
+    assert_eq!(clash, [vec!["a.txt"], vec!["a.txt", "b.txt"]]);
+    assert!(!repo.predict(&ask("cherry-pick", &merge)).unwrap().supported);
 }

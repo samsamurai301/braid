@@ -54,6 +54,10 @@ pub enum Error {
     WorktreeExists(PathBuf),
     #[error("The branch {0} already exists.")]
     BranchExists(String),
+    #[error("{branch} is checked out in {} already.", .path.display())]
+    BranchInUse { branch: String, path: PathBuf },
+    #[error("There is no branch {0}.")]
+    NoSuchBranch(String),
     #[error("Can't find {0} to start the worktree from.")]
     NoBase(String),
     #[error("No worktree named {name} in {}.", .repo.display())]

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionForKey, changed, initialRows, move, preview, problems, setAction, setMessage, steps } from '../src/lib/repo/rebase.ts';
+import { actionForKey, changed, foreseen, initialRows, move, planBody, preview, problems, setAction, setMessage, steps, worthwhile } from '../src/lib/repo/rebase.ts';
 import type { LogCommit } from '../src/lib/repo/types.ts';
 
 const c = (sha: string, subject: string): LogCommit => ({
@@ -13,7 +13,7 @@ const c = (sha: string, subject: string): LogCommit => ({
   ai: false,
 });
 
-const plan = { onto: 'o', commits: [c('a1', 'Add cart'), c('b2', 'Fix typo'), c('c3', 'Add tests')] };
+const plan = { onto: 'o', moves: false, commits: [c('a1', 'Add cart'), c('b2', 'Fix typo'), c('c3', 'Add tests')] };
 
 describe('rebase plans', () => {
   const rows = initialRows(plan);
@@ -21,6 +21,24 @@ describe('rebase plans', () => {
   it('starts by picking every commit as it is', () => {
     expect(rows.map((r) => r.action)).toEqual(['pick', 'pick', 'pick']);
     expect(changed(rows, rows)).toBe(false);
+  });
+
+  it('asks for the commit it lands on, or the first commit when there is none', () => {
+    const steps = [{ sha: 'a1', action: 'pick' }, { sha: 'b2', action: 'pick' }, { sha: 'c3', action: 'pick' }];
+    expect(planBody('o', rows, true, true)).toEqual({ onto: 'o', steps, autostash: true, update_refs: false });
+    expect(planBody(null, rows, false, false)).toEqual({ root: true, steps, autostash: false, update_refs: false });
+  });
+
+  it('is foreseen in its own order, without the dropped commits', () => {
+    const plan = setAction(setAction(move(rows, 2, 0), 1, 'drop'), 2, 'fixup');
+    expect(foreseen('o', plan)).toEqual({ op: 'rebase', rev: 'o', revs: ['c3', 'b2'] });
+  });
+
+  it('is worth running as it is when the base moved', () => {
+    expect(worthwhile(rows, rows, false)).toBe(false);
+    expect(worthwhile(rows, rows, true)).toBe(true);
+    expect(worthwhile(setAction(rows, 1, 'drop'), rows, false)).toBe(true);
+    expect(worthwhile([], [], true)).toBe(false);
   });
 
   it('reorders and notices the change', () => {

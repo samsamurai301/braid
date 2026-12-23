@@ -2,11 +2,12 @@
 // what the person is looking at, and the write helper every action uses.
 
 import { app } from '../app.svelte.ts';
-import { aiAgents, failure, RepoApi } from './api.ts';
+import { aiAgents, cancelActivity, failure, newActivity, RepoApi } from './api.ts';
 import { collapseKey, collapseParam, NO_COLLAPSE, parseCollapse, toggleCollapse, type Collapse } from './collapse.ts';
 import type { Values } from './dialogs.ts';
 import type { DialogSpec } from './dialogs.ts';
-import { plural, short } from './text.ts';
+import type { LineSpot } from './lines.ts';
+import { short, stopText } from './text.ts';
 import type {
   AiAgent,
   Commands,
@@ -17,6 +18,7 @@ import type {
   FileStatus,
   Log,
   LogQuery,
+  Problem,
   Refs,
   RepoState,
   UndoEntry,
@@ -29,9 +31,12 @@ export type MenuItem =
 
 export type Mode = 'changes' | 'history' | 'blame' | 'file' | 'reflog' | 'conflict' | 'stash' | 'prs' | 'stats';
 
-/** A side panel over the view: LFS locks, or an agent's review. */
+/** A side panel over the view: LFS locks, what can be undone, one tag, or
+ * an agent's review. */
 export type Panel =
   | { kind: 'locks' }
+  | { kind: 'undo' }
+  | { kind: 'tag'; name: string }
   | { kind: 'review'; title: string; text: string | null; error: string | null; started: number };
 
 export const defaultQuery = (): LogQuery => ({
@@ -66,11 +71,6 @@ export function savePref(key: string, value: string): void {
 const PAGE = 500;
 const MAX = 5000;
 
-export interface Problem {
-  message: string;
-  output: string | null;
-}
-
 class RepoStore {
   api = $state<RepoApi | null>(null);
   key = $state('');
@@ -94,13 +94,15 @@ class RepoStore {
   /** The file picked in Local changes, and which side of it. */
   change = $state<{ path: string; from: 'work' | 'index' } | null>(null);
   stash = $state<number | null>(null);
-  /** The title of the write running now. */
+  /** The title of the write running now, and its activity's ID. */
   busy = $state<string | null>(null);
+  running = $state<string | null>(null);
   problem = $state<Problem | null>(null);
   notice = $state<string | null>(null);
   dialog = $state<DialogSpec | null>(null);
-  /** Interactive rebase onto this revision, with a label for it. */
-  rebase = $state<{ onto: string; label: string } | null>(null);
+  /** Interactive rebase onto this revision (null: from the first commit), with a label for it, and
+   * whether other branches move along (to start with). */
+  rebase = $state<{ onto: string | null; label: string; moveBranches?: boolean } | null>(null);
   activityOpen = $state(false);
   /** Commit shown in the quick-look popover. */
   quickLook = $state<string | null>(null);
@@ -112,8 +114,9 @@ class RepoStore {
   diffLayout = $state<'inline' | 'split'>(loadPref('braid.diff-layout') === 'split' ? 'split' : 'inline');
   ws = $state<Whitespace>('none');
   context = $state(3);
-  /** Line history: the lines of `path` whose commits file history shows. */
-  lines = $state<[number, number] | null>(null);
+  /** Line history: the lines whose commits file history shows, and the
+   * version they were counted in. */
+  lines = $state.raw<LineSpot | null>(null);
   /** The forge behind the repo, LFS, Git Flow and custom commands: null
    * until braidd answers (or when it can't). */
   forge = $state.raw<Forge | null>(null);
@@ -292,25 +295,50 @@ class RepoStore {
   async write(title: string, path: string, body: object = {}, done?: string): Promise<WriteResult | null> {
     const api = this.api;
     if (!api) return null;
-    this.busy = title;
-    this.problem = null;
-    try {
-      const r = await api.post<WriteResult>(path, body);
-      if (!r.ok && r.conflicts?.length) {
-        this.say(
-          `${title} stopped: ${plural(r.conflicts.length, 'file has', 'files have')} conflicts. Resolve them, then continue.`,
-        );
+    return this.run(title, async (id) => {
+      const r = await api.post<WriteResult>(path, body, id);
+      if (!r.ok) {
+        this.say(stopText(title, r.conflicts?.length ?? 0));
         this.mode = 'changes';
       } else if (done) {
         this.say(done);
       }
       return r;
+    });
+  }
+
+  /** Runs something braidd does as an activity, under an ID `cancel` can
+   * name; null when it failed or was cancelled. */
+  async run<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {
+    const id = newActivity();
+    this.busy = title;
+    this.running = id;
+    this.problem = null;
+    try {
+      return await work(id);
     } catch (e) {
-      this.problem = failure(e);
+      const why = failure(e);
+      if (why.cancelled) this.say(`${title}: cancelled.`);
+      else this.problem = why;
       return null;
     } finally {
-      this.busy = null;
+      // Another one may have started since.
+      if (this.running === id) {
+        this.busy = null;
+        this.running = null;
+      }
       await this.refresh();
+    }
+  }
+
+  /** Stops the git command running now. Its write then answers that it was
+   * cancelled, once git has cleaned up. */
+  async cancel(): Promise<void> {
+    if (!this.running) return;
+    try {
+      await cancelActivity(this.running);
+    } catch {
+      // It ended just before: nothing left to stop.
     }
   }
 
@@ -332,7 +360,8 @@ class RepoStore {
     });
   }
 
-  /** The newest action braidd can undo, asked about first. */
+  /** Undoes the newest action, asked about first. When that one can't be,
+   * shows them all: an older one is never undone in its place. */
   async undo(): Promise<void> {
     const api = this.api;
     if (!api) return;
@@ -343,16 +372,19 @@ class RepoStore {
       this.problem = failure(e);
       return;
     }
-    const last = list.find((u) => u.available);
-    if (!last) {
-      this.say(list.length ? 'Something changed since the last action, so it can’t be undone.' : 'Nothing to undo.');
-      return;
-    }
+    const last = list[0];
+    if (!last) this.say('Nothing to undo.');
+    else if (last.available) this.undoEntry(last);
+    else this.panel = { kind: 'undo' };
+  }
+
+  /** Undoes one action, asked about first. */
+  undoEntry(u: UndoEntry): void {
     this.confirm(
       'Undo',
-      `Undo “${last.title}”? Branches and files go back to how they were before it.`,
+      `Undo “${u.title}”? Branches and files go back to how they were before it.`,
       'Undo',
-      () => this.write('Undo', 'undo', { id: last.id }, `Undid “${last.title}”.`),
+      () => this.write('Undo', 'undo', { id: u.id }, `Undid “${u.title}”.`),
       false,
     );
   }

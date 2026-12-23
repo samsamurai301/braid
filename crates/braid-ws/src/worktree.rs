@@ -1,8 +1,9 @@
 //! Worktree per task (Phase 3, "Worktree lifecycle"). Each task gets its own
 //! checkout at `<repo>.worktrees/<name>` on a `braid/<name>` branch, set up
-//! with the repo's `setup` command from `braid.toml`. Parking keeps it on
-//! disk but takes it off the map; removal takes the branch Braid made with
-//! it, and is refused while anything would be lost.
+//! with the repo's `setup` command from `braid.toml`. A branch that exists,
+//! here or on a remote, can have one too. Parking keeps it on disk but takes
+//! it off the map; removal takes the branch Braid made with it (never one
+//! that was there before), and is refused while anything would be lost.
 //!
 //! Braid's record of a worktree (its ID, base, whether it's parked, how
 //! setup went) lives in that worktree's own folder in the repo's git
@@ -193,31 +194,104 @@ pub fn create(repo_path: &Path, name: &str, base: Option<&str>) -> Result<Worktr
         return Err(Error::BranchExists(branch));
     }
     let base = resolve_base(&repo, base)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(crate::io_err(parent))?;
-    }
+    make_parent(&path)?;
     repo.add_worktree(&path, &branch, &base)?;
+    noted(&repo, &main, &slugged, &path, Some(base), Some(branch))
+}
+
+/// Checks out a branch that exists in a worktree of its own: a local one
+/// (`feat`), or one on a remote (`origin/feat`), which gets a local branch
+/// that tracks it unless there is one of that name. The folder is named
+/// after the branch unless `name` says otherwise.
+pub fn check_out(repo_path: &Path, name: Option<&str>, branch: &str) -> Result<Worktree> {
+    let (main, repo) = main_of(&Repo::open(repo_path)?)?;
+    let there = repo
+        .remote_branches()?
+        .into_iter()
+        .find(|b| b.full == branch);
+    let local = match &there {
+        Some(b) if !repo.branch_exists(branch)? => b.name.clone(),
+        _ => branch.to_string(),
+    };
+    let named = name.map(str::trim).filter(|n| !n.is_empty());
+    let named = named.unwrap_or(&local);
+    let slugged = slug(named).ok_or_else(|| Error::BadWorktreeName(named.to_string()))?;
+    let path = worktree_dir(&main, &slugged);
+    if path.exists() {
+        return Err(Error::WorktreeExists(path));
+    }
+    let known = repo.branches()?.into_iter().find(|b| b.name == local);
+    let (base, made) = match (&known, there) {
+        (Some(b), _) => {
+            let in_use = repo
+                .worktrees()?
+                .into_iter()
+                .find(|w| w.branch.as_ref() == Some(&local));
+            if let Some(w) = in_use {
+                return Err(Error::BranchInUse {
+                    branch: local,
+                    path: w.path,
+                });
+            }
+            make_parent(&path)?;
+            repo.add_worktree_on(&path, &local)?;
+            let base = match &b.upstream {
+                Some(up) if !b.gone => Some(up.clone()),
+                _ => repo.default_branch()?.filter(|d| *d != local),
+            };
+            (base, None)
+        }
+        (None, Some(b)) => {
+            make_parent(&path)?;
+            repo.add_worktree_tracking(&path, &local, &b.full)?;
+            (Some(b.full), Some(local))
+        }
+        (None, None) => return Err(Error::NoSuchBranch(branch.to_string())),
+    };
+    noted(&repo, &main, &slugged, &path, base, made)
+}
+
+fn make_parent(path: &Path) -> Result<()> {
+    match path.parent() {
+        Some(parent) => std::fs::create_dir_all(parent).map_err(crate::io_err(parent)),
+        None => Ok(()),
+    }
+}
+
+/// Writes Braid's record of the worktree just added at `path`, or takes it
+/// away again: half a worktree is worse than none. `made` is the branch
+/// Braid made for it.
+fn noted(
+    repo: &Repo,
+    main: &Path,
+    name: &str,
+    path: &Path,
+    base: Option<String>,
+    made: Option<String>,
+) -> Result<Worktree> {
     let meta = WorktreeMeta {
         id: ulid::Ulid::new().to_string(),
-        base: Some(base),
-        branch: Some(branch.clone()),
+        base,
+        branch: made.clone(),
         created: now(),
         parked: false,
         setup: None,
     };
-    let saved = admin_dir(&repo.common_dir()?, &path)
+    let saved = admin_dir(&repo.common_dir()?, path)
         .ok_or_else(|| Error::NoSuchWorktree {
-            name: slugged.clone(),
-            repo: main.clone(),
+            name: name.to_string(),
+            repo: main.to_path_buf(),
         })
         .and_then(|admin| save_meta(&admin, &meta));
     if let Err(err) = saved {
-        // Half a worktree is worse than none.
-        let _ = repo.remove_worktree(&path, true);
-        let _ = repo.delete_branch(&branch);
+        let _ = repo.remove_worktree(path, true);
+        if let Some(b) = made {
+            let _ = repo.delete_branch(&b);
+        }
         return Err(err);
     }
-    find(&list_repo(&repo)?, &slugged, &main).cloned()
+    let at = path.display().to_string();
+    find(&list_repo(repo)?, &at, main).cloned()
 }
 
 /// Runs `command` in the worktree `name` with `sh -c`, and records how it

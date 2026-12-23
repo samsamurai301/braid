@@ -4,7 +4,7 @@
   // both, or edit the result, then mark the file resolved.
   import { tick } from 'svelte';
   import { failure } from '../api.ts';
-  import { chosen, conflicts, hasMarkers, parseConflicts, resolveText, type Choice, type Part } from '../conflict.ts';
+  import { chosen, conflicts, hasMarkers, parseConflicts, resolveText, versions, type Choice, type Part } from '../conflict.ts';
   import { externalTool } from '../extras.ts';
   import { typing } from '../keys.ts';
   import Code from './Code.svelte';
@@ -21,6 +21,8 @@
   let result = $state('');
   let edited = $state(false);
   let at = $state(0);
+  /** Resolving it here says so itself. */
+  let resolving = $state(false);
 
   const blocks = $derived(conflicts(parts));
   const left = $derived(choices.filter((c) => !c).length);
@@ -53,6 +55,15 @@
     };
   });
 
+  // Resolved elsewhere (a merge tool, the terminal), or the merge aborted:
+  // what's shown here is no longer the file.
+  $effect(() => {
+    if (!data || resolving || repo.files.some((f) => f.path === path && f.conflict)) return;
+    repo.say(`${path} has no conflict any more.`);
+    repo.mode = 'changes';
+    repo.path = null;
+  });
+
   function choose(i: number, c: Choice): void {
     const next = [...choices];
     next[i] = next[i] === c ? null : c;
@@ -79,7 +90,9 @@
 
   async function resolve(content: string | null, take: 'ours' | 'theirs' | null, del = false): Promise<void> {
     const body = del ? { path, delete: true } : take ? { path, take } : { path, content };
+    resolving = true;
     const r = await repo.write('Resolve', 'resolve', body, `Resolved ${path}.`);
+    resolving = false;
     if (r) {
       repo.mode = 'changes';
       repo.path = null;
@@ -141,17 +154,18 @@
   {:else if data.binary || deletion || !blocks.length}
     <div class="whole">
       <p>
-        {#if data.binary}
-          {path} is a binary file, so the sides can’t be merged line by line. Keep one of them.
-        {:else if deletion}
+        {#if deletion}
           One side deleted {path} and the other changed it. Keep a version, or delete the file.
+        {:else if data.binary}
+          Braid can’t merge {path} line by line: it’s binary, or text that isn’t UTF-8. Keep one side’s version.
         {:else}
           Braid found no conflict markers in {path}. If it looks right, mark it resolved.
         {/if}
       </p>
       <div class="acts">
-        {#if data.ours !== null}<button class="bd-btn" onclick={() => void resolve(null, 'ours')}>Keep {ours}’s version</button>{/if}
-        {#if data.theirs !== null}<button class="bd-btn" onclick={() => void resolve(null, 'theirs')}>Keep {theirs}’s version</button>{/if}
+        {#each versions(data) as v (v.take)}
+          <button class="bd-btn" onclick={() => void resolve(null, v.take)}>Keep {v.name}’s version</button>
+        {/each}
         {#if deletion}<button class="bd-btn bd-btn--danger" onclick={() => void resolve(null, null, true)}>Delete the file</button>{/if}
         {#if !data.binary && !deletion}<button class="bd-btn bd-btn--primary" onclick={() => void resolve(result, null)}>Mark as resolved</button>{/if}
       </div>

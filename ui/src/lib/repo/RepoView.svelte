@@ -9,6 +9,7 @@
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import History from '@lucide/svelte/icons/history';
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import Upload from '@lucide/svelte/icons/upload';
   import { onMount, tick } from 'svelte';
@@ -30,6 +31,8 @@
   import PullRequests from './components/PullRequests.svelte';
   import ReviewPanel from './components/ReviewPanel.svelte';
   import StatsView from './components/StatsView.svelte';
+  import TagPanel from './components/TagPanel.svelte';
+  import UndoPanel from './components/UndoPanel.svelte';
   import Menu from './components/Menu.svelte';
   import QuickLook from './components/QuickLook.svelte';
   import RangeView from './components/RangeView.svelte';
@@ -294,6 +297,15 @@
       </button>
       <button
         class="bd-btn bd-btn--sm bd-btn--ghost"
+        aria-label="What can be undone"
+        aria-pressed={repo.panel?.kind === 'undo'}
+        title="What can be undone"
+        onclick={() => (repo.panel = repo.panel?.kind === 'undo' ? null : { kind: 'undo' })}
+      >
+        <History size={16} strokeWidth={1.5} aria-hidden="true" />
+      </button>
+      <button
+        class="bd-btn bd-btn--sm bd-btn--ghost"
         aria-pressed={repo.activityOpen}
         title="Git activity"
         onclick={() => (repo.activityOpen = !repo.activityOpen)}
@@ -398,6 +410,8 @@
     {#if repo.quickLook}<QuickLook sha={repo.quickLook} />{/if}
     {#if repo.activityOpen}<ActivityPanel />{/if}
     {#if repo.panel?.kind === 'locks'}<LfsLocks />{/if}
+    {#if repo.panel?.kind === 'undo'}<UndoPanel />{/if}
+    {#if repo.panel?.kind === 'tag'}<TagPanel name={repo.panel.name} />{/if}
     {#if repo.panel?.kind === 'review'}
       <ReviewPanel title={repo.panel.title} text={repo.panel.text} error={repo.panel.error} started={repo.panel.started} />
     {/if}
@@ -424,7 +438,7 @@
 
 <Menu />
 {#if repo.dialog}<ActionDialog spec={repo.dialog} />{/if}
-{#if repo.rebase}<RebaseDialog onto={repo.rebase.onto} label={repo.rebase.label} />{/if}
+{#if repo.rebase}<RebaseDialog onto={repo.rebase.onto} label={repo.rebase.label} moveBranches={repo.rebase.moveBranches} />{/if}
 
 <style>
   /* Syntax, monochrome by design: weight, ink levels and italics only. */

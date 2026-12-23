@@ -12,6 +12,11 @@
   let dialog = $state<HTMLDialogElement>();
   let values = $state<Values>({});
   let running = $state(false);
+  /** Running long enough to offer leaving it in the background. */
+  let slow = $state(false);
+  let stopping = $state(false);
+  /** It didn't work, and the dialog stayed open to try again. */
+  let failed = $state(false);
   let tried = $state(false);
   let from: HTMLElement | null = null;
 
@@ -20,6 +25,9 @@
     values = initialValues(spec.fields);
     tried = false;
     running = false;
+    slow = false;
+    stopping = false;
+    failed = false;
     from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     void tick().then(() => {
       if (dialog && !dialog.open) dialog.showModal();
@@ -40,19 +48,39 @@
     });
   }
 
+  /** Cancel, or Escape: closes the dialog, or stops git first when it's
+   * running; the dialog goes once git has ended. */
+  function cancel(): void {
+    if (!running) {
+      close();
+      return;
+    }
+    if (stopping) return;
+    stopping = true;
+    void repo.cancel();
+  }
+
   async function submit(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     tried = true;
     if (why || running) return;
     running = true;
+    failed = false;
     const mine = spec;
+    const wait = setTimeout(() => (slow = true), 700);
     try {
       const keep = await mine.run(values);
-      if (keep === false) return;
+      if (keep === false) {
+        failed = true;
+        return;
+      }
       // The action may have opened another dialog in this one's place.
       if (repo.dialog === mine) close();
     } finally {
+      clearTimeout(wait);
       running = false;
+      slow = false;
+      stopping = false;
     }
   }
 
@@ -70,7 +98,7 @@
   }}
   oncancel={(e) => {
     e.preventDefault();
-    close();
+    cancel();
   }}
 >
   <form onsubmit={submit}>
@@ -161,8 +189,14 @@
         {/if}
       {/if}
     {/each}
+    {#if failed && repo.problem}<p class="error" role="alert">{repo.problem.message}</p>{/if}
     <div class="actions">
-      <button type="button" class="bd-btn bd-btn--ghost" onclick={close}>Cancel</button>
+      {#if running && slow && !stopping}
+        <button type="button" class="bd-btn bd-btn--ghost" onclick={close}>Keep running in the background</button>
+      {/if}
+      <button type="button" class="bd-btn bd-btn--ghost" aria-disabled={stopping ? 'true' : undefined} onclick={cancel}>
+        {stopping ? 'Stopping…' : running ? 'Stop' : 'Cancel'}
+      </button>
       <button
         type="submit"
         class="go bd-btn"
@@ -285,6 +319,7 @@
   }
   .actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--space-2);
     margin-top: var(--space-2);

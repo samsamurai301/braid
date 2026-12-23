@@ -86,6 +86,22 @@ export interface Tag {
   time: number;
 }
 
+/** One tag in full (`GET tag`). */
+export interface TagInfo {
+  name: string;
+  /** What it points at, peeled, and that commit's subject. */
+  sha: string;
+  kind: 'commit' | 'tree' | 'blob';
+  subject: string | null;
+  /** The tag's own object; null for a lightweight tag, as is the rest. */
+  object: string | null;
+  tagger: string | null;
+  email: string | null;
+  time: number | null;
+  message: string | null;
+  signature: Signature;
+}
+
 export interface Stash {
   index: number;
   sha: string;
@@ -320,13 +336,21 @@ export interface Conflict {
   merged: string | null;
   ours_label: string;
   theirs_label: string;
+  /** Not text to merge by line (binary, or not UTF-8): the texts above are
+   * null, and one side is kept whole. */
   binary: boolean;
+  /** Whether each side has the file; the other one deleted it. */
+  has_ours: boolean;
+  has_theirs: boolean;
 }
 
 /** Oldest first. */
 export interface RebasePlan {
   onto: string;
   commits: LogCommit[];
+  /** Replaying them just as they are would still change the branch: the
+   * base moved, or there are merges to leave out. */
+  moves: boolean;
 }
 
 export type StepAction = 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop';
@@ -351,6 +375,17 @@ export interface WriteResult {
   url?: string;
 }
 
+/** Why something didn't happen, in words, with git's own output. */
+export interface Problem {
+  message: string;
+  output: string | null;
+  /** Deleting branches: the ones with commits no other branch has. Nothing
+   * was deleted then. */
+  unmerged?: { name: string; commits: number }[];
+  /** The person cancelled it. */
+  cancelled?: boolean;
+}
+
 export interface Activity {
   id: string;
   ws: string;
@@ -373,6 +408,8 @@ export interface UndoEntry {
   title: string;
   time: number;
   available: boolean;
+  /** Why it can't be undone now, in words; null when it can. */
+  why: string | null;
 }
 
 /** What `log` is asked for. */
@@ -511,10 +548,25 @@ export interface Stale {
   gone: string[];
 }
 
+/** What to foresee: `rev` is what's merged, picked or reverted, or what a
+ * rebase lands on (none: from the first commit); `revs` several commits, or
+ * the ones a rebase plan keeps, in its order. */
+export interface PredictAsk {
+  op: 'merge' | 'rebase' | 'cherry-pick' | 'revert';
+  rev?: string | null;
+  revs?: string[];
+  mainline?: number | null;
+}
+
 export interface Prediction {
   supported: boolean;
   clean: boolean;
   conflicts: string[];
+  /** The commit a series stops at, counted from 1. */
+  at: { sha: string; subject: string; step: number } | null;
+  /** The commits replayed (0 for a merge), and how many were tried. */
+  total: number;
+  checked: number;
 }
 
 export interface PullRequest {

@@ -21,7 +21,7 @@ cargo build --release
 - `braid open` starts the daemon (`braidd`, on 127.0.0.1:7471) and opens the map.
 - `braid blame <file>` says who or what wrote each line, with the evidence grade (A captured from the agent's hook, C imported from another tool, U unknown, never counted as human).
 - `braid status` lists repos, branches and today's changes.
-- `braid wt new "fix cart totals"` gives a task its own worktree, `web.worktrees/fix-cart-totals` on the branch `braid/fix-cart-totals`, and runs the repo's `setup` command from `braid.toml` (e.g. `setup = "pnpm install"`). `braid wt list` shows each worktree's changes; `braid wt park` keeps one on disk but off the map; `braid wt rm` removes it with its branch, and refuses while that would lose uncommitted changes, or commits that no other branch or remote has. The map's Worktrees tab (`W`) does the same, and follows worktrees made from the command line.
+- `braid wt new "fix cart totals"` gives a task its own worktree, `web.worktrees/fix-cart-totals` on the branch `braid/fix-cart-totals`, and runs the repo's `setup` command from `braid.toml` (e.g. `setup = "pnpm install"`). `--branch feat` (or `origin/feat`) checks out a branch that exists instead, and leaves it in place afterwards. `braid wt list` shows each worktree's changes; `braid wt park` keeps one on disk but off the map; `braid wt rm` removes it with its branch, and refuses while that would lose uncommitted changes, or commits that no other branch or remote has. The map's Worktrees tab (`W`) does the same, and follows worktrees made from the command line.
 - `braid stop` stops the daemon.
 
 ## On the map
