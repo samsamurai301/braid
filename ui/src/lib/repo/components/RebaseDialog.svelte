@@ -232,8 +232,8 @@
   }
   .wrap {
     height: 100%;
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    display: flex;
+    flex-direction: column;
   }
   header {
     padding: var(--space-4) var(--space-5) var(--space-2);
@@ -248,6 +248,7 @@
     color: var(--ink-muted);
   }
   .mid {
+    flex: 1;
     display: flex;
     flex-direction: column;
     min-height: 0;

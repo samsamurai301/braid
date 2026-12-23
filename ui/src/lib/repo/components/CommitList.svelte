@@ -273,8 +273,8 @@
     </div>
   {/if}
 
-  <div class="head" aria-hidden="true" style:grid-template-columns={cols}>
-    <span>Graph</span><span>Subject</span>{#if !narrow}<span>Author</span>{/if}<span>Date</span>{#if !narrow}<span>SHA</span>{/if}
+  <div class="columns" aria-hidden="true" style:grid-template-columns={cols}>
+    <span>{gw >= 48 ? 'Graph' : ''}</span><span>Subject</span>{#if !narrow}<span>Author</span>{/if}<span>Date</span>{#if !narrow}<span>SHA</span>{/if}
   </div>
 
   <div class="scroller" bind:this={scroller} onscroll={onScroll}>
@@ -408,9 +408,11 @@
 </section>
 
 <style>
+  /* A column, not fixed grid rows: the optional parts above come and go,
+     and the main area must take the free space either way. */
   .commits {
-    display: grid;
-    grid-template-rows: auto auto auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     min-width: 0;
     background: var(--surface-raised);
@@ -489,7 +491,7 @@
   .mono {
     font: var(--code-sm) !important;
   }
-  .head {
+  .columns {
     display: grid;
     gap: var(--space-2);
     padding: 0 var(--space-3) 0 var(--space-2);
@@ -502,6 +504,7 @@
     border-bottom: 1px solid var(--line);
   }
   .scroller {
+    flex: 1;
     overflow: auto;
     min-height: 0;
     position: relative;

@@ -213,8 +213,8 @@
     white-space: nowrap;
   }
   .right {
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     min-width: 0;
   }

@@ -349,7 +349,7 @@
         {:else if repo.mode === 'stats'}
           <StatsView />
         {:else}
-          <div class="history" style:grid-template-rows="{split}fr auto {1 - split}fr">
+          <div class="history" style:grid-template-rows="minmax(0, {split}fr) auto minmax(0, {1 - split}fr)">
             <CommitList />
             <!-- A focusable separator is a widget (WAI-ARIA window splitter). -->
             <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -435,11 +435,13 @@
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
+  /* A column, not fixed grid rows: the optional parts above come and go,
+     and the main area must take the free space either way. */
   .repo-view {
     position: absolute;
     inset: 0;
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    display: flex;
+    flex-direction: column;
     background: var(--surface);
     z-index: 5;
   }
@@ -559,12 +561,15 @@
   }
   .body {
     position: relative;
+    flex: 1;
     display: grid;
     grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     min-height: 0;
   }
   .main {
     display: grid;
+    grid-template-rows: minmax(0, 1fr);
     min-height: 0;
     min-width: 0;
   }

@@ -425,6 +425,7 @@
   <div
     class="body"
     class:split={repo.diffLayout === 'split'}
+    class:picks={!!side}
     bind:this={body}
     tabindex="0"
     role="region"
@@ -541,9 +542,12 @@
 </section>
 
 <style>
+  /* A column, not fixed grid rows: the optional parts above come and go,
+     and the main area must take the free space either way. */
   .diff {
-    display: grid;
-    grid-template-rows: auto auto auto minmax(0, 1fr);
+    flex: 1;
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     min-width: 0;
     background: var(--surface-raised);
@@ -637,6 +641,7 @@
     color: var(--ink-muted);
   }
   .body {
+    flex: 1;
     overflow: auto;
     min-height: 0;
     font: var(--code-sm);
@@ -680,13 +685,20 @@
   .line,
   .half {
     display: grid;
-    grid-template-columns: auto 44px 44px 16px minmax(0, 1fr);
+    grid-template-columns: 44px 44px 16px minmax(0, 1fr);
     min-height: 20px;
     line-height: 20px;
   }
   .half {
-    grid-template-columns: auto 44px 16px minmax(0, 1fr);
+    grid-template-columns: 44px 16px minmax(0, 1fr);
     border-right: 1px solid var(--line);
+  }
+  /* The checkbox column is only there when lines can be picked. */
+  .picks .line {
+    grid-template-columns: auto 44px 44px 16px minmax(0, 1fr);
+  }
+  .picks .half {
+    grid-template-columns: auto 44px 16px minmax(0, 1fr);
   }
   .srow {
     display: grid;

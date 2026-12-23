@@ -121,8 +121,8 @@
     bottom: var(--space-2);
     z-index: 20;
     width: min(var(--panel-width), calc(100% - 2 * var(--space-2)));
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     background: var(--surface-raised);
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
@@ -145,6 +145,8 @@
     justify-content: center;
   }
   ol {
+    flex: 1;
+    min-height: 0;
     list-style: none;
     margin: 0;
     padding: 0;

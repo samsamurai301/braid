@@ -513,6 +513,10 @@
   .row.active .more {
     visibility: visible;
   }
+  /* Rows without a menu keep its room, so counts line up down the list. */
+  .row > :global(:last-child:not(.more)) {
+    margin-right: calc(22px + var(--space-1));
+  }
   .more:hover {
     background: var(--surface-raised);
     color: var(--ink);

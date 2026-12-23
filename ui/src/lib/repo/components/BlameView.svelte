@@ -156,8 +156,8 @@
 
 <style>
   .blame {
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     min-height: 0;
     min-width: 0;
     background: var(--surface-raised);
@@ -195,6 +195,7 @@
     color: var(--ink-muted);
   }
   .scroll {
+    flex: 1;
     overflow: auto;
     min-height: 0;
     scrollbar-color: var(--line-strong) transparent;
