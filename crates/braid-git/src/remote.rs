@@ -637,8 +637,9 @@ impl Repo {
     }
 }
 
-/// Clones `url` into a new folder `name` inside `into`, returning its path.
-pub fn clone(url: &str, into: &Path, name: Option<&str>, live: Live<'_>) -> Result<PathBuf> {
+/// The new folder a clone of `url` goes to: `name`, or the one git would
+/// pick, inside `into`.
+pub fn clone_folder(url: &str, into: &Path, name: Option<&str>) -> Result<PathBuf> {
     plain(url, "URL")?;
     if !into.is_dir() {
         return Err(Error::Invalid(format!(
@@ -661,8 +662,14 @@ pub fn clone(url: &str, into: &Path, name: Option<&str>, live: Live<'_>) -> Resu
             dest.display()
         )));
     }
-    let here = Repo::at(into);
-    here.exec_checked(&["clone", "--progress", "--", url, &name], live)?;
+    Ok(dest)
+}
+
+/// Clones `url` into a new folder `name` inside `into`, returning its path.
+pub fn clone(url: &str, into: &Path, name: Option<&str>, live: Live<'_>) -> Result<PathBuf> {
+    let dest = clone_folder(url, into, name)?;
+    let to = dest.file_name().unwrap_or_default().to_string_lossy();
+    Repo::at(into).exec_checked(&["clone", "--progress", "--", url, &to], live)?;
     Ok(dest)
 }
 

@@ -478,6 +478,21 @@ export interface WriteResult {
   url?: string;
 }
 
+export interface Cloned extends WriteResult {
+  path: string;
+  /** It's one of the workspace's repos now. */
+  added: boolean;
+}
+
+/** A repo the person can reach on GitHub or GitLab. */
+export interface ForgeRepo {
+  name: string;
+  about: string | null;
+  private: boolean;
+  fork: boolean;
+  archived: boolean;
+}
+
 /** Why something didn't happen, in words, with git's own output. */
 export interface Problem {
   message: string;

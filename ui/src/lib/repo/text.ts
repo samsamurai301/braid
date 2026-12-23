@@ -197,6 +197,12 @@ export interface TabInfo {
   changed: number;
 }
 
+/** How many activities run for this repo, or for the whole workspace: a
+ * clone, or a fetch of every repo, belongs to none. */
+export function runningCount(list: { state: string; repo: string }[], repo: string | null): number {
+  return list.filter((a) => a.state === 'running' && (!a.repo || a.repo === repo)).length;
+}
+
 /** What a repo's tab says. The shown repo's own state wins (it may be one
  * of its worktrees); any other repo's comes from its brief. */
 export function tabInfo(shown: { state: RepoState; files: number } | null, brief: RepoBrief | undefined, mapped: string | null): TabInfo {

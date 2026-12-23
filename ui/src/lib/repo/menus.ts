@@ -483,6 +483,17 @@ export function repoMenu(): MenuItem[] {
 }
 
 /** The toolbar's More menu: views and tools that don't need a button each. */
+/** What the plus after the repo tabs offers. */
+export function addRepoMenu(): MenuItem[] {
+  return [
+    { label: 'Clone a repo by its URL…', run: () => act.clone() },
+    { label: `Clone from ${act.forgeHost('gh').name}…`, run: () => act.clone('gh') },
+    { label: `Clone from ${act.forgeHost('glab').name}…`, run: () => act.clone('glab') },
+    sep,
+    { label: 'Create a repository…', run: () => ex.createRepo() },
+  ];
+}
+
 export function toolbarMore(): MenuItem[] {
   const word = ex.prWord();
   const items: MenuItem[] = [

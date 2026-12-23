@@ -38,7 +38,7 @@ Missing:
 - [x] **A25** The base column in the conflict resolver, from the index's base, not only when the file has diff3 markers. (test: `a_conflict_comes_with_what_was_there_before`; UI: "what was there before" (5 tests), "a file with Windows line ends")
 - [x] **A26** Pick several steps in the interactive rebase and act on them together. (UI: "several commits of a plan at once" (6 tests), the plan itself runs as in `an_interactive_rebase_moves_other_branches_along`)
 - [x] **A27** Bisect labels (good, bad, skipped) on the graph's rows. (tests: `a_bisect_shows_its_marks_and_what_it_found`; UI: "says what a bisect found, or why it can’t tell")
-- [ ] **A28** Clone from the person's GitHub or GitLab repos, through `gh` and `glab`; clone reachable from a button; "added to the workspace" only when it was; the running count includes clones.
+- [x] **A28** Clone from the person's GitHub or GitLab repos, through `gh` and `glab`; clone reachable from a button; "added to the workspace" only when it was; the running count includes clones. (tests: `a_repo_is_picked_from_the_forge_and_cloned` (with stand-ins for `gh` and `glab`; not tried against the live services), `a_clone_inside_the_workspace_joins_it`; UI: clone.test.ts (8 tests))
 - [ ] **A29** The git version is read at start; below the minimum, Braid says so in words.
 
 ## R · Reading and the working copy

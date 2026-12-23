@@ -8,6 +8,7 @@
   import Download from '@lucide/svelte/icons/download';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import GitBranch from '@lucide/svelte/icons/git-branch';
+  import Plus from '@lucide/svelte/icons/plus';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import History from '@lucide/svelte/icons/history';
   import Undo2 from '@lucide/svelte/icons/undo-2';
@@ -18,10 +19,10 @@
   import { SPLIT } from './columns.ts';
   import { findActions, findThings } from './find.ts';
   import { repoKey, typing } from './keys.ts';
-  import { toolbarMore } from './menus.ts';
+  import { addRepoMenu, toolbarMore } from './menus.ts';
   import { repo } from './store.svelte.ts';
   import { Tabs } from './tabs.svelte.ts';
-  import { compareNote, opSentence, plural, pullLabel, pushLabel, short, tabInfo } from './text.ts';
+  import { compareNote, opSentence, plural, pullLabel, pushLabel, runningCount, short, tabInfo } from './text.ts';
   import ActionDialog from './components/ActionDialog.svelte';
   import ActivityPanel from './components/ActivityPanel.svelte';
   import BlameView from './components/BlameView.svelte';
@@ -64,7 +65,7 @@
   const repos = $derived((app.workspace?.repos ?? []).filter((r) => !r.error));
   const st = $derived(repo.state);
   const up = $derived(st?.upstream ?? null);
-  const running = $derived(app.activities.filter((a) => a.state === 'running' && a.repo === app.repo).length);
+  const running = $derived(runningCount(app.activities, app.repo));
   let flipped = $state(false);
   const ordered = $derived.by(() => {
     if (repo.picked.length !== 2 || !repo.log) return null;
@@ -287,6 +288,15 @@
         {/if}
       </button>
     {/each}
+    <button
+      class="bd-btn bd-btn--sm bd-btn--ghost add"
+      aria-label="Add a repo"
+      aria-haspopup="menu"
+      title="Clone or create a repo"
+      onclick={(e) => repo.openMenu('Add a repo', addRepoMenu(), e.currentTarget)}
+    >
+      <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
     <span class="grow"></span>
     <div class="toolbar" role="toolbar" aria-label="Git actions">
       <span class="views" role="group" aria-label="Show">
@@ -391,7 +401,10 @@
 
   <div class="body">
     {#if !repos.length}
-      <p class="empty">This workspace has no repos Braid can read. Add a folder with a git repo in it.</p>
+      <div class="empty">
+        <p>This workspace has no repos Braid can read.</p>
+        <button class="bd-btn" aria-haspopup="menu" onclick={(e) => repo.openMenu('Add a repo', addRepoMenu(), e.currentTarget)}>Clone or create one</button>
+      </div>
     {:else}
       <Sidebar />
       <main class="main" aria-label="{repo.repoName}: {MODE_WORDS[repo.mode] ?? repo.mode}">
@@ -594,6 +607,11 @@
     height: 7px;
     border-radius: var(--radius-pill);
     background: var(--ink-muted);
+  }
+  .add {
+    flex: none;
+    align-self: center;
+    margin: 0 var(--space-1);
   }
   .grow {
     flex: 1;

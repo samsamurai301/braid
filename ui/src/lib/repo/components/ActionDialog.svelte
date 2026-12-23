@@ -6,6 +6,7 @@
   import { tick } from 'svelte';
   import { initialValues, invalid, type DialogSpec, type Field, type Tried, type Values } from '../dialogs.ts';
   import { repo } from '../store.svelte.ts';
+  import ChooseField from './ChooseField.svelte';
 
   let { spec }: { spec: DialogSpec } = $props();
 
@@ -161,6 +162,8 @@
             {/if}
           </p>
         </div>
+      {:else if f.kind === 'choose'}
+        <ChooseField field={f} value={str(f.id)} error={tried && !str(f.id) ? f.missing : null} onpick={(v) => (values[f.id] = v)} />
       {:else if f.kind === 'check'}
         {#if !f.show || f.show(values)}
           <label class="check">

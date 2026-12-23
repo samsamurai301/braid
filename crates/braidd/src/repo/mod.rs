@@ -220,6 +220,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(tools::ignore_template),
         )
         .route("/v1/clone", post(writes::clone))
+        .route("/v1/forge/repos", get(forge::repos))
         .route("/v1/fetch", post(fetch::fetch_all))
         .route(
             "/v1/settings/git",

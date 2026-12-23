@@ -310,7 +310,7 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `patch/save` | `{ from, sha?, base?, index?, parent?, paths, to }`: writes a new `.patch` or `.diff` file, never over one (G6) |
 | `patch/check`, `patch/apply` | `{ patch }`, or `{ base64 }` when it isn't UTF-8. The check answers `PatchCheck`; applying changes files on disk only and can be undone (G6) |
 
-Workspace level: `POST /v1/clone { url, into, name? }` and `POST /v1/init { path }` (G4, G6); `GET /v1/activity?ws=` and `POST /v1/activity/{id}/cancel`; `POST /v1/fetch { ws, prune? }` fetches every repo of a workspace, four at a time, as one activity, and answers `{ ok, activity, fetched: string[], failed: { repo, error }[], without_remotes: string[] }`; `GET` and `POST /v1/settings/git { fetch_every: number|null }`, the minutes between background fetches.
+Workspace level: `POST /v1/clone { url, into, name?, ws?, via?: 'gh'|'glab', host? }` (with `via`, `url` is `owner/name` and the CLI clones it) answers `{ ok, activity, path, added }`, `added` only when the clone is one of the workspace's repos, and `POST /v1/init { path }` (G4, G6); `GET /v1/forge/repos?cli=gh|glab&host=` lists what the person can clone, up to 500, `{ repos: { name, about, private, fork, archived }[], more }` (G7); `GET /v1/activity?ws=` and `POST /v1/activity/{id}/cancel`; `POST /v1/fetch { ws, prune? }` fetches every repo of a workspace, four at a time, as one activity, and answers `{ ok, activity, fetched: string[], failed: { repo, error }[], without_remotes: string[] }`; `GET` and `POST /v1/settings/git { fetch_every: number|null }`, the minutes between background fetches.
 
 ### Live updates
 

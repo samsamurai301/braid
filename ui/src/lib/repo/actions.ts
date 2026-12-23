@@ -5,7 +5,7 @@
 
 import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
-import { clone as cloneRepo, failure, fetchAll as fetchEvery, gitSettings, setGitSettings } from './api.ts';
+import { clone as cloneRepo, failure, fetchAll as fetchEvery, forgeRepos, gitSettings, setGitSettings, type ForgeCli } from './api.ts';
 import { NO_COLLAPSE } from './collapse.ts';
 import type { Field, Tried, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
@@ -18,7 +18,7 @@ import { abortText, badRefName, plural, pullLabel, pushLabel, refName, short } f
 import { basename } from './tree.ts';
 import type { WorkspaceInfo } from '../types.ts';
 import { slug } from '../worktrees.ts';
-import type { Branch as RepoBranch, LogCommit, RemoteBranch as RepoRemoteBranch, Stash } from './types.ts';
+import type { Branch as RepoBranch, ForgeRepo, LogCommit, RemoteBranch as RepoRemoteBranch, Stash } from './types.ts';
 
 const s = (v: Values, id: string): string => (typeof v[id] === 'string' ? (v[id] as string) : '');
 const b = (v: Values, id: string): boolean => v[id] === true;
@@ -335,23 +335,68 @@ export function removeRemote(name: string): void {
   );
 }
 
-export function clone(): void {
+/** The forge a CLI clones from: the one this repo is on when it's of that
+ * kind, for people with one of their own. */
+export function forgeHost(cli: ForgeCli): { host: string | null; name: string } {
+  const f = repo.forge;
+  const usual = cli === 'gh' ? { host: 'github.com', name: 'GitHub' } : { host: 'gitlab.com', name: 'GitLab' };
+  if (!f?.host || f.cli !== cli || f.host === usual.host) return { host: null, name: usual.name };
+  return { host: f.host, name: f.host };
+}
+
+/** Whether a clone into this folder joins the workspace, in words. */
+function whereItGoes(into: string, root: string | undefined): string {
+  const at = into.trim().replace(/\/+$/, '');
+  if (!root || !at.startsWith('/')) return '';
+  if (at === root || at.startsWith(`${root}/`)) return 'It joins this workspace: braid.toml lists it, and it gets a tab here and a place on the map.';
+  return 'That’s outside this workspace’s folder, so the clone won’t have a tab here or a place on the map.';
+}
+
+/** Clones by URL, or one of the person's repos on GitHub or GitLab. */
+export function clone(from?: ForgeCli): void {
   const ws = app.workspace;
+  const forge = from && forgeHost(from);
+  const what: Field =
+    from && forge
+      ? {
+          kind: 'choose',
+          id: 'url',
+          label: `Your repos on ${forge.name}`,
+          loading: `Asking ${forge.name} for your repos through ${from}…`,
+          none: `You have no repos on ${forge.name}.`,
+          missing: 'Pick a repo to clone.',
+          load: async () => {
+            const { repos, more } = await forgeRepos(from, forge.host);
+            const marks = (r: ForgeRepo): string[] => [r.private && 'private', r.fork && 'fork', r.archived && 'archived'].filter((m) => typeof m === 'string');
+            return {
+              options: repos.map((r) => ({ value: r.name, label: r.name, about: r.about, marks: marks(r) })),
+              note: more ? `The ${repos.length} with the latest changes. Clone any other by its URL.` : `${plural(repos.length, 'repo')}, the latest changes first.`,
+            };
+          },
+        }
+      : { kind: 'text', id: 'url', label: 'URL', value: '', mono: true, placeholder: 'https://… or git@…', validate: (v) => (v.trim() ? null : 'Give the URL to clone.') };
   repo.ask({
-    title: 'Clone a repo',
+    title: forge ? `Clone from ${forge.name}` : 'Clone a repo',
     fields: [
-      { kind: 'text', id: 'url', label: 'URL', value: '', mono: true, placeholder: 'https://… or git@…', validate: (v) => (v.trim() ? null : 'Give the URL to clone.') },
+      what,
       { kind: 'text', id: 'into', label: 'Into folder', value: ws?.root ?? '', mono: true, validate: (v) => (v.trim() ? null : 'Pick a folder.') },
-      { kind: 'text', id: 'name', label: 'Folder name', value: '', mono: true, placeholder: 'From the URL', help: 'Braid adds the clone to this workspace.' },
+      { kind: 'text', id: 'name', label: 'Folder name', value: '', mono: true, placeholder: 'The repo’s own name' },
+      { kind: 'note', id: 'where', text: (v) => whereItGoes(s(v, 'into'), ws?.root) },
     ],
-    submit: () => 'Clone',
+    submit: (v) => (from && s(v, 'url') ? `Clone ${s(v, 'url')}` : 'Clone'),
     run: async (v) => {
-      const body = { url: s(v, 'url').trim(), into: s(v, 'into').trim(), name: s(v, 'name').trim() || undefined, ws: ws?.id };
+      const body = {
+        url: s(v, 'url').trim(),
+        into: s(v, 'into').trim(),
+        name: s(v, 'name').trim() || undefined,
+        ws: ws?.id,
+        ...(from ? { via: from, host: forge?.host ?? undefined } : {}),
+      };
       const r = await repo.run('Clone', (id) => cloneRepo(body, id));
-      // Failed: the URL and folder are still there to put right.
+      // Failed: what was typed is still there to put right.
       if (!r) return !repo.problem;
-      app.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
-      repo.say('Cloned. It’s in the repo tabs now.');
+      if (r.added) app.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
+      repo.say(r.added ? `Cloned. ${basename(r.path)} is in the repo tabs now.` : `Cloned to ${r.path}. It isn’t in this workspace, so it has no tab here.`);
     },
   });
 }
@@ -1252,7 +1297,9 @@ export function fixedActions(): RepoAction[] {
     { id: 'g:activity', label: 'Show git activity', run: () => (repo.activityOpen = true) },
     { id: 'g:reflog', label: 'Show the reflog', run: () => (repo.mode = 'reflog') },
     { id: 'g:remote', label: 'Add a remote', run: () => addRemote() },
-    { id: 'g:clone', label: 'Clone a repo into this workspace', run: () => clone() },
+    { id: 'g:clone', label: 'Clone a repo by its URL', run: () => clone() },
+    { id: 'g:clone-gh', label: `Clone a repo from ${forgeHost('gh').name}`, run: () => clone('gh') },
+    { id: 'g:clone-glab', label: `Clone a repo from ${forgeHost('glab').name}`, run: () => clone('glab') },
     {
       id: 'g:scope',
       label: repo.query.scope === 'head' ? 'Show every branch' : 'Show only the current branch',

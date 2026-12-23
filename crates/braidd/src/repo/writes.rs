@@ -1505,7 +1505,12 @@ pub async fn undo(
 
 #[derive(Deserialize)]
 pub struct CloneIn {
+    /// With `via`, `owner/name` on that CLI's forge.
     url: String,
+    #[serde(default)]
+    via: Option<super::forge::Cli>,
+    #[serde(default)]
+    host: Option<String>,
     into: String,
     #[serde(default)]
     name: Option<String>,
@@ -1535,14 +1540,20 @@ pub async fn clone(State(app): State<Arc<AppState>>, Json(b): Json<CloneIn>) -> 
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        worker.watch(|| braid_git::remote::clone(&url, &into, name.as_deref(), live))
+        let (name, host) = (name.as_deref(), b.host.as_deref());
+        worker.watch(|| match b.via {
+            Some(cli) => super::forge::clone(cli, host, &url, &into, name, live),
+            None => braid_git::remote::clone(&url, &into, name, live),
+        })
     })
     .await;
     let id = act.id();
     match done {
         Ok(Ok(path)) => {
             act.finish("ok", None);
-            let added = add_to_workspace(&app, &ws, &path).await;
+            // Listed before, and cloned back to where it was, counts too.
+            let added =
+                add_to_workspace(&app, &ws, &path).await || in_workspace(&app, &ws, &path).await;
             Json(json!({
                 "ok": true,
                 "activity": id,
@@ -1583,6 +1594,21 @@ pub(super) async fn add_to_workspace(app: &AppState, ws: &str, path: &std::path:
     })
     .await
     .unwrap_or(false)
+}
+
+/// Whether the workspace, read again, has the repo at `path`.
+async fn in_workspace(app: &AppState, ws: &str, path: &std::path::Path) -> bool {
+    let Some(h) = app.find(ws).await else {
+        return false;
+    };
+    let path = path.to_path_buf();
+    let look = move || {
+        h.update(|w| w.refresh_all());
+        let path = super::canonical(&path);
+        let repos = h.lock().ws.repos();
+        repos.iter().any(|r| super::canonical(&r.root) == path)
+    };
+    tokio::task::spawn_blocking(look).await.unwrap_or(false)
 }
 
 pub async fn activity_cancel(

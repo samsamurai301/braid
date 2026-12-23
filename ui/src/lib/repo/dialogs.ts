@@ -44,7 +44,41 @@ export type Field =
   | { kind: 'link'; id: string; label: string; url: string }
   /** A button that tries the values out before they're used, and says how
    * that went. */
-  | { kind: 'test'; id: string; label: string; run: (all: Values) => Promise<Tried> };
+  | { kind: 'test'; id: string; label: string; run: (all: Values) => Promise<Tried> }
+  /** One of many, from a list that's loaded when the dialog opens and
+   * narrowed by typing. */
+  | {
+      kind: 'choose';
+      id: string;
+      label: string;
+      load: () => Promise<Choices>;
+      /** Said while it loads, when there's nothing, and when nothing is
+       * picked. */
+      loading: string;
+      none: string;
+      missing: string;
+    };
+
+export interface Choice {
+  value: string;
+  label: string;
+  about?: string | null;
+  marks?: string[];
+}
+
+export interface Choices {
+  options: Choice[];
+  note?: string;
+}
+
+/** The options that have every word of `q` in them. */
+export function matching(options: Choice[], q: string): Choice[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  return options.filter((o) => {
+    const text = `${o.label} ${o.about ?? ''}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
+}
 
 export interface Tried {
   ok: boolean;
@@ -65,13 +99,14 @@ export interface DialogSpec {
 
 export function initialValues(fields: Field[]): Values {
   const v: Values = {};
-  for (const f of fields) if (f.kind !== 'note' && f.kind !== 'code' && f.kind !== 'link' && f.kind !== 'test') v[f.id] = f.value;
+  for (const f of fields) if (f.kind !== 'note' && f.kind !== 'code' && f.kind !== 'link' && f.kind !== 'test') v[f.id] = f.kind === 'choose' ? '' : f.value;
   return v;
 }
 
 /** The first reason the values can't be submitted, or null. */
 export function invalid(fields: Field[], v: Values): string | null {
   for (const f of fields) {
+    if (f.kind === 'choose' && !v[f.id]) return f.missing;
     if (f.kind !== 'text' || !f.validate) continue;
     const x = v[f.id];
     const why = f.validate(typeof x === 'string' ? x : '', v);

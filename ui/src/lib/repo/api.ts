@@ -11,6 +11,7 @@ import type {
   AiAgent,
   Blame,
   Commands,
+  Cloned,
   CommitDetail,
   Comparison,
   Conflict,
@@ -28,6 +29,7 @@ import type {
   LfsLock,
   Log,
   LogQuery,
+  ForgeRepo,
   NotPushed,
   MessageHelp,
   PatchCheck,
@@ -325,9 +327,20 @@ export function initRepo(body: { path: string; ws?: string }): Promise<{ ok: boo
   });
 }
 
-/** Clones into a folder; braidd adds the repo to the workspace. */
-export function clone(body: { url: string; into: string; name?: string; ws?: string }, activity?: string): Promise<WriteResult> {
-  return api<WriteResult>('/v1/clone', {
+export type ForgeCli = 'gh' | 'glab';
+
+/** The repos the person can clone, asked through their `gh` or `glab`. */
+export function forgeRepos(cli: ForgeCli, host: string | null): Promise<{ repos: ForgeRepo[]; more: boolean }> {
+  return api(`/v1/forge/repos?cli=${cli}${host ? `&host=${encodeURIComponent(host)}` : ''}`);
+}
+
+/** Clones into a folder; braidd adds the repo to the workspace when it's
+ * inside its folder. `via` takes `owner/name` as the URL. */
+export function clone(
+  body: { url: string; into: string; name?: string; ws?: string; via?: ForgeCli; host?: string },
+  activity?: string,
+): Promise<Cloned> {
+  return api<Cloned>('/v1/clone', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...as(activity) },
     body: JSON.stringify(body),
