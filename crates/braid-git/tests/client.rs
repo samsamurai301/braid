@@ -2508,3 +2508,36 @@ fn a_repo_kept_open_sees_refs_move() {
     let late = repo.commit_info(&one, true).unwrap().commit_time + 3600;
     assert_eq!(repo.children_of(&one, late, 1000).unwrap(), vec![two]);
 }
+
+/// An edit in the second its file was staged, of the same size: all git has
+/// to go by is that the file is as new as the index. Braid's copy of the
+/// index has to keep that.
+#[test]
+fn a_quick_edit_of_the_same_size_is_in_the_copy_for_undo_too() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    let at = |rel: &str| {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(d.join(rel))
+            .unwrap();
+        f.set_modified(then).unwrap();
+    };
+    // The time a file's entry changed can't be set, so git goes without.
+    git(d, &["config", "core.trustctime", "false"]);
+    write(d, "a.txt", "one\n");
+    write(d, "b.txt", "b\n");
+    at("a.txt");
+    commit_all(d, "One");
+    at(".git/index");
+    write(d, "a.txt", "two\n");
+    at("a.txt");
+
+    let kept = repo.work_trees().unwrap();
+    assert_eq!(git(d, &["show", &format!("{}:a.txt", kept.disk)]), "two");
+    // With a new file there, the patch is read through a copy as well.
+    write(d, "new.txt", "new\n");
+    let patch = repo.patch(&DiffSpec::Work, &[]).unwrap();
+    assert!(String::from_utf8(patch).unwrap().contains("+two"));
+}

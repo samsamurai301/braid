@@ -237,7 +237,7 @@ fn snapshot(
         std::fs::symlink_metadata(repo.root().join(p)).map_or(true, |m| m.len() <= MAX_TRIAL_BYTES)
     });
     let own = repo.git_dir()?.join("index");
-    if std::fs::copy(&own, index).is_err() {
+    if crate::index::copy(&own, index).is_err() {
         return Ok(Some(side.head.to_string()));
     }
     let mut input = Vec::new();
