@@ -31,6 +31,7 @@
   import PullRequests from './components/PullRequests.svelte';
   import ReviewPanel from './components/ReviewPanel.svelte';
   import StatsView from './components/StatsView.svelte';
+  import TagPanel from './components/TagPanel.svelte';
   import UndoPanel from './components/UndoPanel.svelte';
   import Menu from './components/Menu.svelte';
   import QuickLook from './components/QuickLook.svelte';
@@ -402,6 +403,7 @@
     {#if repo.activityOpen}<ActivityPanel />{/if}
     {#if repo.panel?.kind === 'locks'}<LfsLocks />{/if}
     {#if repo.panel?.kind === 'undo'}<UndoPanel />{/if}
+    {#if repo.panel?.kind === 'tag'}<TagPanel name={repo.panel.name} />{/if}
     {#if repo.panel?.kind === 'review'}
       <ReviewPanel title={repo.panel.title} text={repo.panel.text} error={repo.panel.error} started={repo.panel.started} />
     {/if}

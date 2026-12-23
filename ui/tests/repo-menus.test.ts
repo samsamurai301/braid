@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as act from '../src/lib/repo/actions.ts';
 import { actionList } from '../src/lib/repo/actions.ts';
-import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu } from '../src/lib/repo/menus.ts';
+import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu, tagMenu } from '../src/lib/repo/menus.ts';
 import { pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../src/lib/repo/pick.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
@@ -281,6 +281,14 @@ describe('every drag, by key', () => {
   });
 });
 
+describe('a tag’s menu', () => {
+  it('opens its details', () => {
+    client.show();
+    client.pick(tagMenu({ name: 'v1', sha: 'f00', annotated: true, message: 'One', time: 0 }), 'Details of v1');
+    expect(repo.panel).toEqual({ kind: 'tag', name: 'v1' });
+  });
+});
+
 describe('a commit’s menu', () => {
   const commit = (sha: string, parents: string[]) => ({ sha, parents, author: 'A', email: 'a@x', time: 0, subject: sha, refs: [], ai: false });
 
@@ -336,7 +344,7 @@ describe('several rows of the sidebar', () => {
     branch('c/d', 'f03'),
   ];
   const stashes = [0, 1, 2].map((index) => ({ index, sha: `s${index}`, message: `On main: ${index}`, time: 0 }));
-  const tags = ['v1', 'v2'].map((name) => ({ name, sha: 'f00', annotated: false, message: '', time: 0 }));
+  const tags = ['v2', 'v1'].map((name) => ({ name, sha: 'f00', annotated: false, message: '', time: 0 }));
   const rows = (): TreeNode[] => {
     client.show({ refs: { branches, remotes, stashes, tags } });
     const all = sidebar({ refs: refs({ branches, remotes, stashes, tags }), changes: 0, filter: '' });

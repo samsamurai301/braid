@@ -86,6 +86,22 @@ export interface Tag {
   time: number;
 }
 
+/** One tag in full (`GET tag`). */
+export interface TagInfo {
+  name: string;
+  /** What it points at, peeled, and that commit's subject. */
+  sha: string;
+  kind: 'commit' | 'tree' | 'blob';
+  subject: string | null;
+  /** The tag's own object; null for a lightweight tag, as is the rest. */
+  object: string | null;
+  tagger: string | null;
+  email: string | null;
+  time: number | null;
+  message: string | null;
+  signature: Signature;
+}
+
 export interface Stash {
   index: number;
   sha: string;

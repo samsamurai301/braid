@@ -813,3 +813,93 @@ async fn conflicts_are_foreseen_before_a_rebase_or_several_picks() {
         "nothing moved"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tag_says_who_made_it_and_whether_its_signature_holds() {
+    let d = Daemon::start().await;
+    let head = d.tip("main");
+    d.ok("tag/create", json!({ "name": "v1", "at": "HEAD" }))
+        .await;
+    let light = d.get("tag?name=v1").await;
+    assert_eq!(
+        (&light["sha"], &light["subject"]),
+        (&json!(head), &json!("second"))
+    );
+    assert_eq!(
+        (&light["tagger"], &light["object"], &light["message"]),
+        (&Value::Null, &Value::Null, &Value::Null)
+    );
+
+    let public = new_key(&d.root.join("key"));
+    let signers = d.root.join("signers");
+    d.git(&["config", "gpg.format", "ssh"]);
+    d.git(&[
+        "config",
+        "user.signingKey",
+        d.root.join("key").to_str().unwrap(),
+    ]);
+    let words = "Second\n\nWith a list:\n- of things";
+    d.ok(
+        "tag/create",
+        json!({ "name": "rel/v2", "at": "main", "message": words, "sign": true }),
+    )
+    .await;
+    // Nobody said who may sign: it can't be checked, which isn't "bad".
+    let tag = d.get("tag?name=rel/v2").await;
+    assert_eq!(tag["signature"]["status"], "error", "{tag}");
+    assert_eq!(tag["message"], words);
+    assert_eq!(
+        (&tag["sha"], &tag["kind"]),
+        (&json!(head), &json!("commit"))
+    );
+    assert!(tag["tagger"].is_string() && tag["time"].as_i64().unwrap() > 0);
+    let email = tag["email"].as_str().unwrap();
+
+    std::fs::write(&signers, format!("{email} {public}")).unwrap();
+    d.git(&[
+        "config",
+        "gpg.ssh.allowedSignersFile",
+        signers.to_str().unwrap(),
+    ]);
+    let signature = d.get("tag?name=rel/v2").await["signature"].clone();
+    assert_eq!(
+        (&signature["status"], &signature["signer"]),
+        (&json!("good"), &json!(email)),
+        "{signature}"
+    );
+    assert!(signature["key"].as_str().unwrap().contains("SHA256:"));
+    // Signed, but not by anyone on the list.
+    std::fs::write(
+        &signers,
+        format!("other@example.com {}", new_key(&d.root.join("other"))),
+    )
+    .unwrap();
+    let signature = d.get("tag?name=rel/v2").await["signature"].clone();
+    assert_eq!(signature["status"], "unknown", "{signature}");
+    // Changed after it was signed.
+    let text = d.git(&["cat-file", "tag", "rel/v2"]);
+    std::fs::write(
+        d.root.join("forged"),
+        format!("{}\n", text.replace("Second", "Third")),
+    )
+    .unwrap();
+    let forged = d.root.join("forged");
+    let sha = d.git(&["hash-object", "-t", "tag", "-w", forged.to_str().unwrap()]);
+    d.git(&["update-ref", "refs/tags/forged", &sha]);
+    assert_eq!(d.get("tag?name=forged").await["signature"]["status"], "bad");
+
+    let (status, v) = d.call("GET", &d.url("tag?name=nope"), None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["error"], "There is no tag nope.");
+}
+
+/// Makes an SSH key at `path`; its public half.
+fn new_key(path: &std::path::Path) -> String {
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "", "-f"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::fs::read_to_string(path.with_extension("pub")).unwrap()
+}

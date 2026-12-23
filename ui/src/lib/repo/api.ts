@@ -33,6 +33,7 @@ import type {
   Stale,
   Stats,
   Status,
+  TagInfo,
   UndoEntry,
   WriteResult,
 } from './types.ts';
@@ -169,6 +170,9 @@ export class RepoApi {
   }
   forge(): Promise<Forge> {
     return this.get('forge');
+  }
+  tag(name: string): Promise<TagInfo> {
+    return this.get('tag', { name });
   }
   stale(into: string): Promise<Stale> {
     return this.get('branches/stale', { into });

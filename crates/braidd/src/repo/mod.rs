@@ -141,6 +141,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(writes::branch_upstream),
         )
         .route(&format!("{r}/branch/ff"), post(writes::branch_ff))
+        .route(&format!("{r}/tag"), get(tools::tag))
         .route(&format!("{r}/tag/create"), post(writes::tag_create))
         .route(&format!("{r}/tag/delete"), post(writes::tag_delete))
         .route(&format!("{r}/tag/push"), post(writes::tag_push))

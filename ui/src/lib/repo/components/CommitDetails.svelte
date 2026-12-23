@@ -8,7 +8,7 @@
   import { fileMenu } from '../menus.ts';
   import { repo } from '../store.svelte.ts';
   import Linked from './Linked.svelte';
-  import { dateTime, plural, refWords, short } from '../text.ts';
+  import { dateTime, plural, refWords, short, signatureWords } from '../text.ts';
   import type { CommitDetail, DiffFile } from '../types.ts';
   import DiffView from './DiffView.svelte';
   import FileList from './FileList.svelte';
@@ -86,14 +86,7 @@
     }
   }
 
-  const sig = $derived.by(() => {
-    const s = detail?.signature;
-    if (!s || s.status === 'none') return null;
-    if (s.status === 'good') return { tone: 'ok', text: `Signed by ${s.signer ?? s.key ?? 'a known key'}` };
-    if (s.status === 'bad') return { tone: 'crit', text: 'Bad signature' };
-    const words = { unknown: 'Signed with a key git can’t check', expired: 'Signed with an expired key', revoked: 'Signed with a revoked key', error: 'Signature can’t be checked' };
-    return { tone: 'warn', text: words[s.status] };
-  });
+  const sig = $derived(signatureWords(detail?.signature));
 </script>
 
 <section class="details" id="commit-details" tabindex="-1" aria-label="Commit {short(sha)}">

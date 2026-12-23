@@ -671,3 +671,16 @@ mod tests {
         assert!(open_plan("explode", file, dir, None, true, none).is_none());
     }
 }
+
+// Tags ---------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct TagIn {
+    wt: Option<String>,
+    name: String,
+}
+
+pub async fn tag(State(app): State<Arc<AppState>>, ids: Ids, Query(p): Query<TagIn>) -> Response {
+    let t = resolve!(app, ids, p.wt);
+    read(&t, move |r| r.tag_info(&p.name)).await
+}

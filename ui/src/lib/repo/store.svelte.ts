@@ -31,11 +31,12 @@ export type MenuItem =
 
 export type Mode = 'changes' | 'history' | 'blame' | 'file' | 'reflog' | 'conflict' | 'stash' | 'prs' | 'stats';
 
-/** A side panel over the view: LFS locks, what can be undone, or an agent's
- * review. */
+/** A side panel over the view: LFS locks, what can be undone, one tag, or
+ * an agent's review. */
 export type Panel =
   | { kind: 'locks' }
   | { kind: 'undo' }
+  | { kind: 'tag'; name: string }
   | { kind: 'review'; title: string; text: string | null; error: string | null; started: number };
 
 export const defaultQuery = (): LogQuery => ({

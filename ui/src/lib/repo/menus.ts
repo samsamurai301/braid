@@ -158,6 +158,7 @@ export function remoteBranchMenu(rb: RemoteBranch): MenuItem[] {
 export function tagMenu(t: Tag): MenuItem[] {
   return [
     { label: `Show ${t.name}`, run: () => repo.showCommit(t.sha) },
+    { label: `Details of ${t.name}`, run: () => (repo.panel = { kind: 'tag', name: t.name }) },
     { label: `Check out ${t.name}`, run: () => act.checkoutCommit(t.sha) },
     { label: `Merge ${t.name} into ${current()}`, run: () => act.merge(t.name) },
     sep,

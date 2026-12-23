@@ -1,7 +1,7 @@
 // Words for the Repository view: status letters, counts, labels for
 // actions with numbers in them, and small formatting.
 
-import type { ChangeStatus, Code, FileStatus, RefLabel, RepoOp, RepoState } from './types.ts';
+import type { ChangeStatus, Code, FileStatus, RefLabel, RepoOp, RepoState, Signature } from './types.ts';
 
 export const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7) : '');
 
@@ -103,6 +103,16 @@ export function abortText(state: RepoState): string {
   const kind = state.op?.kind ?? 'operation';
   const what = state.op?.head_name ?? state.head.branch ?? 'HEAD';
   return `Abort the ${kind}? ${what} goes back to where it was before it started, and what you’ve resolved or changed since is lost.`;
+}
+
+/** What a commit's or tag's signature is worth, with a tone that always
+ * goes with the words; null when there is none. */
+export function signatureWords(s: Signature | undefined): { tone: 'ok' | 'warn' | 'crit'; text: string } | null {
+  if (!s || s.status === 'none') return null;
+  if (s.status === 'good') return { tone: 'ok', text: `Signed by ${s.signer ?? s.key ?? 'a known key'}` };
+  if (s.status === 'bad') return { tone: 'crit', text: 'Bad signature' };
+  const words = { unknown: 'Signed with a key git can’t check', expired: 'Signed with an expired key', revoked: 'Signed with a revoked key', error: 'Signature can’t be checked' };
+  return { tone: 'warn', text: words[s.status] };
 }
 
 /** Two letters for an author, as an avatar. No pictures are fetched. */

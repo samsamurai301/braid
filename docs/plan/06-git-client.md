@@ -530,7 +530,9 @@ interface Branch {
 }
 interface RemoteBranch { remote: string; name: string; full: string; sha: string; time: number }
 interface Remote { name: string; fetch_url: string; push_url: string; branches: RemoteBranch[] }
-interface Tag { name: string; sha: string; annotated: boolean; message: string | null; time: number }
+interface Tag { name: string; sha: string; annotated: boolean; message: string | null; time: number }  // newest version first, a pre-release below its release
+// GET tag?name=  → TagInfo: { name, sha, kind: 'commit' | 'tree' | 'blob', subject, object, tagger, email, time, message, signature }
+//   object to message are null for a lightweight tag; signature as in CommitDetail
 interface Stash { index: number; sha: string; message: string; time: number }
 interface WorktreeRef { path: string; branch: string | null; sha: string | null; main: boolean; current: boolean; locked: boolean; prunable: boolean }
 interface Submodule { path: string; sha: string | null; state: 'ok' | 'modified' | 'uninitialized' | 'conflict' }

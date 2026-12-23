@@ -701,6 +701,27 @@ fn tags_are_made_and_removed() {
     repo.tag_delete(&["v1.0".into(), "v2.0".into()], quiet())
         .unwrap();
     assert!(repo.tags().unwrap().is_empty());
+    let newest_first = [
+        "v1.10.0",
+        "v1.9.0",
+        "v1.0.1",
+        "v1.0.0",
+        "v1.0.0-rc.10",
+        "v1.0.0-rc.2",
+        "v1.0.0-beta.1",
+        "v1.0.0-alpha",
+        "v0.9.0",
+        "v0.9.0rc1",
+        "v0.9.0beta2",
+    ];
+    for name in newest_first.iter().rev() {
+        repo.tag_create(name, "HEAD", None, false, quiet()).unwrap();
+    }
+    let names: Vec<String> = repo.tags().unwrap().into_iter().map(|t| t.name).collect();
+    assert_eq!(
+        names, newest_first,
+        "a pre-release is older than its release"
+    );
 }
 
 /// Two branches that change the same line.
