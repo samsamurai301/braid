@@ -3,9 +3,11 @@
   // the authorship its sealed note records; then its files and the diff of
   // the one picked.
   import Copy from '@lucide/svelte/icons/copy';
+  import MapIcon from '@lucide/svelte/icons/map';
   import { ago } from '../../format.ts';
   import { failure } from '../api.ts';
   import { fileMenu } from '../menus.ts';
+  import { showOnMap } from '../onmap.ts';
   import { repo, type MenuItem } from '../store.svelte.ts';
   import Linked from './Linked.svelte';
   import { dateTime, refWords, short } from '../text.ts';
@@ -116,6 +118,16 @@
     <header class="meta">
       <div class="title">
         <h2><Linked text={detail.subject} /></h2>
+        {#if detail.files.length}
+          <button
+            class="bd-btn bd-btn--sm bd-btn--ghost icon"
+            aria-label="Show on the map"
+            title="Show this commit on the map"
+            onclick={() => detail && void showOnMap({ from: 'commit', sha: detail.sha, parent: against }, `commit ${short(detail.sha)}`, detail.subject)}
+          >
+            <MapIcon size={16} strokeWidth={1.5} aria-hidden="true" />
+          </button>
+        {/if}
         <button class="bd-btn bd-btn--sm bd-btn--ghost" aria-expanded={open} onclick={() => (open = !open)}>
           {open ? 'Less' : 'More'}
         </button>

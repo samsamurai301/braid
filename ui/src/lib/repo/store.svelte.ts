@@ -540,10 +540,12 @@ class RepoStore {
     return label?.name ?? short(sha);
   }
 
-  /** The branch the repo integrates into: main, master, trunk or develop
-   * when one exists, else the current branch. */
+  /** The branch the repo integrates into, among the local ones: origin's,
+   * else main, master, trunk or develop, else the current branch. */
   get defaultBranch(): string {
     const names = new Set(this.refs?.branches.map((b) => b.name) ?? []);
+    const told = this.refs?.default_branch;
+    if (told && names.has(told)) return told;
     for (const n of ['main', 'master', 'trunk', 'develop']) if (names.has(n)) return n;
     return this.state?.head.branch ?? 'main';
   }

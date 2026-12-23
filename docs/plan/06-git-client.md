@@ -261,6 +261,7 @@ Every repo route is `/v1/repos/{ws}/{repo}/…`, where `{ws}` is the workspace I
 | `GET reflog` | Reflog entries of HEAD or a branch |
 | `GET conflict` | Base, ours, theirs and the current result for one conflicted file |
 | `GET rebase/plan` | Commits an interactive rebase onto a revision would replay |
+| `GET map` | How many lines a `diff` changes in each region of the map, for the Changes lens; `from=branch&sha=<ref>` takes what a branch changed since it left the default one |
 | `GET patch` | Any `diff` as patch text: `from` and its companions, `paths` a JSON list; one commit comes as `git am` takes it |
 
 `log` takes `limit` (default 500, at most 5,000), `order` (`topo` or `date`), `scope` (`all`, `head` or `refs` with `refs=<full names separated by spaces>`), `hide` (refs left out of `all`, written the same way; `refs/remotes/origin/*` hides a whole remote, `refs/stash` the stashes, which are otherwise one row each, labelled `stash@{n}`), `first_parent`, `reflog`, and the search filters `q` (message, case-insensitive; a SHA prefix of 4 or more brings back the whole history around its commit instead, named in `found`), `author`, `path` and `content` (commits whose diff adds or removes text matching it, `-G`).
@@ -534,7 +535,7 @@ interface Tag { name: string; sha: string; annotated: boolean; message: string |
 interface Stash { index: number; sha: string; message: string; time: number }
 interface WorktreeRef { path: string; branch: string | null; sha: string | null; main: boolean; current: boolean; locked: boolean; prunable: boolean }
 interface Submodule { path: string; sha: string | null; state: 'ok' | 'modified' | 'uninitialized' | 'conflict' }
-interface Refs { head: string | null; branches: Branch[]; remotes: Remote[]; tags: Tag[]; stashes: Stash[]; worktrees: WorktreeRef[]; submodules: Submodule[] }
+interface Refs { head: string | null; default_branch: string | null; branches: Branch[]; remotes: Remote[]; tags: Tag[]; stashes: Stash[]; worktrees: WorktreeRef[]; submodules: Submodule[] }
 
 // GET log
 interface RefLabel { kind: 'head' | 'branch' | 'remote' | 'tag' | 'stash'; name: string; current: boolean }
@@ -567,6 +568,14 @@ interface CommitDetail {
   committer: string; committer_email: string; commit_time: number;
   subject: string; body: string; refs: RefLabel[];
   files: ChangedFile[]; signature: Signature; authorship: CommitAuthorship | null;
+}
+
+// GET map?from=&sha=&base=&index=&parent= → OnMap   (`from` as for diff, or `branch` with its ref in `sha`)
+interface OnMap {
+  nodes: [string, number, number][];  // node, lines changed, files changed; containers summed up to the workspace
+  lines: number; files: number;
+  gone: string[]; gone_count: number; // changed files not on the map now, counted in the nearest folder; at most 50 named
+  against: string | null;             // for a branch: the default branch it is measured from
 }
 
 // GET compare?from=&to= → { from: string; to: string; only_from: number; only_to: number }   (SHAs, commit counts)

@@ -195,6 +195,7 @@ async fn reads_come_in_the_planned_shapes() {
 
     let refs = d.get("refs").await;
     assert_eq!(refs["head"], "main");
+    assert_eq!(refs["default_branch"], "main");
     assert_eq!(refs["branches"][0]["current"], true);
     assert_eq!(refs["worktrees"][0]["main"], true);
     assert_eq!(refs["worktrees"][0]["current"], true);
@@ -1735,4 +1736,133 @@ async fn a_patch_is_copied_saved_checked_applied_and_undone() {
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
+}
+
+/// The counts of a `map` answer, by name.
+async fn on_map(d: &Daemon, rest: &str) -> (Value, Vec<(String, u64, u64)>) {
+    let v = d.get(&format!("map?{rest}")).await;
+    let h = d.app.find(&d.ws).await.unwrap();
+    let inner = h.lock();
+    let mut named: Vec<(String, u64, u64)> = v["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            let id = n[0].as_str().unwrap().parse().unwrap();
+            let name = inner.graph().node(id).unwrap().name.clone();
+            (name, n[1].as_u64().unwrap(), n[2].as_u64().unwrap())
+        })
+        .collect();
+    named.sort();
+    drop(inner);
+    (v, named)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_or_a_branch_shows_on_the_map() {
+    let d = Daemon::start().await;
+    let web = &d.web;
+    git(web, &["switch", "-qc", "feat/pay"]);
+    std::fs::create_dir_all(web.join("lib/deep")).unwrap();
+    std::fs::write(web.join("lib/deep/pay.ts"), "1\n2\n3\n4\n5\n6\n").unwrap();
+    std::fs::write(web.join("lib/old.ts"), "x\ny\nz\nw\n").unwrap();
+    std::fs::write(web.join("lib/logo.png"), b"\x89PNG\0\0").unwrap();
+    git(web, &["add", "-A"]);
+    git(web, &["commit", "-qm", "pay"]);
+    let pay = git(web, &["rev-parse", "HEAD"]);
+    git(web, &["mv", "lib/old.ts", "src/moved.ts"]);
+    std::fs::write(web.join("src/cart.ts"), "a\nB\nc\nd\n").unwrap();
+    git(web, &["commit", "-qam", "move"]);
+    // main went on: not part of what the branch changed.
+    git(web, &["switch", "-q", "main"]);
+    std::fs::write(web.join("main.ts"), "m\n").unwrap();
+    git(web, &["add", "-A"]);
+    git(web, &["commit", "-qm", "main goes on"]);
+    git(web, &["switch", "-q", "feat/pay"]);
+    d.app.refresh_all().await;
+    let rects = |d: &Daemon| {
+        let app = d.app.clone();
+        let ws = d.ws.clone();
+        async move {
+            let h = app.find(&ws).await.unwrap();
+            let inner = h.lock();
+            let mut all: Vec<String> = inner
+                .graph()
+                .nodes()
+                .map(|n| format!("{} {:?}", n.id, inner.wire(n.id).unwrap().rect))
+                .collect();
+            all.sort();
+            all
+        }
+    };
+    let before = rects(&d).await;
+
+    // The commit: a file since renamed is found, a binary one counts as a
+    // changed file, and folders sum up what they hold.
+    let (v, named) = on_map(&d, &format!("from=commit&sha={pay}")).await;
+    assert_eq!(
+        (v["lines"].as_u64(), v["files"].as_u64()),
+        (Some(10), Some(3))
+    );
+    assert_eq!(
+        (v["gone_count"].as_u64(), &v["against"]),
+        (Some(0), &Value::Null)
+    );
+    let get = |name: &str| named.iter().find(|n| n.0 == name).map(|n| (n.1, n.2));
+    assert_eq!(get("pay.ts"), Some((6, 1)));
+    assert_eq!(get("moved.ts"), Some((4, 1)), "renamed since");
+    assert_eq!(get("logo.png"), Some((0, 1)));
+    assert_eq!(get("lib"), Some((6, 2)));
+    assert_eq!(get("web"), Some((10, 3)));
+    assert_eq!(get("acme"), Some((10, 3)));
+    assert_eq!(get("cart.ts"), None);
+
+    // The branch, since it left main.
+    let (v, named) = on_map(&d, "from=branch&sha=feat/pay").await;
+    assert_eq!(
+        (&v["against"], v["files"].as_u64()),
+        (&json!("main"), Some(4))
+    );
+    let get = |name: &str| named.iter().find(|n| n.0 == name).map(|n| (n.1, n.2));
+    assert_eq!((get("cart.ts"), get("main.ts")), (Some((1, 1)), None));
+    let (status, e) = d
+        .call("GET", &d.url("map?from=branch&sha=refs/heads/main"), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    // origin's main went further than the one here, and the branch took it
+    // in: not what the branch changed.
+    git(web, &["merge", "-q", "--no-edit", "main"]);
+    git(web, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git(web, &["update-ref", "refs/heads/main", "main~1"]);
+    let (v, _) = on_map(&d, "from=branch&sha=refs/heads/feat/pay").await;
+    assert_eq!(v["files"].as_u64(), Some(4));
+    git(
+        web,
+        &["update-ref", "refs/heads/main", "refs/remotes/origin/main"],
+    );
+    git(web, &["reset", "-q", "--hard", "HEAD^"]);
+    d.app.refresh_all().await;
+
+    assert_eq!(rects(&d).await, before, "the map never moves");
+
+    // A range the other way round, with a file that isn't here at all.
+    let (v, named) = on_map(&d, "from=range&base=feat/pay&sha=main").await;
+    assert_eq!(v["gone"], json!(["main.ts"]));
+    assert!(named.iter().any(|n| n.0 == "moved.ts"), "{named:?}");
+    // Files on disk, a new one too, once the map has it.
+    std::fs::write(web.join("new.ts"), "n\n").unwrap();
+    d.app.refresh_all().await;
+    let (v, named) = on_map(&d, "from=tree&base=HEAD").await;
+    assert_eq!(
+        (v["lines"].as_u64(), named.iter().any(|n| n.0 == "new.ts")),
+        (Some(1), true)
+    );
+    std::fs::remove_file(web.join("new.ts")).unwrap();
+    d.app.refresh_all().await;
+    assert_eq!(rects(&d).await.len(), before.len());
+
+    let (status, _) = d
+        .call("GET", &d.url("map?from=commit&sha=nope"), None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

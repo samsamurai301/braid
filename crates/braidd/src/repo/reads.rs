@@ -250,6 +250,7 @@ pub async fn refs(
             .collect();
         Ok(json!({
             "head": r.head()?.branch,
+            "default_branch": r.default_branch()?,
             "branches": r.branches()?,
             "remotes": r.remotes()?,
             "tags": r.tags()?,

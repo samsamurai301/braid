@@ -3,10 +3,12 @@
   // or a stash's changes. The files come from the diff itself.
   import ArrowLeftRight from '@lucide/svelte/icons/arrow-left-right';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import MapIcon from '@lucide/svelte/icons/map';
   import { stashApply, stashDrop } from '../actions.ts';
   import { failure } from '../api.ts';
   import { countLines } from '../diff.ts';
   import { fileMenu } from '../menus.ts';
+  import { showOnMap } from '../onmap.ts';
   import { patchItems, patchName } from '../patches.ts';
   import { repo } from '../store.svelte.ts';
   import type { DiffFile, FileItem, PatchOf } from '../types.ts';
@@ -93,6 +95,17 @@
 
 {#snippet more()}
   {#if files.length}
+    <button
+      class="bd-btn bd-btn--sm bd-btn--ghost icon"
+      aria-label="Show on the map"
+      title="Show these changes on the map"
+      onclick={() =>
+        void (stash !== null
+          ? showOnMap(of, `stash@{${stash}}`, info?.message ?? '')
+          : showOnMap(of, `${from} → ${to}`, ''))}
+    >
+      <MapIcon size={16} strokeWidth={1.5} aria-hidden="true" />
+    </button>
     <button
       class="bd-btn bd-btn--sm bd-btn--ghost icon"
       aria-label="Patch of these changes"

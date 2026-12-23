@@ -2,7 +2,8 @@
 
 import type { Graph } from '../graph.ts';
 import type { MapNode } from '../types.ts';
-import { authorship, changeStep, type LensId } from './lens.ts';
+import { authorship, type LensId } from './lens.ts';
+import { changedIn, stepOf, type Mapped } from './mapped.ts';
 import type { Palette, RGBA } from './palette.ts';
 import { Outline, Pattern, Ring, STRIDE } from './renderer.ts';
 
@@ -12,6 +13,8 @@ export interface SceneInput {
   lens: LensId;
   selected: string | null;
   hovered: string | null;
+  /** What the Changes lens shows instead of the last 24 hours. */
+  mapped?: Mapped | null;
   /** World point instances are stored relative to, for float precision. */
   origin: [number, number];
 }
@@ -27,13 +30,13 @@ export interface Style {
 }
 
 /** The fill and pattern a node gets under the active lens. */
-export function styleOf(n: MapNode, depth: number, hasLoadedKids: boolean, lens: LensId, p: Palette): Style {
+export function styleOf(n: MapNode, depth: number, hasLoadedKids: boolean, lens: LensId, p: Palette, mapped: Mapped | null = null): Style {
   const base = depth % 2 === 1 ? p.regionA : p.regionB;
   // A lens paints leaves and collapsed containers; open containers keep
   // their paper so the nesting stays readable.
   const painted = n.kind === 'file' || !hasLoadedKids;
   if (painted && lens === 'changes') {
-    const step = changeStep(n.changes);
+    const step = stepOf(changedIn(n, mapped));
     if (step > 0) return { fill: p.lens[step - 1] ?? base, pattern: Pattern.solid };
   }
   if (painted && lens === 'ai') {
@@ -55,7 +58,7 @@ export function styleOf(n: MapNode, depth: number, hasLoadedKids: boolean, lens:
 
 
 export function buildScene(input: SceneInput, reuse?: Float32Array): Scene {
-  const { graph, palette, lens, selected, hovered, origin } = input;
+  const { graph, palette, lens, selected, hovered, origin, mapped } = input;
   const size = (graph.nodes.size + 3) * STRIDE;
   const data = reuse && reuse.length >= size ? reuse : new Float32Array(Math.max(size, 1024));
   let count = 0;
@@ -88,7 +91,7 @@ export function buildScene(input: SceneInput, reuse?: Float32Array): Scene {
     const skip = n.kind === 'group' && hiddenGroup;
     const childDepth = skip ? depth : depth + 1;
     if (!skip) {
-      const { fill, pattern } = styleOf(n, depth, !!kids && kids.size > 0, lens, palette);
+      const { fill, pattern } = styleOf(n, depth, !!kids && kids.size > 0, lens, palette, mapped);
       const o = count * STRIDE;
       data[o] = n.rect[0] - origin[0];
       data[o + 1] = n.rect[1] - origin[1];

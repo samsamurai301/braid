@@ -11,6 +11,7 @@ mod ai;
 mod commands;
 mod editor;
 mod forge;
+mod onmap;
 mod patch;
 mod reads;
 mod tools;
@@ -116,6 +117,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/commit/{{sha}}"), get(reads::commit))
         .route(&format!("{r}/diff"), get(reads::diff))
         .route(&format!("{r}/compare"), get(reads::compare))
+        .route(&format!("{r}/map"), get(onmap::get))
         .route(&format!("{r}/blob"), get(reads::blob))
         .route(&format!("{r}/blame"), get(reads::blame))
         .route(&format!("{r}/history"), get(reads::history))

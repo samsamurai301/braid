@@ -126,6 +126,8 @@ export interface Submodule {
 
 export interface Refs {
   head: string | null;
+  /** The branch the others integrate into: origin's, else main, master… */
+  default_branch: string | null;
   branches: Branch[];
   remotes: Remote[];
   tags: Tag[];

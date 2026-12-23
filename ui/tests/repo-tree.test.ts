@@ -8,6 +8,7 @@ function branch(name: string, over: Partial<Branch> = {}): Branch {
 
 const refs: Refs = {
   head: 'main',
+  default_branch: 'main',
   branches: [branch('main', { current: true }), branch('feat/cart'), branch('feat/login'), branch('fix')],
   remotes: [
     {

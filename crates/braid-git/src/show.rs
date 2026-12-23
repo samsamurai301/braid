@@ -308,6 +308,23 @@ impl Repo {
             .filter(|s| !s.is_empty()))
     }
 
+    /// The last commit `sha` shares with any of these refs. Refs that
+    /// don't exist are passed over.
+    pub fn forked_at(&self, sha: &str, refs: &[&str]) -> Result<Option<String>> {
+        let mut args = vec!["merge-base".to_string(), self.commit_sha(sha)?];
+        for r in refs {
+            args.extend(self.resolve(&format!("{r}^{{commit}}"))?);
+        }
+        if args.len() < 3 {
+            return Ok(None);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        Ok(self
+            .run_ok(&args)?
+            .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+            .filter(|s| !s.is_empty()))
+    }
+
     /// A blob's bytes by SHA; None if there is no such blob.
     pub fn blob_bytes(&self, sha: &str) -> Result<Option<Vec<u8>>> {
         if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {

@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::diff::DiffSpec;
 use crate::history::EMPTY_TREE;
+use crate::parse::{NumstatEntry, parse_numstat};
 use crate::run::{Exec, Live};
 use crate::{Error, Repo, Result};
 
@@ -47,50 +48,58 @@ impl Repo {
     /// commit comes with its author and message, as `git am` takes it;
     /// everything else is a plain diff. It's bytes: files needn't be UTF-8.
     pub fn patch(&self, spec: &DiffSpec, paths: &[String]) -> Result<Vec<u8>> {
-        let diff = |revs: &[&str]| self.run(&with_paths(&DIFF, revs, paths));
+        if let DiffSpec::Commit { sha, parent } = spec
+            && *parent <= 1
+        {
+            let sha = self.commit_sha(sha)?;
+            if self.resolve(&format!("{sha}^2"))?.is_none() {
+                let only = format!("{sha}^!");
+                let args = [
+                    "format-patch",
+                    "--stdout",
+                    "--no-signature",
+                    "--root",
+                    "--binary",
+                    "--full-index",
+                    "-M",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--submodule=short",
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                ];
+                return self.run(&with_paths(&args, &[&only], paths));
+            }
+        }
+        let out = self.raw_diff(&DIFF, spec, paths)?;
+        // The diff of a conflict has two old sides: no patch.
+        if *spec == DiffSpec::Work
+            && out
+                .split(|b| *b == b'\n')
+                .any(|l| l.starts_with(b"diff --cc "))
+        {
+            return Err(Error::Invalid(
+                "Resolve the conflicts first: a file with conflicts makes no patch.".into(),
+            ));
+        }
+        Ok(out)
+    }
+
+    /// What git prints for the diff of `spec` with these options.
+    fn raw_diff(&self, args: &[&str], spec: &DiffSpec, paths: &[String]) -> Result<Vec<u8>> {
+        let diff = |revs: &[&str]| self.run(&with_paths(args, revs, paths));
         match spec {
             DiffSpec::Commit { sha, parent } => {
                 let sha = self.commit_sha(sha)?;
-                if *parent <= 1 && self.resolve(&format!("{sha}^2"))?.is_none() {
-                    let only = format!("{sha}^!");
-                    let args = [
-                        "format-patch",
-                        "--stdout",
-                        "--no-signature",
-                        "--root",
-                        "--binary",
-                        "--full-index",
-                        "-M",
-                        "--no-ext-diff",
-                        "--no-textconv",
-                        "--submodule=short",
-                        "--src-prefix=a/",
-                        "--dst-prefix=b/",
-                    ];
-                    return self.run(&with_paths(&args, &[&only], paths));
-                }
-                let base = self.parent_of(&sha, *parent)?;
-                diff(&[&base, &sha])
+                diff(&[&self.parent_of(&sha, *parent)?, &sha])
             }
             DiffSpec::Range { base, sha } => {
                 diff(&[&self.commit_sha(base)?, &self.commit_sha(sha)?])
             }
             DiffSpec::Index => diff(&["--cached"]),
-            DiffSpec::Work => {
-                let out = self.diff_with_untracked(&DIFF, &[], paths)?;
-                // The diff of a conflict has two old sides: no patch.
-                if out
-                    .split(|b| *b == b'\n')
-                    .any(|l| l.starts_with(b"diff --cc "))
-                {
-                    return Err(Error::Invalid(
-                        "Resolve the conflicts first: a file with conflicts makes no patch.".into(),
-                    ));
-                }
-                Ok(out)
-            }
+            DiffSpec::Work => self.diff_with_untracked(args, &[], paths),
             DiffSpec::Tree { base } => {
-                self.diff_with_untracked(&DIFF, &[&self.commit_sha(base)?], paths)
+                self.diff_with_untracked(args, &[&self.commit_sha(base)?], paths)
             }
             DiffSpec::Stash { index } => {
                 let tip = self.commit_sha(&format!("stash@{{{index}}}"))?;
@@ -101,6 +110,21 @@ impl Repo {
                 Ok(out)
             }
         }
+    }
+
+    /// How many lines `spec` changes in each file.
+    pub fn changed_lines(&self, spec: &DiffSpec) -> Result<Vec<NumstatEntry>> {
+        let args = [
+            "diff",
+            "--numstat",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--submodule=short",
+            "--no-relative",
+        ];
+        parse_numstat(&self.raw_diff(&args, spec, &[])?)
     }
 
     /// Whether a patch fits the files on disk, and which it changes.

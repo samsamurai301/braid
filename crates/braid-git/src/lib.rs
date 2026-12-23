@@ -188,7 +188,8 @@ impl Repo {
     }
 
     /// The branch the repo integrates into: `origin/HEAD` if set, else
-    /// `main` or `master` if they exist, else the current branch.
+    /// the first of `main`, `master`, `trunk` and `develop` that exists,
+    /// else the current branch.
     pub fn default_branch(&self) -> Result<Option<String>> {
         if let Some(out) =
             self.run_ok(&["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])?
@@ -198,7 +199,7 @@ impl Repo {
                 return Ok(Some(branch.to_string()));
             }
         }
-        for candidate in ["main", "master"] {
+        for candidate in ["main", "master", "trunk", "develop"] {
             let r = format!("refs/heads/{candidate}");
             if self.run_ok(&["show-ref", "--verify", "-q", &r])?.is_some() {
                 return Ok(Some(candidate.to_string()));

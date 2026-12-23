@@ -5,6 +5,7 @@ import * as act from './actions.ts';
 import { sideCount } from './collapse.ts';
 import { COLUMNS, NO_COLUMNS, toggleColumn } from './columns.ts';
 import * as ex from './extras.ts';
+import { showOnMap } from './onmap.ts';
 import { applyPatchClipboard, applyPatchFile, commitPatch, copyPatch, LOCAL, localName, patchItems, patchName, savePatch } from './patches.ts';
 import { isShown, localRef, remoteRef, STASHES, tagRef, wholeRemote } from './shown.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
@@ -77,10 +78,20 @@ function compareItems(rev: string, name: string, sha: string): MenuItem[] {
   ];
 }
 
+/** What a branch changed since it left the default one, on the map. */
+function branchOnMap(ref: string, name: string): MenuItem {
+  const main = repo.refs?.default_branch ?? repo.defaultBranch;
+  return {
+    label: `Show ${name} on the map`,
+    disabled: name === main || name === `origin/${main}`,
+    run: () => void showOnMap({ from: 'branch', sha: ref }, name, ''),
+  };
+}
+
 export function branchMenu(b: Branch): MenuItem[] {
   const items: MenuItem[] = [];
   if (!b.current) items.push({ label: `Check out ${b.name}`, run: () => act.checkoutBranch(b.name) });
-  items.push(...shownItems(localRef(b.name), b.current), ...compareItems(localRef(b.name), b.name, b.sha));
+  items.push(...shownItems(localRef(b.name), b.current), ...compareItems(localRef(b.name), b.name, b.sha), branchOnMap(localRef(b.name), b.name));
   if (!b.current) {
     items.push(
       { label: `Merge ${b.name} into ${current()}`, run: () => act.merge(b.name) },
@@ -194,6 +205,7 @@ export function remoteBranchMenu(rb: RemoteBranch): MenuItem[] {
     { label: `Check out ${rb.full}`, run: () => act.checkoutRemote(rb) },
     ...shownItems(remoteRef(rb.full)),
     ...compareItems(remoteRef(rb.full), rb.full, rb.sha),
+    branchOnMap(remoteRef(rb.full), rb.full),
     { label: `Merge ${rb.full} into ${current()}`, run: () => act.merge(rb.full) },
     { label: `Rebase ${current()} onto ${rb.full}`, run: () => act.rebaseOnto(rb.full) },
     sep,
@@ -231,6 +243,7 @@ export function stashMenu(s: Stash): MenuItem[] {
     { label: 'Apply', run: () => act.stashApply(s.index, false) },
     { label: 'Pop (apply and drop)', run: () => act.stashApply(s.index, true) },
     { label: 'Rename…', run: () => ex.renameStash(s.index, s.message) },
+    { label: 'Show on the map', run: () => void showOnMap({ from: 'stash', index: s.index }, `stash@{${s.index}}`, s.message) },
     ...patchItems({ from: 'stash', index: s.index }, [], patchName(s.message || `stash-${s.index}`)),
     sep,
     { label: 'Drop…', run: () => act.stashDrop([s.index]), danger: true },
@@ -316,6 +329,7 @@ export function commitMenu(c: LogCommit): MenuItem[] {
       ...compareItems(c.sha, repo.nameOf(c.sha), c.sha),
       { label: 'Copy SHA', run: () => void copy(c.sha, 'the SHA') },
       { label: 'Copy subject', run: () => void copy(c.subject, 'the subject') },
+      { label: 'Show on the map', run: () => void showOnMap({ from: 'commit', sha: c.sha }, `commit ${short(c.sha)}`, c.subject) },
       ...patchItems(...commitPatch(c.sha, c.subject)),
     );
     if (!bisecting) items.push({ label: 'Start bisecting', run: () => act.bisect('start') });

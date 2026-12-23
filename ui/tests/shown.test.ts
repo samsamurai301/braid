@@ -13,6 +13,7 @@ const branch = (name: string, current = false): Branch => ({
 const remote = (name: string) => ({ name, full: `origin/${name}`, sha: 'b'.repeat(40), subject: '', time: 0, remote: 'origin' });
 const refs: Refs = {
   head: null,
+  default_branch: null,
   branches: [branch('main', true), branch('feat/x'), branch('v1')],
   remotes: [{ name: 'origin', url: '', branches: [remote('main'), remote('old')] }] as unknown as Refs['remotes'],
   tags: [{ name: 'v1', sha: 'c'.repeat(40) }] as unknown as Refs['tags'],

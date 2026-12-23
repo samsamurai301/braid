@@ -3,6 +3,7 @@
 import { api, currentToken, signIn } from './api.ts';
 import { Graph } from './graph.ts';
 import type { LensId } from './map/lens.ts';
+import type { Mapped } from './map/mapped.ts';
 import { Stream, type StreamStatus } from './stream.ts';
 import { Sequence } from './repo/keys.ts';
 import type { Activity } from './repo/types.ts';
@@ -59,6 +60,8 @@ class App {
   selected = $state<string | null>(null);
   hovered = $state<string | null>(null);
   lens = $state<LensId>('changes');
+  /** A commit, a branch or a comparison the Changes lens shows. */
+  mapped = $state.raw<Mapped | null>(null);
   panel = $state(false);
   palette = $state(false);
   theme = $state<Theme>(loadTheme());
@@ -155,6 +158,7 @@ class App {
     this.worktrees = [];
     this.activities = [];
     this.session = null;
+    this.mapped = null;
     if (this.ws !== id) {
       this.repo = null;
       this.repoWt = null;
@@ -231,6 +235,19 @@ class App {
   /** Back to the map. */
   openMap(): void {
     this.view = 'map';
+  }
+
+  /** What the Changes lens shows now, while it is the lens. */
+  get shownChange(): Mapped | null {
+    return this.lens === 'changes' ? this.mapped : null;
+  }
+
+  /** Shows it on the map, in the Changes lens. */
+  showChange(m: Mapped): void {
+    this.mapped = m;
+    this.lens = 'changes';
+    this.openMap();
+    this.controls?.reveal(m.request.repo);
   }
 
   /** Asks for the children of containers not loaded yet. */

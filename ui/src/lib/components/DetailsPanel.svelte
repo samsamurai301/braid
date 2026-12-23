@@ -11,6 +11,7 @@
   import { accessibleName, markerClass, title } from '../agents.ts';
   import { ago, facts, formatCount, formatNumber } from '../format.ts';
   import { AUTHORSHIP, percent, unknownLines } from '../map/lens.ts';
+  import { changedIn, type Changed } from '../map/mapped.ts';
   import { isContainer, type Kind, type MapNode, type NodeDetails } from '../types.ts';
 
   const icons: Record<Kind, typeof File> = {
@@ -54,14 +55,16 @@
     }, 150);
   });
 
+  const inside = (n: MapNode): Changed => changedIn(n, app.shownChange);
+
   // Containers list what changed most inside them.
   const hot = $derived.by((): MapNode[] => {
     void app.rev;
     if (!node || !isContainer(node.kind)) return [];
     return app.graph
       .kids(node.id)
-      .filter((k) => k.changes > 0)
-      .sort((a, b) => b.changes - a.changes)
+      .filter((k) => inside(k).files > 0)
+      .sort((a, b) => inside(b).lines - inside(a).lines)
       .slice(0, 6);
   });
 
@@ -116,7 +119,7 @@
       </button>
     </header>
 
-    <p class="facts">{facts(node)}</p>
+    <p class="facts">{facts(node, app.shownChange)}</p>
 
     <div class="actions">
       <button class="bd-btn bd-btn--sm" onclick={() => app.controls?.flyTo(node.id)}>Zoom to {node.kind}</button>
@@ -183,7 +186,7 @@
             <li>
               <button class="row" onclick={() => go(k)}>
                 <span class="name">{k.name}</span>
-                <span class="num">{formatNumber(k.changes)}</span>
+                <span class="num">{formatNumber(inside(k).lines)}</span>
               </button>
             </li>
           {/each}
@@ -230,9 +233,9 @@
 <style>
   .panel {
     position: absolute;
-    top: var(--space-2);
+    top: calc(var(--space-2) + var(--map-top, 0px));
     right: var(--space-2);
-    max-height: calc(100% - var(--space-2) - var(--space-3) - 104px);
+    max-height: calc(100% - var(--space-2) - var(--space-3) - 104px - var(--map-top, 0px));
     z-index: 4;
     width: min(var(--panel-width), calc(100% - 2 * var(--space-2)));
     display: flex;

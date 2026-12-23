@@ -53,6 +53,9 @@ export function paletteActions(): Item[] {
       ? { id: 'a:map', label: 'Show the map', hint: 'g m', kind: 'action', run: () => app.openMap() }
       : { id: 'a:repo', label: 'Open the repository view', detail: 'Branches, commits, changes: the git client.', hint: 'g r', kind: 'action', run: () => app.openRepo() },
     { id: 'a:changes', label: 'Changes lens', hint: '1', kind: 'action', run: onMap(() => (app.lens = 'changes')) },
+    ...(app.mapped
+      ? [{ id: 'a:24h', label: 'Changes lens: back to the last 24 hours', detail: `Shows ${app.mapped.request.name} now`, kind: 'action' as const, run: onMap(() => ((app.mapped = null), (app.lens = 'changes'))) }]
+      : []),
     { id: 'a:ai', label: 'AI share lens', hint: '2', kind: 'action', run: onMap(() => (app.lens = 'ai')) },
     {
       id: 'a:inbox',
