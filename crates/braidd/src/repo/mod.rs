@@ -21,6 +21,7 @@ mod writes;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
@@ -56,7 +57,53 @@ pub struct Repos {
     locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Repo → (notes ref SHA, commits with an AI note).
     ai: Mutex<HashMap<PathBuf, AiMarks>>,
+    opened: Arc<Opened>,
+    /// Repos whose commit graph was seen to since the daemon started.
+    graphed: Mutex<HashSet<PathBuf>>,
+    /// Checkout → the index last looked at for a slow status.
+    refreshed: Mutex<HashMap<PathBuf, (SystemTime, u64)>>,
 }
+
+/// Checkouts found to be repos, and when. Checking that one is takes a
+/// process, so it's done once a minute instead of before every command.
+#[derive(Debug, Default)]
+pub struct Opened(Mutex<HashMap<PathBuf, (Repo, Instant)>>);
+
+const OPENED: Duration = Duration::from_secs(60);
+
+impl Opened {
+    pub fn with<T>(
+        &self,
+        at: &Path,
+        f: impl FnOnce(&Repo) -> braid_git::Result<T>,
+    ) -> braid_git::Result<T> {
+        let known = lock(&self.0)
+            .get(at)
+            .filter(|(_, when)| when.elapsed() < OPENED)
+            .map(|(repo, _)| repo.clone());
+        let repo = match known {
+            Some(repo) => repo,
+            None => {
+                let repo = Repo::open(at)?;
+                lock(&self.0).insert(at.to_path_buf(), (repo.clone(), Instant::now()));
+                repo
+            }
+        };
+        f(&repo).map_err(|e| {
+            // Maybe it isn't a repo any more: then that's what went wrong.
+            lock(&self.0).remove(at);
+            match e {
+                braid_git::Error::Failed { .. } => Repo::open(at).err().unwrap_or(e),
+                e => e,
+            }
+        })
+    }
+}
+
+/// A log slower than this has no commit graph to go by, or an old one.
+const SLOW_LOG: Duration = Duration::from_millis(100);
+/// A status slower than this may be reading files it knew before.
+const SLOW_STATUS: Duration = Duration::from_millis(75);
 
 impl Repos {
     pub fn new(home: &Path) -> Self {
@@ -66,7 +113,47 @@ impl Repos {
             undo: undo::Log::new(home),
             locks: Mutex::new(HashMap::new()),
             ai: Mutex::new(HashMap::new()),
+            opened: Arc::default(),
+            graphed: Mutex::default(),
+            refreshed: Mutex::default(),
         }
+    }
+
+    /// After a slow status: has git note in the background which files it
+    /// needn't read again, once for each state of the index and never while
+    /// a write runs.
+    pub fn after_status(&self, at: &Path, repo: &Repo, took: Duration) {
+        if took < SLOW_STATUS {
+            return;
+        }
+        let Some(stamp) = repo.index_stamp() else {
+            return;
+        };
+        if lock(&self.refreshed).insert(at.to_path_buf(), stamp) == Some(stamp) {
+            return;
+        }
+        let (gate, repo) = (self.lock_for(at), repo.clone());
+        std::thread::spawn(move || {
+            if let Ok(_guard) = gate.try_lock()
+                && let Err(e) = repo.refresh_index()
+            {
+                tracing::debug!("the index of {}: {e}", repo.root().display());
+            }
+        });
+    }
+
+    /// After a log of a repo with more commits than were asked for: if it
+    /// was slow, writes git's commit graph in the background, once.
+    pub fn after_log(&self, repo: &Repo, took: Duration) {
+        if took < SLOW_LOG || !lock(&self.graphed).insert(repo.root().to_path_buf()) {
+            return;
+        }
+        let repo = repo.clone();
+        std::thread::spawn(move || match repo.write_commit_graph() {
+            Ok(true) => tracing::info!("wrote the commit graph of {}", repo.root().display()),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("no commit graph for {}: {e}", repo.root().display()),
+        });
     }
 
     /// Tells clients a repo changed.
@@ -230,6 +317,7 @@ pub struct Target {
     pub repo: String,
     /// The checkout: the repo's own, or a linked worktree.
     pub at: PathBuf,
+    opened: Arc<Opened>,
 }
 
 fn canonical(p: &Path) -> PathBuf {
@@ -287,6 +375,7 @@ pub async fn target(
         ws: ws.to_string(),
         repo: repo.to_string(),
         at,
+        opened: app.repos.opened.clone(),
     })
 }
 
@@ -432,23 +521,23 @@ where
     let worker = act.clone();
     let at = t.at.clone();
     let plan = w.plan.clone();
-    let done = tokio::task::spawn_blocking(move || {
-        let repo = Repo::open(&at)?;
-        let before = undo::before(&repo, &plan);
+    let opened = t.opened.clone();
+    let work = move |repo: &Repo| {
+        let before = undo::before(repo, &plan);
         let line = |l: &str| worker.line(l);
         let live = Live {
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        let out = worker.watch(|| f(&repo, live))?;
+        let out = worker.watch(|| f(repo, live))?;
         let action = if out.ok {
-            undo::after(&repo, &plan, before)
+            undo::after(repo, &plan, before)
         } else {
             None
         };
-        Ok::<_, braid_git::Error>((out, action))
-    })
-    .await;
+        Ok((out, action))
+    };
+    let done = tokio::task::spawn_blocking(move || opened.with(&at, work)).await;
     app.repos.changed(&t.ws, &t.repo);
     let id = act.id();
     match done {
@@ -495,7 +584,8 @@ where
     F: FnOnce(&Repo) -> braid_git::Result<T> + Send + 'static,
 {
     let at = t.at.clone();
-    match tokio::task::spawn_blocking(move || Repo::open(&at).and_then(|r| f(&r))).await {
+    let opened = t.opened.clone();
+    match tokio::task::spawn_blocking(move || opened.with(&at, f)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => git_err(e, None),
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),

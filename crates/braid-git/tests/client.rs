@@ -1209,7 +1209,10 @@ fn commit_details_files_children_and_patches() {
     assert!(files.iter().find(|f| f.path == "bin.dat").unwrap().binary);
     let root_files = repo.changed_files(&one, None).unwrap();
     assert_eq!(root_files.len(), 2);
-    assert_eq!(repo.children_of(&one, 1000).unwrap(), vec![two.clone()]);
+    assert_eq!(
+        repo.children_of(&one, info.commit_time, 1000).unwrap(),
+        vec![two.clone()]
+    );
     let sums = repo.summaries(&[one.clone(), two.clone()]).unwrap();
     assert_eq!(sums[&two].2, "Two");
 }
@@ -2247,4 +2250,45 @@ fn files_are_found_by_name_new_ones_too() {
     );
     assert_eq!(repo.find_files("cart", 1).unwrap().len(), 1);
     assert!(repo.find_files("  ", 10).unwrap().is_empty());
+}
+
+#[test]
+fn the_commit_graph_is_written_unless_the_repo_says_no() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "one\n");
+    commit_all(d, "One");
+    let graph = d.join(".git/objects/info/commit-graph");
+    for key in ["core.commitGraph", "gc.writeCommitGraph"] {
+        git(d, &["config", key, "false"]);
+        assert!(!repo.write_commit_graph().unwrap());
+        assert!(!graph.exists());
+        git(d, &["config", "--unset", key]);
+    }
+    assert!(repo.write_commit_graph().unwrap());
+    assert!(graph.exists());
+}
+
+#[test]
+fn a_repo_kept_open_sees_refs_move() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a.txt", "one\n");
+    let one = commit_all(d, "One");
+    assert_eq!(repo.commit_sha("HEAD").unwrap(), one);
+    assert_eq!(repo.commit_sha(&one).unwrap(), one);
+    write(d, "a.txt", "two\n");
+    let two = commit_all(d, "Two");
+    assert_eq!(repo.commit_sha("HEAD").unwrap(), two);
+    assert_eq!(repo.commit_sha("main").unwrap(), two);
+    assert_eq!(repo.commit_sha(&one[..10]).unwrap(), one);
+    assert_eq!(repo.head().unwrap().sha.as_deref(), Some(two.as_str()));
+    assert_eq!(
+        repo.resolve(&format!("{two}^1")).unwrap(),
+        Some(one.clone())
+    );
+    assert_eq!(repo.resolve(&format!("{one}^1")).unwrap(), None);
+    // The child of a commit made on a clock that ran an hour fast.
+    let late = repo.commit_info(&one, true).unwrap().commit_time + 3600;
+    assert_eq!(repo.children_of(&one, late, 1000).unwrap(), vec![two]);
 }

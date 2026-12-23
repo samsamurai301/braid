@@ -68,8 +68,8 @@ async fn peek<T: Send + 'static>(
     t: &Target,
     f: impl FnOnce(&Repo) -> braid_git::Result<T> + Send + 'static,
 ) -> Result<T, Response> {
-    let at = t.at.clone();
-    match tokio::task::spawn_blocking(move || Repo::open(&at).and_then(|r| f(&r))).await {
+    let (at, opened) = (t.at.clone(), t.opened.clone());
+    match tokio::task::spawn_blocking(move || opened.with(&at, f)).await {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(git_err(e, None)),
         Err(_) => Err(err(

@@ -34,6 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 pub use history::{
     AddedLines, BlameLine, CommitMeta, EMPTY_TREE, NOT_COMMITTED, parse_added, parse_blame,
@@ -122,20 +123,19 @@ pub struct Commit {
 #[derive(Debug, Clone)]
 pub struct Repo {
     root: PathBuf,
+    /// Commits asked for by SHA before, and their parents: what a SHA names
+    /// doesn't change, and asking git takes a process each time.
+    known: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Repo {
     /// Opens the repo whose top level is `path`.
     pub fn open(path: &Path) -> Result<Self> {
-        let probe = Self {
-            root: path.to_path_buf(),
-        };
+        let probe = Self::at(path);
         match probe.run(&["rev-parse", "--show-toplevel"]) {
             Ok(out) => {
                 let top = String::from_utf8_lossy(&out).trim().to_string();
-                Ok(Self {
-                    root: PathBuf::from(top),
-                })
+                Ok(Self::at(Path::new(&top)))
             }
             Err(Error::Failed { .. }) => Err(Error::NotARepo(path.to_path_buf())),
             Err(e) => Err(e),
@@ -151,6 +151,7 @@ impl Repo {
     pub(crate) fn at(path: &Path) -> Self {
         Self {
             root: path.to_path_buf(),
+            known: Arc::default(),
         }
     }
 
@@ -176,6 +177,16 @@ impl Repo {
     }
 
     pub fn head(&self) -> Result<Head> {
+        // Both in one go, unless there's no commit yet.
+        if let Some(out) = self.run_ok(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])? {
+            let text = String::from_utf8_lossy(&out);
+            if let Some((sha, name)) = text.trim().split_once('\n') {
+                return Ok(Head {
+                    branch: name.strip_prefix("refs/heads/").map(str::to_string),
+                    sha: Some(sha.to_string()),
+                });
+            }
+        }
         let branch = self
             .run_ok(&["symbolic-ref", "-q", "--short", "HEAD"])?
             .map(|b| String::from_utf8_lossy(&b).trim().to_string())
@@ -368,6 +379,14 @@ fn names_paths(args: &[&str]) -> bool {
             .iter()
             .any(|a| matches!(*a, "clone" | "lfs" | "submodule"))
         && !typed
+}
+
+/// `rev` when it is a whole SHA, or a parent of one: always the same commit.
+fn fixed(rev: &str) -> bool {
+    let hex = rev.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let rest = &rev.as_bytes()[hex..];
+    (hex == 40 || hex == 64)
+        && (rest.is_empty() || (rest[0] == b'^' && rest[1..].iter().all(u8::is_ascii_digit)))
 }
 
 fn split_z(bytes: &[u8]) -> Vec<String> {

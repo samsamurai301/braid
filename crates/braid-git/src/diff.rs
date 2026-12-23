@@ -257,17 +257,8 @@ impl Repo {
         if rev.is_empty() || rev.starts_with('-') {
             return Err(Error::Invalid(format!("{rev} is not a commit")));
         }
-        let spec = format!("{rev}^{{commit}}");
-        self.run_ok(&[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &spec,
-        ])?
-        .map(|o| String::from_utf8_lossy(&o).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Invalid(format!("{rev} is not a commit")))
+        self.resolve(rev)?
+            .ok_or_else(|| Error::Invalid(format!("{rev} is not a commit")))
     }
 
     /// The `n`th parent of `sha` (1-based), or the empty tree for a root

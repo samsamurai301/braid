@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path};
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::Json;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -209,7 +210,14 @@ pub async fn status(
         Ok(t) => t,
         Err(r) => return r,
     };
-    read(&t, |r| Ok(json!({ "files": r.status()?.files }))).await
+    let checkout = t.at.clone();
+    read(&t, move |r| {
+        let started = Instant::now();
+        let files = r.status()?.files;
+        app.repos.after_status(&checkout, r, started.elapsed());
+        Ok(json!({ "files": files }))
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -387,7 +395,21 @@ pub async fn log(
                 .or_else(|| at.as_deref().and_then(|at| r.commit_sha(at).ok()))
         };
         query.also = found.clone();
-        let (mut commits, mut more) = r.log(&query)?;
+        // What to push and pull and which commits have notes are read
+        // while git lists the commits.
+        let (listed, marks, unsynced) = std::thread::scope(|s| {
+            let marks = s.spawn(|| app2.repos.ai_marks(r));
+            let unsynced = s.spawn(|| r.unsynced(UNSYNCED_MAX));
+            let started = Instant::now();
+            let listed = r.log(&query);
+            if matches!(listed, Ok((_, true))) && !filtered {
+                app2.repos.after_log(r, started.elapsed());
+            }
+            (listed, marks.join(), unsynced.join())
+        });
+        let (mut commits, mut more) = listed?;
+        let marks = marks.unwrap_or_default();
+        let (mut push, mut pull) = unsynced.unwrap_or_else(|_| Ok(Default::default()))?;
         let mut skip = 0;
         if let Some(sha) = &found
             && !commits.iter().any(|c| c.sha == *sha)
@@ -415,7 +437,6 @@ pub async fn log(
                 commits.splice(0..0, found);
             }
         }
-        let marks = app2.repos.ai_marks(r);
         for c in &mut commits {
             c.ai = marks.contains(&c.sha);
         }
@@ -466,7 +487,6 @@ pub async fn log(
             }
             graph => (graph, width),
         };
-        let (mut push, mut pull) = r.unsynced(UNSYNCED_MAX)?;
         let listed: HashSet<&str> = commits.iter().map(|c| c.sha.as_str()).collect();
         push.retain(|s| listed.contains(s.as_str()));
         pull.retain(|s| listed.contains(s.as_str()));
@@ -488,14 +508,11 @@ pub async fn log(
 /// merge nothing in its own note speaks for: the commits it brings in carry
 /// theirs. A line without evidence is unknown, never human.
 fn authorship(
-    repo: &Repo,
-    sha: &str,
-    parents: &[String],
+    share: Option<braid_prov::CommitShare>,
+    merge: bool,
     files: &[ChangedFile],
 ) -> Option<braid_prov::CommitShare> {
-    let merge = parents.len() > 1;
-    let parent = parents.first().map(String::as_str);
-    match braid_prov::commit_share(repo, sha, parent).ok().flatten() {
+    match share {
         Some(mut share) => {
             if merge {
                 share.lines.unknown = 0;
@@ -541,9 +558,22 @@ pub async fn commit(
                 "{sha} has no parent {nth}."
             )));
         }
-        let files = r.changed_files(&info.sha, base)?;
-        let children = r.children_of(&info.sha, 20_000)?;
-        let authorship = authorship(r, &info.sha, &info.parents, &files);
+        let (files, share, children) = std::thread::scope(|s| {
+            let children = s.spawn(|| r.children_of(&info.sha, info.commit_time, 20_000));
+            let share = s.spawn(|| {
+                let parent = info.parents.first().map(String::as_str);
+                braid_prov::commit_share(r, &info.sha, parent)
+                    .ok()
+                    .flatten()
+            });
+            (
+                r.changed_files(&info.sha, base),
+                share.join().ok().flatten(),
+                children.join().unwrap_or_else(|_| Ok(Vec::new())),
+            )
+        });
+        let (files, children) = (files?, children?);
+        let authorship = authorship(share, info.parents.len() > 1, &files);
         Ok(json!({
             "sha": info.sha,
             "parents": info.parents,
