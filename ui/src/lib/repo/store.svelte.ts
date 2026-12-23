@@ -4,6 +4,7 @@
 import { app } from '../app.svelte.ts';
 import { aiAgents, failure, RepoApi } from './api.ts';
 import { collapseKey, collapseParam, NO_COLLAPSE, parseCollapse, toggleCollapse, type Collapse } from './collapse.ts';
+import { clampSplit, COLUMNS_KEY, parseColumns, parseSplit, SPLIT_KEY, type Columns } from './columns.ts';
 import type { Values } from './dialogs.ts';
 import type { DialogSpec } from './dialogs.ts';
 import { knownRefs, parseShown, pruneShown, setShown, shownKey, type Shown } from './shown.ts';
@@ -65,7 +66,7 @@ export const defaultQuery = (): LogQuery => ({
   content: '',
 });
 
-function loadPref(key: string): string | null {
+export function loadPref(key: string): string | null {
   try {
     return localStorage.getItem(key);
   } catch {
@@ -143,6 +144,9 @@ class RepoStore {
   /** Agent CLIs on this machine, for AI steps. */
   agents = $state.raw<AiAgent[]>([]);
   panel = $state<Panel | null>(null);
+  /** The commit list's columns, and its share of the height: remembered. */
+  columns = $state.raw<Columns>(parseColumns(loadPref(COLUMNS_KEY)));
+  split = $state(parseSplit(loadPref(SPLIT_KEY)));
   /** Merges whose side is collapsed in the graph, remembered per repo. */
   collapse = $state.raw<Collapse>(NO_COLLAPSE);
   /** The picker of the graph's branches is open. */
@@ -307,6 +311,16 @@ class RepoStore {
     this.collapse = c;
     savePref(collapseKey(this.collapseId), JSON.stringify(c));
     void this.loadLog().catch((e: unknown) => (this.loadError = failure(e).message));
+  }
+
+  setColumns(c: Columns): void {
+    this.columns = c;
+    savePref(COLUMNS_KEY, JSON.stringify(c));
+  }
+
+  setSplit(v: number): void {
+    this.split = clampSplit(v);
+    savePref(SPLIT_KEY, String(Math.round(this.split * 1000) / 1000));
   }
 
   /** One merge in or out of the collapsed set. */

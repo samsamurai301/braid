@@ -3,6 +3,7 @@
 
 import * as act from './actions.ts';
 import { sideCount } from './collapse.ts';
+import { COLUMNS, NO_COLUMNS, toggleColumn } from './columns.ts';
 import * as ex from './extras.ts';
 import { isShown, localRef, remoteRef, STASHES, tagRef, wholeRemote } from './shown.ts';
 import { repo, type MenuItem } from './store.svelte.ts';
@@ -37,6 +38,19 @@ function openItems(path: string | null, line: number | null = null, folder = fal
   ];
   if (!path || folder) items.push({ label: 'Open in terminal', run: () => void ex.openIn('terminal', path) });
   return items;
+}
+
+/** The commit list's columns: hide, show, back to usual. */
+export function columnItems(): MenuItem[] {
+  const c = repo.columns;
+  return [
+    ...COLUMNS.map((x) => ({
+      label: `${c.hidden.includes(x.id) ? 'Show' : 'Hide'} ${x.id === 'sha' ? x.label : x.label.toLowerCase()}`,
+      run: () => repo.setColumns(toggleColumn(c, x.id)),
+    })),
+    sep,
+    { label: 'Reset columns', disabled: !c.hidden.length && !Object.keys(c.widths).length, run: () => repo.setColumns(NO_COLUMNS) },
+  ];
 }
 
 /** Show only this ref in the graph, or show or hide it among the others. */

@@ -6,6 +6,7 @@
   // chevron (or z) collapses the commits its side brought in.
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import Filter from '@lucide/svelte/icons/list-checks';
   import Search from '@lucide/svelte/icons/search';
@@ -14,8 +15,9 @@
   import { ago } from '../../format.ts';
   import { graphLabel, graphWidth, laneColour, laneX, nodeShape, NODE_R, rowPaths } from '../graph.ts';
   import { sideCount } from '../collapse.ts';
+  import { COLUMNS, fit, resetWidth, resize, widthKey, widthOf, type ColumnId } from '../columns.ts';
   import { listMove } from '../keys.ts';
-  import { commitMenu } from '../menus.ts';
+  import { columnItems, commitMenu } from '../menus.ts';
   import { refName, shownLabel } from '../shown.ts';
   import { repo } from '../store.svelte.ts';
   import { dateTime, monogram, plural, refWords, short } from '../text.ts';
@@ -49,7 +51,7 @@
 
   const commits = $derived(repo.log?.commits ?? []);
   const graph = $derived(repo.log?.graph ?? null);
-  const gw = $derived(graph ? Math.min(graphWidth(repo.log?.width ?? 1), 220) : 16);
+  const lanes = $derived(graph ? Math.min(graphWidth(repo.log?.width ?? 1), 220) : 16);
   const head = $derived(repo.state?.head.sha ?? null);
   const index = $derived(new Map(commits.map((c, i) => [c.sha, i])));
   const cursor = $derived(repo.selected ? (index.get(repo.selected) ?? -1) : -1);
@@ -86,9 +88,45 @@
   const last = $derived(Math.min(commits.length, Math.ceil((top + height) / ROW) + OVERSCAN));
   const rows = $derived(commits.slice(first, last).map((c, k) => ({ c, i: first + k })));
 
-  /** Narrow: author and SHA give way to the subject. */
-  const narrow = $derived(width < 720);
-  const cols = $derived(narrow ? `${gw + 8}px minmax(0, 1fr) 96px` : `${gw + 8}px minmax(0, 1fr) 150px 104px 72px`);
+  /** Too narrow for them all: the SHA, author and date give way. */
+  const laid = $derived(fit(repo.columns, lanes + 8, width));
+  const cols = $derived(laid.template);
+  const shows = $derived(new Set(laid.shown));
+  /** How wide the graph is drawn: its lanes, or what the person set. */
+  const gw = $derived(widthOf(repo.columns, 'graph', lanes + 8) - 8);
+  /** Widened, the SHA column shows more of it. */
+  const shaWidth = $derived(widthOf(repo.columns, 'sha', 0));
+  /** The scrollbar's room, so the header lines up with the rows. */
+  let gutter = $state(0);
+
+  function startColumn(id: ColumnId, e: PointerEvent): void {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const target = e.currentTarget as HTMLElement;
+    const from = widthOf(repo.columns, id, lanes + 8);
+    const way = id === 'graph' ? 1 : -1;
+    target.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent): void => repo.setColumns(resize(repo.columns, id, from + way * (ev.clientX - e.clientX)));
+    const stop = (): void => {
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', stop);
+      target.removeEventListener('pointercancel', stop);
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', stop);
+    target.addEventListener('pointercancel', stop);
+  }
+
+  function columnKey(id: ColumnId, e: KeyboardEvent): void {
+    const w = widthKey(id, widthOf(repo.columns, id, lanes + 8), e.key, e.shiftKey);
+    if (w === null) return;
+    e.preventDefault();
+    repo.setColumns(resize(repo.columns, id, w));
+  }
+
+  function columnsMenu(at: { x: number; y: number } | HTMLElement): void {
+    repo.openMenu('Columns', columnItems(), at);
+  }
 
   /** Refs the graph leaves out, or the only ones it shows. */
   const left = $derived(repo.query.scope === 'refs' ? repo.query.refs : repo.query.scope === 'all' ? repo.query.hide : []);
@@ -100,6 +138,7 @@
     const ro = new ResizeObserver(() => {
       height = scroller?.clientHeight ?? 600;
       width = scroller?.clientWidth ?? 1000;
+      gutter = scroller ? scroller.offsetWidth - scroller.clientWidth : 0;
     });
     ro.observe(scroller);
     return () => ro.disconnect();
@@ -216,6 +255,27 @@
   }
 </script>
 
+{#snippet divider(id: ColumnId)}
+  {@const c = COLUMNS.find((x) => x.id === id)}
+  <!-- A focusable separator is a widget (WAI-ARIA window splitter). -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <span
+    class="divider"
+    class:after={id === 'graph'}
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="Width of the {c?.label} column"
+    aria-valuemin={c?.min}
+    aria-valuemax={c?.max}
+    aria-valuenow={widthOf(repo.columns, id, lanes + 8)}
+    tabindex="0"
+    title="Drag to resize, double-click to reset"
+    onpointerdown={(e) => startColumn(id, e)}
+    onkeydown={(e) => columnKey(id, e)}
+    ondblclick={() => repo.setColumns(resetWidth(repo.columns, id))}
+  ></span>
+{/snippet}
+
 <section class="commits" aria-label="Commit history">
   <div class="search">
     <label class="q">
@@ -330,8 +390,31 @@
     </div>
   {/if}
 
-  <div class="columns" aria-hidden="true" style:grid-template-columns={cols}>
-    <span>{gw >= 48 ? 'Graph' : ''}</span><span>Subject</span>{#if !narrow}<span>Author</span>{/if}<span>Date</span>{#if !narrow}<span>SHA</span>{/if}
+  <!-- The rows name their own parts for screen readers: here only the
+       dividers and the columns button are for them. -->
+  <div
+    class="columns"
+    role="group"
+    aria-label="Columns"
+    style:grid-template-columns={cols}
+    style:margin-right="{gutter}px"
+    oncontextmenu={(e) => {
+      e.preventDefault();
+      columnsMenu({ x: e.clientX, y: e.clientY });
+    }}
+  >
+    {#if shows.has('graph')}
+      <span class="col"><span aria-hidden="true">{gw >= 48 ? 'Graph' : ''}</span>{@render divider('graph')}</span>
+    {/if}
+    <span class="col" aria-hidden="true">Subject</span>
+    {#each COLUMNS as c (c.id)}
+      {#if c.id !== 'graph' && shows.has(c.id)}
+        <span class="col">{@render divider(c.id)}<span aria-hidden="true">{c.label}</span></span>
+      {/if}
+    {/each}
+    <button class="pickcols" aria-label="Choose columns" title="Choose columns" onclick={(e) => columnsMenu(e.currentTarget)}>
+      <Ellipsis size={14} strokeWidth={1.5} aria-hidden="true" />
+    </button>
   </div>
 
   <div class="scroller" bind:this={scroller} onscroll={onScroll}>
@@ -375,34 +458,36 @@
           }}
           onkeydown={() => {}}
         >
-          <svg class="graph" width={gw} height={ROW} aria-hidden="true">
-            {#if g}
-              {#each rowPaths(g, ROW) as p, k (k)}
-                <path d={p.d} stroke={p.colour} />
-              {/each}
-              {#if shape === 'stash'}
-                <rect
-                  x={laneX(g.lane) - NODE_R}
-                  y={ROW / 2 - NODE_R}
-                  width={NODE_R * 2}
-                  height={NODE_R * 2}
-                  fill="var(--surface-raised)"
-                  stroke={colour}
-                />
+          {#if shows.has('graph')}
+            <svg class="graph" width={gw} height={ROW} aria-hidden="true">
+              {#if g}
+                {#each rowPaths(g, ROW) as p, k (k)}
+                  <path d={p.d} stroke={p.colour} />
+                {/each}
+                {#if shape === 'stash'}
+                  <rect
+                    x={laneX(g.lane) - NODE_R}
+                    y={ROW / 2 - NODE_R}
+                    width={NODE_R * 2}
+                    height={NODE_R * 2}
+                    fill="var(--surface-raised)"
+                    stroke={colour}
+                  />
+                {:else}
+                  <circle
+                    cx={laneX(g.lane)}
+                    cy={ROW / 2}
+                    r={shape === 'head' ? NODE_R + 1.5 : NODE_R}
+                    fill={shape === 'merge' ? 'var(--surface-raised)' : colour}
+                    stroke={shape === 'head' ? 'var(--ink)' : colour}
+                    stroke-width={shape === 'head' ? 2 : 1.5}
+                  />
+                {/if}
               {:else}
-                <circle
-                  cx={laneX(g.lane)}
-                  cy={ROW / 2}
-                  r={shape === 'head' ? NODE_R + 1.5 : NODE_R}
-                  fill={shape === 'merge' ? 'var(--surface-raised)' : colour}
-                  stroke={shape === 'head' ? 'var(--ink)' : colour}
-                  stroke-width={shape === 'head' ? 2 : 1.5}
-                />
+                <circle cx={8} cy={ROW / 2} r={3} fill="var(--ink-muted)" />
               {/if}
-            {:else}
-              <circle cx={8} cy={ROW / 2} r={3} fill="var(--ink-muted)" />
-            {/if}
-          </svg>
+            </svg>
+          {/if}
           <span class="subject">
             {#if merged(c) > 0}
               {@const folded = (c.collapsed ?? 0) > 0}
@@ -441,14 +526,14 @@
               <span class="folded" title="{plural(c.collapsed ?? 0, 'commit')} merged here, collapsed">+{c.collapsed}</span>
             {/if}
           </span>
-          {#if !narrow}
+          {#if shows.has('author')}
             <span class="author" title={c.email}>
               <span class="avatar" aria-hidden="true">{monogram(c.author)}</span>
               <span class="name">{c.author}</span>
             </span>
           {/if}
-          <span class="date" title={dateTime(c.time)}>{ago(c.time)}</span>
-          {#if !narrow}<span class="sha">{short(c.sha)}</span>{/if}
+          {#if shows.has('date')}<span class="date" title={dateTime(c.time)}>{ago(c.time)}</span>{/if}
+          {#if shows.has('sha')}<span class="sha">{shaWidth > 90 ? c.sha : short(c.sha)}</span>{/if}
         </div>
       {/each}
     </div>
@@ -603,6 +688,73 @@
     text-transform: uppercase;
     color: var(--ink-muted);
     border-bottom: 1px solid var(--line);
+    position: relative;
+    flex: none;
+  }
+  .col {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: 100%;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .col > span:not(.divider) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Wider than it looks, so it is easy to grab. */
+  .divider {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(-1 * var(--space-2) - 1px);
+    width: 11px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .divider.after {
+    left: auto;
+    right: calc(-1 * var(--space-2) - 1px);
+  }
+  .divider::after {
+    content: '';
+    position: absolute;
+    top: 6px;
+    bottom: 6px;
+    left: 5px;
+    width: 1px;
+    background: var(--line-strong);
+  }
+  .divider:hover::after,
+  .divider:focus-visible::after {
+    top: 0;
+    bottom: 0;
+    left: 4px;
+    width: 3px;
+    background: var(--accent);
+  }
+  .divider:focus-visible {
+    outline: none;
+  }
+  .pickcols {
+    position: absolute;
+    right: 2px;
+    top: 3px;
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--surface-raised);
+    color: var(--ink-muted);
+    cursor: pointer;
+  }
+  .pickcols:hover {
+    background: var(--surface-sunken);
+    color: var(--ink);
   }
   .scroller {
     flex: 1;
@@ -640,7 +792,7 @@
     background: var(--accent-soft);
   }
   .graph {
-    overflow: visible;
+    overflow: hidden;
     fill: none;
   }
   .graph path {
@@ -770,6 +922,8 @@
   .sha {
     font: var(--code-sm);
     color: var(--ink-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .empty,
   .end {

@@ -14,6 +14,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { app } from '../app.svelte.ts';
   import * as act from './actions.ts';
+  import { SPLIT } from './columns.ts';
   import { repoKey, typing } from './keys.ts';
   import { toolbarMore } from './menus.ts';
   import { repo } from './store.svelte.ts';
@@ -54,7 +55,7 @@
     stats: 'statistics',
   };
   /** The commit list's share of the history column, 0.2 to 0.8. */
-  let split = $state(0.45);
+  const split = $derived(repo.split);
 
   const repos = $derived((app.workspace?.repos ?? []).filter((r) => !r.error));
   const st = $derived(repo.state);
@@ -227,7 +228,7 @@
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
     const moveTo = (ev: PointerEvent): void => {
-      split = Math.min(0.8, Math.max(0.2, (ev.clientY - box.top) / box.height));
+      repo.setSplit((ev.clientY - box.top) / box.height);
     };
     const stop = (): void => {
       target.removeEventListener('pointermove', moveTo);
@@ -238,8 +239,10 @@
   }
 
   function resizeKey(e: KeyboardEvent): void {
-    if (e.key === 'ArrowUp') split = Math.max(0.2, split - 0.05);
-    else if (e.key === 'ArrowDown') split = Math.min(0.8, split + 0.05);
+    if (e.key === 'ArrowUp') repo.setSplit(split - 0.05);
+    else if (e.key === 'ArrowDown') repo.setSplit(split + 0.05);
+    else if (e.key === 'Home') repo.setSplit(SPLIT.min);
+    else if (e.key === 'End') repo.setSplit(SPLIT.max);
     else return;
     e.preventDefault();
   }
@@ -390,12 +393,13 @@
               role="separator"
               aria-orientation="horizontal"
               aria-label="Resize the commit list"
-              aria-valuemin={20}
-              aria-valuemax={80}
+              aria-valuemin={SPLIT.min * 100}
+              aria-valuemax={SPLIT.max * 100}
               aria-valuenow={Math.round(split * 100)}
               tabindex="0"
               onpointerdown={startResize}
               onkeydown={resizeKey}
+              ondblclick={() => repo.setSplit(SPLIT.usual)}
             ></div>
             {#if compare}
               {#key `${compare.from.name}..${compare.to?.name}`}
