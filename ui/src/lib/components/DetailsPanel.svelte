@@ -197,7 +197,7 @@
           {#each lately.by as t (t.session)}
             <li>
               <button class="row" onclick={() => app.openSession(t.session)}>
-                <span class="name">{t.name}</span>
+                <span class="name">{t.name} <span class="in">in {t.place}</span></span>
                 <span class="num">{since(t.at, Math.max(app.heatNow, t.at))}</span>
               </button>
             </li>
@@ -392,6 +392,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .in {
+    color: var(--ink-muted);
   }
   .num {
     font: var(--code-sm);

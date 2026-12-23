@@ -206,6 +206,10 @@ pub struct WireTouch {
     pub session: String,
     /// "Claude Code", "Codex".
     pub name: String,
+    /// The folder of the checkout it last wrote in: a worktree's name, or
+    /// the repo's.
+    #[serde(default)]
+    pub place: String,
     pub at: i64,
 }
 

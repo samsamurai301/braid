@@ -215,6 +215,7 @@ fn heat_fixture_matches() {
             by: vec![WireTouch {
                 session: "01JSESSION1".into(),
                 name: "Claude Code".into(),
+                place: "cart-retry".into(),
                 at: 1_793_900_060_000,
             }],
         }],

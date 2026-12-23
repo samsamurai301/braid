@@ -108,8 +108,8 @@ describe('the Agents lens', () => {
     const h = {
       id: 'F', at: NOW - 4 * MIN, added: 38, removed: 6, sessions: 6,
       by: [
-        { session: '1', name: 'Claude Code', at: NOW - 4 * MIN },
-        { session: '2', name: 'Codex', at: NOW - 130 * MIN },
+        { session: '1', name: 'Claude Code', place: 'web', at: NOW - 4 * MIN },
+        { session: '2', name: 'Codex', place: 'toast', at: NOW - 130 * MIN },
       ],
     };
     expect(heatWords(h, NOW)).toBe('Claude Code 4 min ago, Codex 2 h ago, 4 more · +38 −6');

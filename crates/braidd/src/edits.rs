@@ -117,19 +117,13 @@ impl Edits {
             at: i64,
             added: u64,
             removed: u64,
-            by: HashMap<String, (i64, Agent)>,
+            by: HashMap<String, (i64, Agent, PathBuf)>,
         }
-        type Files = HashMap<(NodeId, String), Vec<(i64, String, Agent, u64, u64)>>;
-        let mut files: Files = HashMap::new();
+        let mut files: HashMap<(NodeId, String), Vec<Edit>> = HashMap::new();
         for e in lock(&self.list).iter() {
             if e.ws == handle.id && now - e.at < DAY_MS {
-                files.entry((e.repo, e.path.clone())).or_default().push((
-                    e.at,
-                    e.session.clone(),
-                    e.agent,
-                    e.added,
-                    e.removed,
-                ));
+                let of = files.entry((e.repo, e.path.clone())).or_default();
+                of.push(e.clone());
             }
         }
         let mut nodes: HashMap<String, Node> = HashMap::new();
@@ -139,12 +133,15 @@ impl Edits {
             let lineage = inner.graph().lineage(inner.node_at(repo, &path));
             for id in lineage {
                 let n = nodes.entry(id.to_string()).or_default();
-                for (at, session, agent, added, removed) in &edits {
-                    n.at = n.at.max(*at);
-                    n.added += added;
-                    n.removed += removed;
-                    let last = n.by.entry(session.clone()).or_insert((0, *agent));
-                    last.0 = last.0.max(*at);
+                for e in &edits {
+                    n.at = n.at.max(e.at);
+                    n.added += e.added;
+                    n.removed += e.removed;
+                    let last = n.by.get(&e.session);
+                    if last.is_none_or(|l| (l.0, &l.2) < (e.at, &e.checkout)) {
+                        let now = (e.at, e.agent, e.checkout.clone());
+                        n.by.insert(e.session.clone(), now);
+                    }
                 }
             }
         }
@@ -163,9 +160,13 @@ impl Edits {
                     by: by
                         .into_iter()
                         .take(NAMED)
-                        .map(|(session, (at, agent))| WireTouch {
+                        .map(|(session, (at, agent, checkout))| WireTouch {
                             session,
                             name: agent.name().into(),
+                            place: checkout
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
                             at,
                         })
                         .collect(),

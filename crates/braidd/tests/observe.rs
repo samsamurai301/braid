@@ -631,6 +631,7 @@ async fn the_lens_knows_where_agents_wrote_and_when() {
         assert!(n.at >= before);
         assert_eq!((n.added, n.sessions), (1, 1));
         assert_eq!(n.by[0].name, "Claude Code");
+        assert_eq!(n.by[0].place, "web");
     }
 
     // It survives a restart of braidd: the log has it all.

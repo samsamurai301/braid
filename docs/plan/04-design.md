@@ -287,7 +287,7 @@ One agent session in one worktree, as shown in the fleet panel: tool and task, w
 
 ### InboxItem
 
-Something waiting on a person: a permission prompt, a question, finished work ready for review, or a predicted conflict. The inbox is a list of these, newest first, and empty is the goal.
+Something waiting on a person: a permission prompt, a question, finished work ready for review, or an overlap. The inbox is a list of these, overlaps first, then the newest, and empty is the goal.
 
 - Markup: `div.bd-inbox` with a marker, a `strong` line saying what is needed, a `.bd-ctx` line (repo, worktree, file) and `.bd-actions`.
 - Say what is needed in plain words: "Wants to run npm test", not "PermissionRequest".

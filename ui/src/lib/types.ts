@@ -137,7 +137,7 @@ export interface Heat {
   removed: number;
   sessions: number;
   /** The most recent of them, at most four. */
-  by: { session: string; name: string; at: number }[];
+  by: { session: string; name: string; place: string; at: number }[];
 }
 
 /** One worktree of a workspace repo (never its main checkout). */

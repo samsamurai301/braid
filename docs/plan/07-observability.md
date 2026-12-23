@@ -165,7 +165,7 @@ interface Side { checkout: string; name: string; branch: string | null; main: bo
 interface Heat {
   id: string;                           // a file, or anything that holds one
   at: number; added: number; removed: number; sessions: number;
-  by: { session: string; name: string; at: number }[];  // at most four
+  by: { session: string; name: string; place: string; at: number }[];  // at most four
 }
 ```
 
