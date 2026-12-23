@@ -347,6 +347,21 @@ export interface Step {
   message?: string;
 }
 
+/** What fetching every repo of a workspace did, by repo name. */
+export interface FetchedAll {
+  /** False when some repo's fetch failed. */
+  ok: boolean;
+  activity: string;
+  fetched: string[];
+  failed: { repo: string; error: string }[];
+  without_remotes: string[];
+}
+
+export interface GitSettings {
+  /** Minutes between background fetches; null is never. */
+  fetch_every: number | null;
+}
+
 export interface WriteResult {
   /** False when it stopped on conflicts. */
   ok: boolean;

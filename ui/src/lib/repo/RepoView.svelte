@@ -308,7 +308,7 @@
       <button
         class="bd-btn bd-btn--sm bd-btn--ghost"
         aria-haspopup="menu"
-        title="Pull requests, statistics, open in, commands, Git Flow, LFS"
+        title="Pull requests, statistics, fetch all repos, open in, commands, Git Flow, LFS"
         onclick={(e) => repo.openMenu('More', toolbarMore(), e.currentTarget)}
       >
         <Ellipsis size={16} strokeWidth={1.5} aria-hidden="true" />

@@ -85,6 +85,11 @@ pub struct Daemon {
 impl Daemon {
     /// `acme/web` with two commits on `main`, both to `src/cart.ts`.
     pub async fn start() -> Self {
+        Self::start_with(|_| ()).await
+    }
+
+    /// [`Daemon::start`] with more in the workspace: `more` gets its folder.
+    pub async fn start_with(more: impl FnOnce(&Path)) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let home = base.join("home");
@@ -98,6 +103,7 @@ impl Daemon {
         git(&web, &["commit", "-qm", "first"]);
         std::fs::write(web.join("src/cart.ts"), "a\nB\nc\n").unwrap();
         git(&web, &["commit", "-qam", "second"]);
+        more(&root);
         braid_ws::init_workspace(&root, 4, &home).unwrap();
         let token = braidd::token::load_or_create(&home).unwrap();
         let app = Arc::new(braidd::AppState::new(
@@ -119,7 +125,9 @@ impl Daemon {
         };
         let (_, list) = d.call("GET", "/v1/workspaces", None).await;
         d.ws = list[0]["id"].as_str().unwrap().to_string();
-        d.repo = list[0]["repos"][0]["id"].as_str().unwrap().to_string();
+        let repos = list[0]["repos"].as_array().unwrap();
+        let web = repos.iter().find(|r| r["name"] == "web").unwrap();
+        d.repo = web["id"].as_str().unwrap().to_string();
         d
     }
 

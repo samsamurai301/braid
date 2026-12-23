@@ -164,6 +164,23 @@ impl Activities {
         act
     }
 
+    /// [`Activities::start`] for something that runs again and again: it
+    /// takes the place of its last run, which has ended.
+    pub fn start_again(
+        &self,
+        events: &broadcast::Sender<RepoEvent>,
+        id: &str,
+        ws: &str,
+        repo: &str,
+        title: &str,
+        command: &str,
+    ) -> Arc<Act> {
+        lock(&self.list).retain(|a| a.id() != id || a.snapshot().state == "running");
+        WANTED.sync_scope(Some(id.to_string()), || {
+            self.start(events, ws, repo, title, command)
+        })
+    }
+
     /// The workspace's activities, newest first.
     pub fn list(&self, ws: &str) -> Vec<WireActivity> {
         lock(&self.list)

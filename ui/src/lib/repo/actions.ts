@@ -5,7 +5,7 @@
 
 import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
-import { clone as cloneRepo } from './api.ts';
+import { clone as cloneRepo, failure, fetchAll as fetchEvery, gitSettings, setGitSettings } from './api.ts';
 import { NO_COLLAPSE } from './collapse.ts';
 import type { Field, Values } from './dialogs.ts';
 import * as ex from './extras.ts';
@@ -80,6 +80,70 @@ export function fetch(remote?: string): void {
     run: async (v) => {
       const from = s(v, 'remote');
       await repo.write('Fetch', 'fetch', { remote: from || null, prune: b(v, 'prune'), tags: b(v, 'tags') }, 'Fetched.');
+    },
+  });
+}
+
+/** Fetches every repo of the workspace that has a remote. */
+export async function fetchAll(): Promise<void> {
+  const ws = app.ws;
+  if (!ws) return;
+  const r = await repo.run('Fetch all repos', (id) => fetchEvery(ws, true, id));
+  if (!r) return;
+  const n = r.without_remotes.length;
+  const rest = n ? ` ${plural(n, 'repo')} ${n === 1 ? 'has' : 'have'} no remote.` : '';
+  if (r.failed.length) {
+    const of = r.fetched.length + r.failed.length;
+    repo.problem = {
+      message: `Fetched ${r.fetched.length} of ${plural(of, 'repo')}. ${r.failed.length === 1 ? `${r.failed[0]?.repo} failed: ${r.failed[0]?.error}` : `${r.failed.map((f) => f.repo).join(', ')} failed.`}`,
+      output: r.failed.map((f) => `${f.repo}: ${f.error}`).join('\n'),
+    };
+  } else if (r.fetched.length) repo.say(`Fetched ${plural(r.fetched.length, 'repo')}.${rest}`);
+  else repo.say('No repo in this workspace has a remote.');
+}
+
+const OFTEN = [5, 15, 30, 60];
+const everyText = (minutes: number): string => (minutes === 60 ? 'Every hour' : minutes === 1 ? 'Every minute' : `Every ${minutes} minutes`);
+
+/** Whether braidd fetches by itself, and how often. */
+export async function autoFetch(): Promise<void> {
+  let now: number | null;
+  try {
+    now = (await gitSettings()).fetch_every;
+  } catch (e) {
+    repo.problem = failure(e);
+    return;
+  }
+  // One set by hand in the file stays a choice.
+  const choices = now && !OFTEN.includes(now) ? [...OFTEN, now].sort((x, y) => x - y) : OFTEN;
+  repo.ask({
+    title: 'Fetch in the background',
+    fields: [
+      {
+        kind: 'select',
+        id: 'every',
+        label: 'Fetch every repo',
+        value: String(now ?? 0),
+        options: [{ value: '0', label: 'Never' }, ...choices.map((m) => ({ value: String(m), label: everyText(m) }))],
+      },
+      {
+        kind: 'note',
+        id: 'what',
+        text: (v) =>
+          s(v, 'every') === '0'
+            ? 'Braid contacts your remotes only when you ask it to.'
+            : 'While Braid runs, it fetches all remotes of every repo in all your workspaces. It never asks for a password and never changes your branches or files. Each fetch shows in the activity panel, also when it fails.',
+      },
+    ],
+    submit: (v) => (s(v, 'every') === '0' ? 'Never fetch in the background' : `Fetch ${everyText(Number(s(v, 'every'))).toLowerCase()}`),
+    run: async (v) => {
+      try {
+        const every = (await setGitSettings({ fetch_every: Number(s(v, 'every')) || null })).fetch_every;
+        repo.say(every ? `Braid fetches every repo ${everyText(every).toLowerCase()} now.` : 'Braid doesn’t fetch in the background now.');
+      } catch (e) {
+        repo.problem = failure(e);
+        return false;
+      }
     },
   });
 }
@@ -1052,6 +1116,8 @@ export function actionList(): RepoAction[] {
     { id: 'g:history', label: 'Show all commits', hint: 'g h', run: () => (repo.mode = 'history') },
     { id: 'g:map', label: 'Back to the map', hint: 'g m', run: () => app.openMap() },
     { id: 'g:fetch', label: 'Fetch', hint: 'F', run: () => fetch() },
+    { id: 'g:fetch-all', label: 'Fetch all repos', detail: 'Every repo of this workspace', run: () => void fetchAll() },
+    { id: 'g:auto-fetch', label: 'Fetch in the background', detail: 'How often, or never', run: () => void autoFetch() },
     { id: 'g:pull', label: pullLabel(up?.behind ?? 0, up?.name ?? null), hint: 'L', run: () => pull() },
     { id: 'g:push', label: pushLabel(up?.ahead ?? 0, up?.name ?? null), hint: 'P', run: () => push() },
     { id: 'g:commit', label: 'Write the commit message', hint: 'C', run: () => focusMessage() },

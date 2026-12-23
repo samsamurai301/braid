@@ -1,11 +1,13 @@
 //! Braid workspaces: the `braid.toml` manifest, repo discovery, the local
-//! registry of workspaces in `~/.braid`, and a worktree per task.
+//! registry of workspaces and the settings in `~/.braid`, and a worktree
+//! per task.
 
 mod discover;
 mod home;
 mod init;
 mod manifest;
 mod registry;
+mod settings;
 pub mod worktree;
 
 use std::path::PathBuf;
@@ -17,6 +19,7 @@ pub use manifest::{
     Group, MANIFEST_FILE, Manifest, RepoEntry, WorkspaceMeta, add_repo, find_manifest,
 };
 pub use registry::{Registry, RegistryEntry};
+pub use settings::{SETTINGS_FILE, Settings};
 pub use worktree::{Loss, Worktree};
 
 /// How deep `braid init` looks for repos by default.

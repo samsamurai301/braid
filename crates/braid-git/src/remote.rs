@@ -151,6 +151,64 @@ impl Repo {
         self.outcome(out.text)
     }
 
+    pub fn has_remotes(&self) -> Result<bool> {
+        Ok(!self.run(&["remote"])?.is_empty())
+    }
+
+    /// Fetches every remote as one repo of many: without progress lines,
+    /// which would read as another repo's.
+    pub fn fetch_plainly(&self, prune: bool, live: Live<'_>) -> Result<()> {
+        let mut args = vec!["fetch", "--all"];
+        if prune {
+            args.push("--prune");
+        }
+        self.exec_checked(&args, live)?;
+        Ok(())
+    }
+
+    /// Fetches every remote with nobody waiting for it: it never asks for a
+    /// password, prunes only when git's own config says so, and leaves
+    /// `FETCH_HEAD` to the person's last fetch. True when a ref moved.
+    pub fn fetch_unasked(&self, live: Live<'_>) -> Result<bool> {
+        let refs = || self.run_ok(&["show-ref"]);
+        let ssh = self.ssh_that_never_asks()?;
+        let mut env = vec![
+            ("GIT_ASKPASS", ""),
+            ("SSH_ASKPASS", ""),
+            ("SSH_ASKPASS_REQUIRE", "never"),
+            ("GCM_INTERACTIVE", "never"),
+        ];
+        if let Some(ssh) = &ssh {
+            env.push(("GIT_SSH_COMMAND", ssh));
+        }
+        let args = ["fetch", "--all", "--no-write-fetch-head"];
+        let before = refs()?;
+        let opts = Exec {
+            env: &env,
+            live,
+            ..Exec::default()
+        };
+        self.exec(&args, opts)?.check(self, &args)?;
+        Ok(refs()? != before)
+    }
+
+    /// The person's own ssh command, told not to ask for anything. None
+    /// when it's a program that may not know ssh's options.
+    fn ssh_that_never_asks(&self) -> Result<Option<String>> {
+        let own = match std::env::var("GIT_SSH_COMMAND") {
+            Ok(own) => Some(own),
+            Err(_) => self.config("core.sshCommand")?,
+        };
+        let ssh = match own.filter(|c| !c.trim().is_empty()) {
+            Some(own) => own,
+            None if std::env::var_os("GIT_SSH").is_some() => return Ok(None),
+            None => "ssh".to_string(),
+        };
+        let program = ssh.split_whitespace().next().unwrap_or_default();
+        let known = Path::new(program).file_name().is_some_and(|n| n == "ssh");
+        Ok(known.then(|| format!("{ssh} -o BatchMode=yes")))
+    }
+
     /// Pulls the current branch's upstream (or `remote`/`branch`) by merge
     /// or rebase.
     pub fn pull(

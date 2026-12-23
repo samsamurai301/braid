@@ -9,6 +9,7 @@
 pub mod activity;
 mod ai;
 mod commands;
+pub mod fetch;
 mod forge;
 mod reads;
 mod tools;
@@ -56,6 +57,7 @@ pub struct Repos {
     locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Repo → (notes ref SHA, commits with an AI note).
     ai: Mutex<HashMap<PathBuf, AiMarks>>,
+    pub quiet: fetch::Quiet,
 }
 
 impl Repos {
@@ -66,6 +68,7 @@ impl Repos {
             undo: undo::Log::new(home),
             locks: Mutex::new(HashMap::new()),
             ai: Mutex::new(HashMap::new()),
+            quiet: fetch::Quiet::default(),
         }
     }
 
@@ -204,6 +207,11 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(tools::ignore_template),
         )
         .route("/v1/clone", post(writes::clone))
+        .route("/v1/fetch", post(fetch::fetch_all))
+        .route(
+            "/v1/settings/git",
+            get(fetch::settings).post(fetch::set_settings),
+        )
         .route("/v1/activity", get(reads::activity_list))
         .route("/v1/activity/{id}/cancel", post(writes::activity_cancel))
         .layer(DefaultBodyLimit::max(BODY_MAX))
@@ -364,6 +372,14 @@ pub fn git_err(e: braid_git::Error, activity: Option<String>) -> Response {
     }
 }
 
+/// What went wrong, in one line for the person.
+fn words(e: &braid_git::Error) -> String {
+    match e {
+        braid_git::Error::Failed { stderr, .. } => friendly(stderr),
+        other => other.to_string(),
+    }
+}
+
 /// Plain words for git's most common failures.
 pub fn friendly(stderr: &str) -> String {
     let s = stderr;
@@ -409,10 +425,15 @@ pub fn friendly(stderr: &str) -> String {
     if has("hook") && (has("pre-commit") || has("commit-msg")) {
         return "A hook stopped the commit. Its output is below.".into();
     }
+    // Git ends with these when a remote doesn't answer, after the reason.
+    let vague = |l: &&str| {
+        l.contains("Could not read from remote repository") || l.contains("could not fetch ")
+    };
     let line = s
         .lines()
         .rev()
         .map(str::trim)
+        .filter(|l| !vague(l))
         .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
         .or_else(|| s.lines().map(str::trim).find(|l| !l.is_empty()))
         .unwrap_or("Git failed.");
@@ -462,6 +483,11 @@ where
     let Some(_guard) = turn(&gate, &act).await else {
         act.finish("cancelled", None);
         return git_err(braid_git::Error::Cancelled, Some(act.id()));
+    };
+    let _asked = if fetch::talks_to_remotes(&w.command) {
+        Some(app.repos.quiet.step_aside(&t.repo).await)
+    } else {
+        None
     };
     let worker = act.clone();
     let at = t.at.clone();
@@ -643,5 +669,15 @@ mod tests {
             "Pathspec 'x' did not match."
         );
         assert_eq!(friendly(""), "Git failed.");
+        let gone = "fatal: '/x.git' does not appear to be a git repository\n\
+                    fatal: Could not read from remote repository.\n\n\
+                    Please make sure you have the correct access rights\n\
+                    and the repository exists.\nerror: could not fetch origin\n";
+        assert_eq!(
+            friendly(gone),
+            "'/x.git' does not appear to be a git repository."
+        );
+        let key = "Host key verification failed.\nfatal: Could not read from remote repository.";
+        assert_eq!(friendly(key), "Host key verification failed.");
     }
 }

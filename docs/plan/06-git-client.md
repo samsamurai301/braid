@@ -305,7 +305,7 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `undo` | `{ id }` |
 | `submodule`, `patch/apply` | `{ action, paths? }`, `{ patch, check?, index? }` (G6) |
 
-Workspace level: `POST /v1/clone { url, into, name? }` and `POST /v1/init { path }` (G4, G6); `GET /v1/activity?ws=` and `POST /v1/activity/{id}/cancel`.
+Workspace level: `POST /v1/clone { url, into, name? }` and `POST /v1/init { path }` (G4, G6); `GET /v1/activity?ws=` and `POST /v1/activity/{id}/cancel`; `POST /v1/fetch { ws, prune? }` fetches every repo of a workspace, four at a time, as one activity, and answers `{ ok, activity, fetched: string[], failed: { repo, error }[], without_remotes: string[] }`; `GET` and `POST /v1/settings/git { fetch_every: number|null }`, the minutes between background fetches.
 
 ### Live updates
 
@@ -358,6 +358,7 @@ Network commands run only when the person asks, or on the opt-in background fetc
 ### Safety
 
 - **Confirmations** for anything that loses work: discard, hard reset, force push, branch deletion of unmerged work, dropping stashes, aborting an operation. The confirmation says what will be lost in numbers ("Discard 14 changed lines in `cart.ts`?").
+- **Background fetch** is off until the person turns it on ("Fetch in the background…", or `fetch_every_minutes` under `[git]` in `~/.braid/settings.toml`). It then fetches every repo of every workspace whose turn it is. It never asks for a password (`BatchMode` for ssh, no askpass), never touches branches, files or `FETCH_HEAD`, stops after five minutes, and makes way for the person's own fetch, pull or push. Each repo keeps one entry in the activity panel for it.
 - **Undo log**: before a write that moves refs or discards changes, the daemon records the old values (and blobs for discarded content) under `~/.braid/undo/`. Undo puts them back if nothing has moved since; otherwise it says what changed and does nothing. A write that changes files without moving a branch (a stash, a squash merge, a patch) records the whole working copy as trees: the files, the index and new files. Staging, remotes and anything that happens on a remote record nothing.
 - **One writer per repo**: writes wait for the repo's lock, so two clicks can't race git's own index lock.
 - **No surprise network**: listed above.

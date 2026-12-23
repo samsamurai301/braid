@@ -88,6 +88,7 @@ class Client {
     this.asked = [];
     this.answers.clear();
     globalThis.fetch = (url, init) => this.answer(String(url), init);
+    app.ws = 'ws';
     app.repo = 'web';
     repo.api = new RepoApi('ws', 'web');
     repo.key = 'ws/web/';

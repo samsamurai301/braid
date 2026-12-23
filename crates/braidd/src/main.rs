@@ -70,6 +70,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
         }
     });
 
+    braidd::repo::fetch::watch(app.clone());
+
     braidd::serve(listener, app).await?;
     tracing::info!("stopped");
     Ok(())

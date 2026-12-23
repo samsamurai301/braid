@@ -126,6 +126,15 @@ export function flowBranchMenu(kind: FlowKind, name: string, branch: string): Me
   ];
 }
 
+const fetchItems = (): MenuItem[] => [
+  { label: 'Fetch all repos', run: () => void act.fetchAll() },
+  { label: 'Fetch in the background…', run: () => void act.autoFetch() },
+];
+
+export function remotesMenu(): MenuItem[] {
+  return [{ label: 'Fetch…', run: () => act.fetch() }, ...fetchItems(), sep, { label: 'Add a remote…', run: () => act.addRemote() }];
+}
+
 export function remoteMenu(name: string): MenuItem[] {
   return [
     { label: `Fetch from ${name}`, run: () => void repo.write('Fetch', 'fetch', { remote: name, prune: true }, `Fetched from ${name}.`) },
@@ -388,6 +397,8 @@ export function toolbarMore(): MenuItem[] {
     { label: `Create ${word}…`, run: () => ex.createPullRequest() },
     ...ex.reviewItems(),
     { label: 'Repository statistics', run: () => (repo.mode = 'stats') },
+    sep,
+    ...fetchItems(),
     sep,
     ...openItems(null, null, true),
   ];

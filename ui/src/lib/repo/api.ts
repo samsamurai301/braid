@@ -14,8 +14,10 @@ import type {
   Conflict,
   Diff,
   DiffQuery,
+  FetchedAll,
   Flow,
   Forge,
+  GitSettings,
   History,
   IgnoreTemplate,
   Lfs,
@@ -259,6 +261,27 @@ export function clone(body: { url: string; into: string; name?: string; ws?: str
     method: 'POST',
     headers: { 'content-type': 'application/json', ...as(activity) },
     body: JSON.stringify(body),
+  });
+}
+
+/** Fetches every repo of a workspace, a few at a time. */
+export function fetchAll(ws: string, prune: boolean, activity?: string): Promise<FetchedAll> {
+  return api<FetchedAll>('/v1/fetch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...as(activity) },
+    body: JSON.stringify({ ws, prune }),
+  });
+}
+
+export function gitSettings(): Promise<GitSettings> {
+  return api<GitSettings>('/v1/settings/git');
+}
+
+export function setGitSettings(to: GitSettings): Promise<GitSettings> {
+  return api<GitSettings>('/v1/settings/git', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(to),
   });
 }
 

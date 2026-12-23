@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as act from '../src/lib/repo/actions.ts';
 import { actionList } from '../src/lib/repo/actions.ts';
-import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu, stashMenu, tagMenu } from '../src/lib/repo/menus.ts';
+import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu, remotesMenu, stashMenu, tagMenu, toolbarMore } from '../src/lib/repo/menus.ts';
 import { pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../src/lib/repo/pick.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
@@ -335,6 +335,64 @@ describe('a stash’s menu', () => {
   });
 });
 
+describe('fetching every repo', () => {
+  const answer = (over: object) => ({ body: { ok: true, activity: 'a1', fetched: ['web', 'api'], failed: [], without_remotes: [], ...over } });
+
+  it('says how many it fetched, and how many have no remote', async () => {
+    client.show();
+    client.on('/v1/fetch', answer({ without_remotes: ['docs'] }));
+    client.pick(toolbarMore(), 'Fetch all repos');
+    await vi.waitFor(() => expect(repo.notice).toBe('Fetched 2 repos. 1 repo has no remote.'));
+    expect(client.sent).toEqual([{ path: '/v1/fetch', body: { ws: 'ws', prune: true } }]);
+    expect(client.activities[0]).toBeTruthy();
+  });
+
+  it('names the ones that failed', async () => {
+    client.show();
+    client.on('/v1/fetch', answer({ ok: false, failed: [{ repo: 'docs', error: 'Git can’t reach the remote.' }] }));
+    client.pick(remotesMenu(), 'Fetch all repos');
+    await vi.waitFor(() => expect(repo.problem?.message).toBe('Fetched 2 of 3 repos. docs failed: Git can’t reach the remote.'));
+    expect(repo.notice).toBeNull();
+  });
+});
+
+describe('fetching in the background', () => {
+  it('is off until someone picks how often', async () => {
+    client.show();
+    client.on('/v1/settings/git', (body) => ({ body: { fetch_every: body.fetch_every ?? null } }));
+    client.pick(remotesMenu(), 'Fetch in the background…');
+    await vi.waitFor(() => expect(repo.dialog).not.toBeNull());
+    expect(client.field('every')).toMatchObject({ value: '0' });
+    expect(client.words()).toBe('Braid contacts your remotes only when you ask it to.');
+    expect(client.words({ every: '15' })).toContain('every repo in all your workspaces');
+    expect(client.button({ every: '15' })).toBe('Fetch every 15 minutes');
+    await client.submit({ every: '15' });
+    expect(client.sent).toEqual([{ path: '/v1/settings/git', body: { fetch_every: 15 } }]);
+    expect(repo.notice).toBe('Braid fetches every repo every 15 minutes now.');
+  });
+
+  it('keeps a time set by hand among the choices, and turns off', async () => {
+    client.show();
+    client.on('/v1/settings/git', (body) => ({ body: { fetch_every: 'fetch_every' in body ? body.fetch_every : 45 } }));
+    client.pick(remotesMenu(), 'Fetch in the background…');
+    await vi.waitFor(() => expect(repo.dialog).not.toBeNull());
+    const every = client.field('every');
+    expect(every).toMatchObject({ value: '45' });
+    expect(every?.kind === 'select' && every.options.map((o) => o.label)).toEqual(['Never', 'Every 5 minutes', 'Every 15 minutes', 'Every 30 minutes', 'Every 45 minutes', 'Every hour']);
+    await client.submit({ every: '0' });
+    expect(client.sent).toEqual([{ path: '/v1/settings/git', body: { fetch_every: null } }]);
+    expect(repo.notice).toBe('Braid doesn’t fetch in the background now.');
+  });
+
+  it('says why when the settings file can’t be read', async () => {
+    client.show();
+    client.on('/v1/settings/git', { status: 422, body: { error: '/h/settings.toml is not valid: expected `]`' } });
+    client.pick(remotesMenu(), 'Fetch in the background…');
+    await vi.waitFor(() => expect(repo.problem?.message).toBe('/h/settings.toml is not valid: expected `]`'));
+    expect(repo.dialog).toBeNull();
+  });
+});
+
 describe('a tag’s menu', () => {
   it('opens its details', () => {
     client.show();
@@ -365,7 +423,7 @@ describe('a worktree of a branch that exists', () => {
     client.pick(branchMenu(here), 'Check out as a worktree…');
     expect(client.words()).toContain('feat/login is checked out in web.worktrees/feat-login.');
     await client.submit();
-    expect(client.sent).toEqual([{ path: '/v1/worktrees', body: { ws: null, repo: 'web', name: 'feat-login', from: null, branch: 'feat/login' } }]);
+    expect(client.sent).toEqual([{ path: '/v1/worktrees', body: { ws: 'ws', repo: 'web', name: 'feat-login', from: null, branch: 'feat/login' } }]);
     expect(app.repoWt).toBe('/w/web.worktrees/feat-login');
     const rb = remote('origin', ['topic']).branches[0] as RemoteBranch;
     client.pick(remoteBranchMenu(rb), 'Check out as a worktree…');
