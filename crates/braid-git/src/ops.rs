@@ -815,7 +815,7 @@ impl Repo {
 
     /// Sorts commits so every ancestor comes before its descendants, by
     /// date where they aren't related; `newest_first` reverses it.
-    fn in_order(&self, shas: &[String], newest_first: bool) -> Result<Vec<String>> {
+    pub(crate) fn in_order(&self, shas: &[String], newest_first: bool) -> Result<Vec<String>> {
         const MAX: usize = 200;
         if shas.len() > MAX {
             return Err(Error::Invalid(format!(

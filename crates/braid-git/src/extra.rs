@@ -1,5 +1,5 @@
-//! The rest of G6: statistics, line history, stale branches, conflict
-//! prediction with `git merge-tree`, stash rename and external tools.
+//! The rest of G6: statistics, line history, stale branches, stash rename
+//! and external tools.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -48,14 +48,6 @@ pub struct Stale {
     pub merged: Vec<String>,
     /// Their upstream is gone, merged or not.
     pub gone: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Prediction {
-    /// This git can predict (`merge-tree --write-tree`, git 2.38 or later).
-    pub supported: bool,
-    pub clean: bool,
-    pub conflicts: Vec<String>,
 }
 
 impl Repo {
@@ -267,62 +259,6 @@ impl Repo {
             merged,
             gone,
         })
-    }
-
-    /// Whether merging `rev`, or cherry-picking or reverting it, would
-    /// conflict, worked out with `git merge-tree` without touching the
-    /// working tree, the index or any ref.
-    pub fn predict(&self, op: &str, rev: &str) -> Result<Prediction> {
-        let head = self.commit_sha("HEAD")?;
-        let sha = self.commit_sha(rev)?;
-        let mut args: Vec<String> = vec![
-            "merge-tree".into(),
-            "--write-tree".into(),
-            "--name-only".into(),
-            "--no-messages".into(),
-            "-z".into(),
-        ];
-        match op {
-            "merge" => args.extend([head, sha]),
-            "cherry-pick" | "revert" => {
-                let Some(parent) = self.resolve(&format!("{sha}^1"))? else {
-                    return Ok(Prediction {
-                        supported: true,
-                        clean: true,
-                        conflicts: Vec::new(),
-                    });
-                };
-                let (base, theirs) = if op == "cherry-pick" {
-                    (parent, sha)
-                } else {
-                    (sha, parent)
-                };
-                args.push(format!("--merge-base={base}"));
-                args.extend([head, theirs]);
-            }
-            _ => return Err(Error::Invalid(format!("Braid can't predict a {op}."))),
-        }
-        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = self.exec(&argv, Exec::default())?;
-        match out.code {
-            0 | 1 => {
-                let mut fields = split_z(&out.stdout).into_iter();
-                let _tree = fields.next();
-                let mut conflicts: Vec<String> = fields.collect();
-                conflicts.dedup();
-                Ok(Prediction {
-                    supported: true,
-                    clean: out.code == 0,
-                    conflicts,
-                })
-            }
-            // An older git without --write-tree or --merge-base.
-            _ => Ok(Prediction {
-                supported: false,
-                clean: false,
-                conflicts: Vec::new(),
-            }),
-        }
     }
 
     /// Gives a stash entry a new message; it becomes the newest entry. The

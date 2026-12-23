@@ -29,7 +29,7 @@ Missing:
 - [x] **A16** Check out a remote branch as a worktree: the menu item is dead, and the lifecycle can't start from an existing branch. (tests: `a_remote_branch_gets_a_worktree_on_a_local_branch_that_tracks_it`, `a_branch_that_exists_is_checked_out_and_stays_when_the_worktree_goes`, `a_branch_that_exists_gets_a_worktree`, `an_existing_branch_is_checked_out_from_the_cli`; UI: "a worktree of a branch that exists")
 - [x] **A17** Rebase from the root. (test: `a_rebase_can_start_from_the_first_commit`; UI: "asks for the commit it lands on, or the first commit when there is none", "edits from any commit on, the first one too")
 - [x] **A18** Keyboard equivalent of every drag: merge into, rebase onto and fast-forward another branch, with the source filled in. (UI: "every drag, by key" (3 tests))
-- [ ] **A19** Conflict warning before a rebase, before several cherry-picks, and with the chosen mainline.
+- [x] **A19** Conflict warning before a rebase, before several cherry-picks, and with the chosen mainline. (tests: `a_series_is_foreseen_as_git_replays_it` (each prediction checked against what git then does), `conflicts_are_foreseen_before_a_rebase_or_several_picks`; UI: "the conflict warning" (2 tests), "is foreseen in its own order, without the dropped commits")
 - [ ] **A20** Tag details: tagger, date, message and signature. Version sort puts `v1.0.0-rc1` before `v1.0.0`.
 - [ ] **A21** Compare a stash with local changes. Stash and reapply around a checkout.
 - [ ] **A22** Background fetch: opt-in, off by default, with an interval, for every repo of the workspace; and "Fetch all repos".

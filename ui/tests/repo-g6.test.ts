@@ -72,14 +72,25 @@ describe('clean up branches', () => {
 });
 
 describe('conflict prediction', () => {
+  const clean = { supported: true, clean: true, conflicts: [], at: null, total: 0, checked: 0 };
+
   it('names the branches and the files', () => {
-    expect(predictionText('merge', 'feat/x', 'main', { supported: true, clean: false, conflicts: ['a.ts', 'b.ts'] })).toEqual({
+    expect(predictionText('merge', 'feat/x', 'main', { ...clean, clean: false, conflicts: ['a.ts', 'b.ts'] })).toEqual({
       text: 'Merging feat/x into main will conflict in 2 files: a.ts, b.ts.',
       tone: 'warn',
     });
-    expect(predictionText('merge', 'x', 'main', { supported: true, clean: true, conflicts: [] }).text).toBe('No conflicts expected.');
-    expect(predictionText('merge', 'x', 'main', { supported: false, clean: false, conflicts: [] }).text).toBe('');
-    const many = predictionText('cherry-pick', 'a'.repeat(40), 'main', { supported: true, clean: false, conflicts: ['1', '2', '3', '4', '5', '6'] });
+    expect(predictionText('merge', 'x', 'main', clean).text).toBe('No conflicts expected.');
+    expect(predictionText('merge', 'x', 'main', { ...clean, supported: false, clean: false }).text).toBe('');
+    const many = predictionText('cherry-pick', 'a'.repeat(40), 'main', { ...clean, clean: false, conflicts: ['1', '2', '3', '4', '5', '6'], total: 1, checked: 1 });
     expect(many.text).toBe('Cherry-picking aaaaaaa onto main will conflict in 6 files: 1, 2, 3, 4, and 2 more.');
+  });
+
+  it('names the commit a series stops at, and how far it looked', () => {
+    const stop = { ...clean, clean: false, conflicts: ['a.ts'], at: { sha: 'b'.repeat(40), subject: 'Fix cart', step: 2 }, total: 5, checked: 2 };
+    expect(predictionText('rebase', 'main', 'feat', stop).text).toBe('Rebasing feat onto main will stop at bbbbbbb “Fix cart”, commit 2 of 5, with conflicts in 1 file: a.ts.');
+    expect(predictionText('rebase', null, 'main', stop).text).toContain('Rebasing main from the first commit will stop at');
+    expect(predictionText('cherry-pick', '5 commits', 'main', stop).text).toContain('Cherry-picking 5 commits onto main will stop at');
+    expect(predictionText('rebase', 'main', 'feat', { ...clean, total: 340, checked: 100 }).text).toBe('No conflicts expected in the first 100 of 340 commits.');
+    expect(predictionText('rebase', 'main', 'feat', clean)).toEqual({ text: 'feat has no commits of its own to replay.', tone: undefined });
   });
 });

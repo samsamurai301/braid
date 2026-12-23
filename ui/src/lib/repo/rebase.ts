@@ -1,7 +1,7 @@
 // Interactive rebase plans: the person reorders commits and picks an action
 // for each; braidd turns the steps into git's own todo list.
 
-import type { Branch, LogCommit, RebasePlan, Step, StepAction } from './types.ts';
+import type { Branch, LogCommit, PredictAsk, RebasePlan, Step, StepAction } from './types.ts';
 
 export interface PlanRow {
   sha: string;
@@ -128,6 +128,12 @@ export function planBody(onto: string | null, rows: PlanRow[], autostash: boolea
     autostash,
     update_refs: moveBranches && rows.some((r) => r.branches.length > 0),
   };
+}
+
+/** The plan as a question for the conflict prediction: every commit it
+ * keeps, folded ones included, in its order. */
+export function foreseen(onto: string | null, rows: PlanRow[]): PredictAsk {
+  return { op: 'rebase', rev: onto, revs: rows.filter((r) => r.action !== 'drop').map((r) => r.sha) };
 }
 
 /** Whether the rebase would do anything: the plan changes a commit, or the

@@ -518,10 +518,25 @@ export interface Stale {
   gone: string[];
 }
 
+/** What to foresee: `rev` is what's merged, picked or reverted, or what a
+ * rebase lands on (none: from the first commit); `revs` several commits, or
+ * the ones a rebase plan keeps, in its order. */
+export interface PredictAsk {
+  op: 'merge' | 'rebase' | 'cherry-pick' | 'revert';
+  rev?: string | null;
+  revs?: string[];
+  mainline?: number | null;
+}
+
 export interface Prediction {
   supported: boolean;
   clean: boolean;
   conflicts: string[];
+  /** The commit a series stops at, counted from 1. */
+  at: { sha: string; subject: string; step: number } | null;
+  /** The commits replayed (0 for a merge), and how many were tried. */
+  total: number;
+  checked: number;
 }
 
 export interface PullRequest {

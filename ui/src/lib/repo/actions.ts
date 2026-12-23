@@ -672,7 +672,7 @@ export function merge(rev?: string): void {
         ],
       },
       { kind: 'textarea', id: 'message', label: 'Message', value: '', rows: 2, help: 'Leave empty for git’s own message.' },
-      { kind: 'note', id: 'predict', text: (v) => predictor.note('merge', s(v, 'rev'), into), tone: () => predictor.tone },
+      { kind: 'note', id: 'predict', text: (v) => foresee('merge', s(v, 'rev').trim(), into), tone: () => predictor.tone },
     ],
     submit: (v) => `Merge ${s(v, 'rev') || '…'} into ${into}`,
     run: async (v) => {
@@ -699,8 +699,12 @@ export function merge(rev?: string): void {
   });
 }
 
+/** The note's words for one revision, or nothing until there is one. */
+const foresee = (op: 'merge' | 'rebase', rev: string, into: string): string => predictor.note(rev ? { op, rev } : null, rev, into);
+
 export function rebaseOnto(onto?: string): void {
   const branch = current();
+  predictor.reset();
   repo.ask({
     title: `Rebase ${branch}`,
     fields: [
@@ -708,6 +712,7 @@ export function rebaseOnto(onto?: string): void {
       { kind: 'check', id: 'interactive', label: 'Choose what happens to each commit first', value: false },
       { kind: 'check', id: 'autostash', label: 'Stash local changes first and reapply them', value: true },
       { kind: 'check', id: 'update_refs', label: 'Move branches that point into the rebased commits too', value: false },
+      { kind: 'note', id: 'predict', text: (v) => foresee('rebase', s(v, 'onto').trim(), branch), tone: () => predictor.tone },
     ],
     submit: (v) => (b(v, 'interactive') ? 'Plan the rebase' : `Rebase ${branch} onto ${s(v, 'onto') || '…'}`),
     run: async (v) => {
@@ -750,13 +755,16 @@ function mainlineField(commits: LogCommit[]): Field[] {
   ];
 }
 
-/** A conflict prediction for one commit; several are applied one after
- * another, which merge-tree can't foresee, so they get none. */
-function predictField(op: 'cherry-pick' | 'revert', shas: string[]): Field[] {
+/** Whether replaying these commits conflicts, with the side of the merges
+ * among them that's chosen. */
+function predictField(op: 'cherry-pick' | 'revert', shas: string[], what: string): Field {
   predictor.reset();
-  const only = shas.length === 1 ? shas[0] : undefined;
-  if (!only) return [];
-  return [{ kind: 'note', id: 'predict', text: () => predictor.note(op, only, current()), tone: () => predictor.tone }];
+  return {
+    kind: 'note',
+    id: 'predict',
+    text: (v) => predictor.note({ op, revs: shas, mainline: s(v, 'mainline') ? Number(s(v, 'mainline')) : null }, what, current()),
+    tone: () => predictor.tone,
+  };
 }
 
 /** Commits oldest first (lowest in the list first), as git applies them. */
@@ -780,7 +788,7 @@ export function cherryPick(picked: string[]): void {
       ...mainlineField(commits),
       { kind: 'check', id: 'x', label: 'Note the original commit in the message (-x)', value: false },
       { kind: 'check', id: 'no_commit', label: 'Apply the changes without committing', value: false },
-      ...predictField('cherry-pick', shas),
+      predictField('cherry-pick', shas, what),
     ],
     submit: () => `Cherry-pick ${what} onto ${current()}`,
     run: async (v) => {
@@ -804,7 +812,7 @@ export function revert(picked: string[]): void {
     fields: [
       ...mainlineField(commits),
       { kind: 'check', id: 'no_commit', label: 'Undo the changes without committing', value: false },
-      ...predictField('revert', shas),
+      predictField('revert', shas, what),
     ],
     submit: () => `Revert ${what}`,
     run: async (v) => {

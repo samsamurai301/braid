@@ -3,10 +3,13 @@
   // applies them. Reorder with Alt and the arrows or by dragging, set an
   // action per commit with its letter, write new messages, and see what the
   // branch will look like before anything runs.
+  import Check from '@lucide/svelte/icons/check';
   import GripVertical from '@lucide/svelte/icons/grip-vertical';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { tick } from 'svelte';
   import { failure } from '../api.ts';
-  import { ACTIONS, actionForKey, initialRows, move, planBody, preview, problems, setAction, setMessage, worthwhile, type PlanRow } from '../rebase.ts';
+  import { predictor } from '../predict.svelte.ts';
+  import { ACTIONS, actionForKey, foreseen, initialRows, move, planBody, preview, problems, setAction, setMessage, worthwhile, type PlanRow } from '../rebase.ts';
   import { repo } from '../store.svelte.ts';
   import { plural, short } from '../text.ts';
 
@@ -41,6 +44,7 @@
       if (dialog && !dialog.open) dialog.showModal();
     });
     if (!api) return;
+    predictor.reset();
     loading = true;
     error = null;
     api
@@ -217,6 +221,17 @@
         </aside>
       </div>
       {#each issues as why (why)}<p class="msg err" role="alert">{why}</p>{/each}
+      {@const expected = predictor.note(ready ? foreseen(ontoSha || onto, rows) : null, onto ? label : null, branch)}
+      {#if expected}
+        <p class="msg expect" class:warn={predictor.tone === 'warn'} role="status">
+          {#if predictor.tone === 'warn'}<TriangleAlert size={16} strokeWidth={1.5} aria-hidden="true" />{:else if predictor.tone === 'ok'}<Check
+              size={16}
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />{/if}
+          <span>{expected}</span>
+        </p>
+      {/if}
     {/if}
     {#if repo.problem}<p class="msg err" role="alert">{repo.problem.message}</p>{/if}
     </div>
@@ -403,5 +418,18 @@
   }
   .err {
     color: var(--crit);
+  }
+  .expect {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    color: var(--ink);
+  }
+  .expect.warn {
+    color: var(--warn);
+  }
+  .expect :global(svg) {
+    flex: none;
+    margin-top: 2px;
   }
 </style>

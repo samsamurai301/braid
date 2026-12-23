@@ -778,3 +778,38 @@ async fn a_rebase_can_start_from_the_first_commit() {
     d.undo("Rebase main from the first commit").await;
     assert_eq!(d.tip("main"), before);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflicts_are_foreseen_before_a_rebase_or_several_picks() {
+    let d = Daemon::start().await;
+    d.git(&["switch", "-qc", "feat"]);
+    let one = d.commit("one.ts", "one", "one");
+    let two = d.commit("src/cart.ts", "feat", "two");
+    d.git(&["switch", "-q", "main"]);
+    d.commit("src/cart.ts", "main", "main moved");
+    let before = (d.dirt(), d.git(&["for-each-ref"]));
+    let picks = d
+        .get(&format!("predict?op=cherry-pick&revs={two},{one}"))
+        .await;
+    let stop = json!({ "sha": two, "subject": "two", "step": 2 });
+    assert_eq!(
+        (&picks["at"], &picks["total"]),
+        (&stop, &json!(2)),
+        "{picks}"
+    );
+    assert_eq!(picks["conflicts"], json!(["src/cart.ts"]));
+    d.git(&["switch", "-q", "feat"]);
+    let rebase = d.get("predict?op=rebase&rev=main").await;
+    assert_eq!(rebase["at"], stop);
+    let plan = d
+        .get(&format!("predict?op=rebase&rev=main&revs={one}"))
+        .await;
+    assert_eq!(plan["clean"], true, "{plan}");
+    let all = d.get("predict?op=rebase").await;
+    assert_eq!((&all["clean"], &all["total"]), (&json!(true), &json!(4)));
+    assert_eq!(
+        (d.dirt(), d.git(&["for-each-ref"])),
+        before,
+        "nothing moved"
+    );
+}

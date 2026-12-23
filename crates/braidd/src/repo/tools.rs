@@ -11,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use braid_git::Repo;
 use braid_git::flow::FlowSetup;
 use braid_git::ops::Outcome;
+use braid_git::predict::Ask;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -272,7 +273,11 @@ pub async fn stale(
 pub struct PredictIn {
     wt: Option<String>,
     op: String,
-    rev: String,
+    /// None for several commits, and for a rebase from the first one.
+    rev: Option<String>,
+    /// SHAs with commas between them.
+    revs: Option<String>,
+    mainline: Option<u32>,
 }
 
 pub async fn predict(
@@ -281,7 +286,23 @@ pub async fn predict(
     Query(p): Query<PredictIn>,
 ) -> Response {
     let t = resolve!(app, ids, p.wt);
-    read(&t, move |r| r.predict(&p.op, &p.rev)).await
+    let revs: Vec<String> = p
+        .revs
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let rev = p.rev.filter(|r| !r.trim().is_empty());
+    read(&t, move |r| {
+        r.predict(&Ask {
+            op: &p.op,
+            rev: rev.as_deref(),
+            revs: &revs,
+            mainline: p.mainline,
+        })
+    })
+    .await
 }
 
 #[derive(Deserialize)]

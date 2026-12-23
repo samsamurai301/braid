@@ -715,8 +715,12 @@ interface Stats {
 // GET history?path=&lines=<start>,<end>&rev=   → History: the commits that changed those
 //   lines, counted in the file at rev (a commit, WORK, INDEX; default HEAD)
 // GET branches/stale?into=<branch>        → { into: string; merged: string[]; gone: string[] }
-// GET predict?op=merge|cherry-pick|revert&rev=<rev>
-//   → { supported: boolean; clean: boolean; conflicts: string[] }   (git merge-tree, no changes made)
+// GET predict?op=merge|rebase|cherry-pick|revert&rev=<rev>&revs=<sha>,<sha>&mainline=<n>
+//   rev: what's merged, picked or reverted, or what a rebase lands on (none: from the first
+//   commit). revs: several commits, or the ones a rebase plan keeps, in its order.
+//   → { supported, clean, conflicts: string[], at: { sha, subject, step } | null, total, checked }
+//   git merge-tree, one commit on the result of the one before, up to the first that conflicts
+//   (at) or 100 commits (checked < total). No ref, index or file changes.
 // POST stash/rename { index, message }
 // POST /v1/init { path, ws? } → { ok, path, added }
 

@@ -22,6 +22,7 @@ import type {
   LfsLock,
   Log,
   LogQuery,
+  PredictAsk,
   Prediction,
   Problem,
   PullRequest,
@@ -172,8 +173,8 @@ export class RepoApi {
   stale(into: string): Promise<Stale> {
     return this.get('branches/stale', { into });
   }
-  predict(op: 'merge' | 'cherry-pick' | 'revert', rev: string): Promise<Prediction> {
-    return this.get('predict', { op, rev });
+  predict(ask: PredictAsk): Promise<Prediction> {
+    return this.get('predict', { op: ask.op, rev: ask.rev, revs: ask.revs?.join(','), mainline: ask.mainline });
   }
   prs(state: 'open' | 'closed' | 'merged' | 'all'): Promise<{ prs: PullRequest[] }> {
     return this.get('prs', { state });

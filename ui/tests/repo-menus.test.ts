@@ -1,6 +1,7 @@
 // What the Repository view's menus and dialogs offer, and what they send:
 // each test goes from the menu item to the request braidd gets.
 import { describe, expect, it, vi } from 'vitest';
+import * as act from '../src/lib/repo/actions.ts';
 import { actionList } from '../src/lib/repo/actions.ts';
 import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu } from '../src/lib/repo/menus.ts';
 import { pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../src/lib/repo/pick.ts';
@@ -201,6 +202,38 @@ describe('undo', () => {
     actionList().find((a) => a.label === 'Show what can be undone')?.run();
     expect(repo.panel).toEqual({ kind: 'undo' });
     expect(actionList().map((a) => a.label)).toContain('Undo the last git action');
+  });
+});
+
+describe('the conflict warning', () => {
+  const commit = (sha: string, parents: string[]) => ({ sha, parents, author: 'A', email: 'a@x', time: 0, subject: sha, refs: [], ai: false });
+  const clean = { supported: true, clean: true, conflicts: [], at: null, total: 2, checked: 2 };
+  const words = async (over = {}) => {
+    client.words(over);
+    await vi.waitFor(() => expect(client.words(over)).toMatch(/conflicts expected|will /));
+    return client.words(over);
+  };
+
+  it('is there before a rebase', async () => {
+    client.show({ state: { head: { ...state().head, branch: 'feat' } } });
+    client.on('predict', { body: { ...clean, clean: false, conflicts: ['a.ts'], at: { sha: 'b2b2b2b2', subject: 'Fix cart', step: 2 } } });
+    act.rebaseOnto('main');
+    expect(await words()).toBe('Rebasing feat onto main will stop at b2b2b2b “Fix cart”, commit 2 of 2, with conflicts in 1 file: a.ts.');
+    expect(client.asked.filter((u) => u.startsWith('predict'))).toEqual(['predict?op=rebase&rev=main']);
+  });
+
+  it('covers several commits, with the side of a merge that’s chosen', async () => {
+    const log = [commit('c3', ['b2', 'x9']), commit('b2', ['a1']), commit('a1', [])];
+    client.show({ log });
+    client.on('predict', { body: clean });
+    act.cherryPick(['c3', 'b2']);
+    expect(await words({ mainline: '2' })).toBe('No conflicts expected.');
+    act.revert(['b2']);
+    await words();
+    expect(client.asked.filter((u) => u.startsWith('predict')).map(decodeURIComponent)).toEqual([
+      'predict?op=cherry-pick&revs=b2,c3&mainline=2',
+      'predict?op=revert&revs=b2',
+    ]);
   });
 });
 
