@@ -99,6 +99,8 @@ pub fn attributed(repo: &Repo, commit: &str) -> Result<Vec<Attributed>> {
 struct Carried {
     git_ai_version: Option<String>,
     extra: Map<String, Value>,
+    /// The commits the rewrite replaced, the last one first.
+    replaces: Vec<String>,
 }
 
 impl Carried {
@@ -113,8 +115,12 @@ impl Carried {
     }
 }
 
-/// A source commit's attributed lines, and its Git AI note's metadata.
-fn read_source(repo: &Repo, commit: &str) -> Result<(Vec<Attributed>, Option<Metadata>)> {
+/// A source commit's attributed lines, its Git AI note's metadata, and the
+/// commits it replaced itself.
+fn read_source(
+    repo: &Repo,
+    commit: &str,
+) -> Result<(Vec<Attributed>, Option<Metadata>, Vec<String>)> {
     let (ai, braid) = read_notes(repo, commit)?;
     let braid = braid.unwrap_or_default();
     // Path → (lines, key, kind), as runs: a note's ranges are only walked
@@ -183,7 +189,7 @@ fn read_source(repo: &Repo, commit: &str) -> Result<(Vec<Attributed>, Option<Met
             }
         }
     }
-    Ok((out, ai.map(|l| l.meta)))
+    Ok((out, ai.map(|l| l.meta), braid.replaces))
 }
 
 #[derive(Clone, Debug)]
@@ -200,11 +206,17 @@ struct Claim {
     carried: bool,
 }
 
+/// A branch rebased daily for months is still one line per commit in its
+/// note; the oldest ones go first.
+const MAX_REPLACED: usize = 64;
+
 /// How to treat the source commits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sources {
-    /// They are what this commit was made from (rebase, amend, cherry-pick).
+    /// They are what this commit was made from, and stay (cherry-pick).
     Certain,
+    /// This commit takes their place (rebase, amend).
+    Replaced,
     /// They might be (a `reset` before the commit): use them only if this
     /// commit holds at least half of their AI lines that the newest of them
     /// still had.
@@ -242,7 +254,11 @@ pub(crate) fn seal_commit(
     let mut source_lines: Vec<Attributed> = Vec::new();
     let mut carried = Carried::default();
     for s in sources.iter().rev() {
-        let (lines, note) = read_source(repo, s)?;
+        let (lines, note, before) = read_source(repo, s)?;
+        if how == Sources::Replaced && *s != meta.sha {
+            carried.replaces.push(s.clone());
+            carried.replaces.extend(before);
+        }
         source_lines.extend(lines);
         if let Some(note) = note {
             carried.add(&note);
@@ -765,8 +781,9 @@ fn write_notes(
     // What's left is other tools'; those lines stay theirs.
     let others = log.clone();
 
+    let old_braid = old_braid.unwrap_or_default();
     let mut braid = BraidNote {
-        extra: old_braid.map(|b| b.extra).unwrap_or_default(),
+        extra: old_braid.extra,
         ..BraidNote::default()
     };
     let mut report = SealReport {
@@ -878,6 +895,19 @@ fn write_notes(
         }
         for (k, v) in &carried.extra {
             log.meta.extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+
+    // Only worth saying of a commit that has lines to count.
+    if !log.files.is_empty() || !braid.is_empty() {
+        for old in old_braid
+            .replaces
+            .into_iter()
+            .chain(carried.replaces.iter().cloned())
+        {
+            if old != sha && !braid.replaces.contains(&old) && braid.replaces.len() < MAX_REPLACED {
+                braid.replaces.push(old);
+            }
         }
     }
 

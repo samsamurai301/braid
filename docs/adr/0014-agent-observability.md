@@ -21,7 +21,8 @@ The plan, wire types and acceptance criteria are in `docs/plan/07-observability.
 
 ## Consequences
 
-- `events.db` gains `usage` and `commits` tables; the stream gains `overlaps` and `heat` frames.
+- `events.db` gains tables for usage and for dismissed overlaps; the stream gains `overlaps` and `heat` frames.
+- Which commits a session made is read back from the notes themselves, not from a second table that a rewrite could leave wrong.
 - Session file formats aren't documented by either vendor and may change. Each has a recorded fixture; an entry that doesn't parse is skipped, and usage shows as missing rather than wrong.
 - Prices go stale. The date is shown with every estimate, and updating them is one data file.
 - `CLAUDE.md`'s scope rule includes the O milestones.

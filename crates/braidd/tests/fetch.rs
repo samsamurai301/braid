@@ -132,9 +132,11 @@ async fn nothing_is_fetched_in_the_background_unless_asked() {
     assert!(!up_to_date(&api));
     assert!(activities(&d).await.is_empty());
 
+    let file = d.home.join("settings.toml");
+    std::fs::write(&file, "# mine\nusage = false\n").unwrap();
     assert_eq!(every(&d, json!(15)).await, 15);
-    let text = std::fs::read_to_string(d.home.join("settings.toml")).unwrap();
-    assert_eq!(text, "[git]\nfetch_every_minutes = 15\n");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text, "# mine\nusage = false\nfetch_every_minutes = 15\n");
     for _ in 0..400 {
         if up_to_date(&api) && up_to_date(&docs) {
             break;
@@ -192,11 +194,7 @@ async fn the_background_makes_way_for_the_persons_own_fetch() {
     let id = id.as_str().unwrap();
     let hang = "touch asked; sleep 30; git-upload-pack";
     git(&api, &["config", "remote.origin.uploadpack", hang]);
-    std::fs::write(
-        d.home.join("settings.toml"),
-        "[git]\nfetch_every_minutes = 15\n",
-    )
-    .unwrap();
+    std::fs::write(d.home.join("settings.toml"), "fetch_every_minutes = 15\n").unwrap();
     let app = d.app.clone();
     let quiet = tokio::spawn(async move { background_round(&app).await });
     let running = d.wait_for(&format!("fetch-{id}"), "running").await;
@@ -244,11 +242,7 @@ async fn the_background_never_asks_for_a_password() {
         git(&api, &["remote", "set-url", "origin", url]);
     })
     .await;
-    std::fs::write(
-        d.home.join("settings.toml"),
-        "[git]\nfetch_every_minutes = 15\n",
-    )
-    .unwrap();
+    std::fs::write(d.home.join("settings.toml"), "fetch_every_minutes = 15\n").unwrap();
     assert_eq!(background_round(&d.app).await, 1);
     let args = said("ssh", "args");
     assert!(args.contains("BatchMode=yes"), "{args}");

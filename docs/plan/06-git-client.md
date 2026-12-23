@@ -135,8 +135,8 @@ Status: **G1–G7** is the milestone that brings it; **Edge** marks where Braid 
 | Skip hooks; hook output shown | "Skip hooks" option; hook output in the activity | G2 |
 | Commit and push | One shortcut | G4 |
 | Warning on committing in detached HEAD, on amending a pushed commit | Both warnings | G2 |
-| Add to .gitignore, template picker | Ignore file, folder, extension or pattern; Braid's own templates, adding only missing lines | G2, G6 |
-| Partial stash of selected files | Stash selected paths | G3 |
+| Add to .gitignore, template picker | Ignore file, folder, extension or any pattern, with what it matches shown first; Braid's own templates, adding only missing lines | G2, G6 |
+| Partial stash of selected files | Stash the picked files and nothing else, staged and new ones too | G3 |
 | Save changes as a patch, apply a patch | Patch save and apply, with a check first | G6 |
 | AI commit message (Claude Code, Codex, Cursor) | "Write message with" the person's agent CLI; shown for editing, never committed unseen | G7 |
 
@@ -253,16 +253,18 @@ Every repo route is `/v1/repos/{ws}/{repo}/…`, where `{ws}` is the workspace I
 | `GET refs` | Branches, remotes with their branches, tags, stashes, worktrees, submodules |
 | `GET log` | Commits with parents, ref labels and AI marks, plus graph rows; filters below |
 | `GET commit/{sha}` | Full details, changed files with line counts, signature, authorship summary |
-| `GET diff` | Structured diff for the working tree, the index, a commit, a range or a stash |
+| `GET diff` | Structured diff for the working tree, the index, a commit, a range, a revision against the files on disk, or a stash |
+| `GET compare` | Two revisions (`from`, `to`) resolved, and how many commits each has that the other doesn't |
 | `GET blob` | Raw bytes of a file at a revision, in the index or on disk (images, binaries) |
 | `GET blame` | Lines with commit, author, time, authorship kind, grade and agent |
 | `GET history` | Commits touching a path, following renames |
 | `GET reflog` | Reflog entries of HEAD or a branch |
 | `GET conflict` | Base, ours, theirs and the current result for one conflicted file |
 | `GET rebase/plan` | Commits an interactive rebase onto a revision would replay |
-| `GET patch` | A patch for a commit, a range or the working tree |
+| `GET map` | How many lines a `diff` changes in each region of the map, for the Changes lens; `from=branch&sha=<ref>` takes what a branch changed since it left the default one |
+| `GET patch` | Any `diff` as patch text: `from` and its companions, `paths` a JSON list; one commit comes as `git am` takes it |
 
-`log` takes `limit` (default 500, at most 5,000), `order` (`topo` or `date`), `scope` (`all`, `head` or `refs` with `refs=a,b`), `first_parent`, `reflog`, and the search filters `q` (message, case-insensitive; a hex string of 4 or more also matches SHA prefixes), `author`, `path` and `content` (commits whose diff adds or removes text matching it, `-G`).
+`log` takes `limit` (default 500, at most 5,000), `order` (`topo` or `date`), `scope` (`all`, `head` or `refs` with `refs=<full names separated by spaces>`), `hide` (refs left out of `all`, written the same way; `refs/remotes/origin/*` hides a whole remote, `refs/stash` the stashes, which are otherwise one row each, labelled `stash@{n}`), `first_parent`, `reflog`, and the search filters `q` (message, case-insensitive; a SHA prefix of 4 or more brings back the whole history around its commit instead, named in `found`), `author`, `path` and `content` (commits whose diff adds or removes text matching it, `-G`).
 
 ### Writes
 
@@ -294,7 +296,7 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `rebase` | `{ onto, steps?: Step[], autostash?, update_refs?, autosquash? }` |
 | `cherry-pick`, `revert` | `{ shas, x?, mainline?, no_commit? }` |
 | `reset`, `reset-file` | `{ to, mode: 'soft'|'mixed'|'hard' }`, `{ path, rev }` |
-| `stash/push`, `stash/apply`, `stash/drop` | `{ message?, paths?, untracked?, keep_index? }`, `{ index, pop?, reinstate_index? }`, `{ indexes, shas? }` (with `shas`, refused when an index names another stash by now) |
+| `stash/push`, `stash/apply`, `stash/drop` | `{ message?, paths?, untracked?, keep_index? }` (with `paths`, those files' changes only, new files included), `{ index, pop?, reinstate_index? }`, `{ indexes, shas? }` (with `shas`, refused when an index names another stash by now) |
 | `op` | `{ action: 'continue'|'skip'|'abort', message? }` |
 | `resolve` | `{ path, take?: 'ours'|'theirs', content?: string, delete?: bool }` |
 | `remote/add`, `remote/edit`, `remote/remove`, `remote/delete-branch` | `{ name, url }`, `{ name, new_name?, url?, push_url? }`, `{ name }`, `{ remote, names }` (all or none, refused when one changed since the last fetch) |
@@ -304,7 +306,9 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `bisect` | `{ action: 'start'|'good'|'bad'|'skip'|'reset', rev? }` |
 | `ignore` | `{ pattern, where: 'gitignore'|'exclude' }` |
 | `undo` | `{ id }` |
-| `submodule`, `patch/apply` | `{ action, paths? }`, `{ patch, check?, index? }` (G6) |
+| `submodule` | `{ action, paths? }` (G6) |
+| `patch/save` | `{ from, sha?, base?, index?, parent?, paths, to }`: writes a new `.patch` or `.diff` file, never over one (G6) |
+| `patch/check`, `patch/apply` | `{ patch }`, or `{ base64 }` when it isn't UTF-8. The check answers `PatchCheck`; applying changes files on disk only and can be undone (G6) |
 
 Workspace level: `POST /v1/clone { url, into, name? }` and `POST /v1/init { path }` (G4, G6); `GET /v1/activity?ws=` and `POST /v1/activity/{id}/cancel`; `POST /v1/fetch { ws, prune? }` fetches every repo of a workspace, four at a time, as one activity, and answers `{ ok, activity, fetched: string[], failed: { repo, error }[], without_remotes: string[] }`; `GET` and `POST /v1/settings/git { fetch_every: number|null }`, the minutes between background fetches.
 
@@ -359,7 +363,7 @@ Network commands run only when the person asks, or on the opt-in background fetc
 ### Safety
 
 - **Confirmations** for anything that loses work: discard, hard reset, force push, branch deletion of unmerged work, dropping stashes, aborting an operation. The confirmation says what will be lost in numbers ("Discard 14 changed lines in `cart.ts`?").
-- **Background fetch** is off until the person turns it on ("Fetch in the background…", or `fetch_every_minutes` under `[git]` in `~/.braid/settings.toml`). It then fetches every repo of every workspace whose turn it is. It never asks for a password (`BatchMode` for ssh, no askpass), never touches branches, files or `FETCH_HEAD`, stops after five minutes, and makes way for the person's own fetch, pull or push. Each repo keeps one entry in the activity panel for it.
+- **Background fetch** is off until the person turns it on ("Fetch in the background…", or `fetch_every_minutes` in `~/.braid/settings.toml`). It then fetches every repo of every workspace whose turn it is. It never asks for a password (`BatchMode` for ssh, no askpass), never touches branches, files or `FETCH_HEAD`, stops after five minutes, and makes way for the person's own fetch, pull or push. Each repo keeps one entry in the activity panel for it.
 - **Undo log**: before a write that moves refs or discards changes, the daemon records the old values (and blobs for discarded content) under `~/.braid/undo/`. Undo puts them back if nothing has moved since; otherwise it says what changed and does nothing. A write that changes files without moving a branch (a stash, a squash merge, a patch) records the whole working copy as trees: the files, the index and new files. Staging, remotes and anything that happens on a remote record nothing.
 - **One writer per repo**: writes wait for the repo's lock, so two clicks can't race git's own index lock.
 - **No surprise network**: listed above.
@@ -538,7 +542,7 @@ interface Tag { name: string; sha: string; annotated: boolean; message: string |
 interface Stash { index: number; sha: string; message: string; time: number }
 interface WorktreeRef { path: string; branch: string | null; sha: string | null; main: boolean; current: boolean; locked: boolean; prunable: boolean }
 interface Submodule { path: string; sha: string | null; state: 'ok' | 'modified' | 'uninitialized' | 'conflict' }
-interface Refs { head: string | null; branches: Branch[]; remotes: Remote[]; tags: Tag[]; stashes: Stash[]; worktrees: WorktreeRef[]; submodules: Submodule[] }
+interface Refs { head: string | null; default_branch: string | null; branches: Branch[]; remotes: Remote[]; tags: Tag[]; stashes: Stash[]; worktrees: WorktreeRef[]; submodules: Submodule[] }
 
 // GET log
 interface RefLabel { kind: 'head' | 'branch' | 'remote' | 'tag' | 'stash'; name: string; current: boolean }
@@ -553,33 +557,56 @@ interface LogCommit {
 // 1 = into the node (top of from_lane to the node), 2 = out of the node (node to bottom of to_lane).
 type Line = [0 | 1 | 2, number, number, number];
 interface GraphRow { lane: number; color: number; lines: Line[] }
-interface Log { commits: LogCommit[]; graph: GraphRow[] | null; width: number; more: boolean }
+interface Log {
+  commits: LogCommit[]; graph: GraphRow[] | null; width: number; more: boolean;
+  skip: number;                       // newer commits left out above the first one listed
+  found: string | null;               // the commit `at` or a SHA in `q` named, always in the list
+  push: string[]; pull: string[];     // listed commits only HEAD has, and only its upstream has
+}
 
-// GET commit/{sha}
+// GET commit/{sha}?parent=   files are the changes against the parent'th parent (default 1)
 interface ChangedFile { path: string; orig: string | null; status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T'; added: number | null; removed: number | null; binary: boolean }
 interface Signature { status: 'good' | 'bad' | 'unknown' | 'expired' | 'revoked' | 'error' | 'none'; signer: string | null; key: string | null }
-interface AiSummary { ai_lines: number; agents: string[]; sessions: number }
+// Lines the commit adds, by who wrote them. grade: the weakest evidence behind a claim, null without one.
+interface CommitAuthorship { ai: number; mixed: number; human: number; unknown: number; agents: string[]; people: string[]; sessions: number; grade: Grade | null }
 interface CommitDetail {
   sha: string; parents: string[]; children: string[];
   author: string; email: string; time: number;
   committer: string; committer_email: string; commit_time: number;
   subject: string; body: string; refs: RefLabel[];
-  files: ChangedFile[]; signature: Signature; ai: AiSummary | null;
+  files: ChangedFile[]; signature: Signature; authorship: CommitAuthorship | null;
 }
 
-// GET diff?from=work|index|commit|range|stash|stash-work&path=&sha=&base=&index=&parent=&ws=none|all|change|eol&context=3
+// GET map?from=&sha=&base=&index=&parent= → OnMap   (`from` as for diff, or `branch` with its ref in `sha`)
+interface OnMap {
+  nodes: [string, number, number][];  // node, lines changed, files changed; containers summed up to the workspace
+  lines: number; files: number;
+  gone: string[]; gone_count: number; // changed files not on the map now, counted in the nearest folder; at most 50 named
+  against: string | null;             // for a branch: the default branch it is measured from
+}
+
+// GET compare?from=&to= → { from: string; to: string; only_from: number; only_to: number }   (SHAs, commit counts)
+// GET diff?from=tree&base=: base against the files on disk, staged or not, new files included.
+// GET diff?from=work|index|commit|range|tree|stash|stash-work&path=&orig=&sha=&base=&index=&parent=&ws=none|all|change|eol&context=3
 //   work: index → working tree (untracked files diff against nothing)
 //   index: HEAD → index
 //   commit: sha's parent (parent=N, default 1) → sha
 //   range: base → sha
 //   stash: stash@{index}'s base → stash@{index}
-//   stash-work: the files stash@{index} changed, as it has them → on disk (path is ignored)
+//   stash-work: the files stash@{index} changed, as it has them → on disk
+//   orig: a renamed file's old path; without it git sees only a new file at `path`
 interface DiffLine { k: ' ' | '+' | '-' | '\\'; o: number | null; n: number | null; t: string }
 interface Hunk { header: string; old_start: number; old_lines: number; new_start: number; new_lines: number; lines: DiffLine[] }
+interface SubmoduleCommit { sha: string; subject: string; author: string; time: number }
+// added: the commits the move brings in; removed: those it leaves behind; at most 100 each, else `more`.
+// missing: this clone hasn't both commits. dirty: uncommitted changes inside it.
+interface SubmoduleMove { old: string | null; new: string | null; added: SubmoduleCommit[]; removed: SubmoduleCommit[]; more: boolean; missing: boolean; dirty: boolean }
 interface DiffFile {
   path: string; orig: string | null; status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T';
   binary: boolean; image: boolean;
   old_mode: string | null; new_mode: string | null;
+  old_size: number | null; new_size: number | null;   // bytes, for binary files
+  submodule: SubmoduleMove | null;
   hunks: Hunk[];
   truncated: boolean;                 // over 5,000 lines: ask again with full=1
   key: string;                        // hash of this file's diff text, for `lines`
@@ -626,7 +653,8 @@ interface Step { sha: string; action: StepAction; message?: string }
 // GET /v1/activity?ws=     and stream frame { t: 'activity', ws, activity }
 interface Activity {
   id: string; ws: string; repo: string; title: string;
-  command: string;                    // the git command line, for the activity panel
+  command: string;                    // the commands that ran, one a line, passwords in URLs hidden
+  can_cancel: boolean;                // removing a worktree runs to its end, a clone can be stopped
   state: 'running' | 'ok' | 'failed' | 'cancelled';
   started: number; ended: number | null;   // Unix ms
   progress: number | null;            // 0..1 from git's progress lines
@@ -634,6 +662,16 @@ interface Activity {
 }
 
 // stream frame { t: 'repo', ws, repo }: refetch what you show for this repo.
+
+// GET /v1/repos/{ws}[?repo=<id>] → { repos: RepoBrief[] }: every repo of the workspace
+// (or one), read from git now, for the repo tabs.
+interface RepoBrief {
+  id: string; name: string;
+  branch: string | null; sha: string | null;
+  changed: number; conflicted: number;     // paths, new files included
+  ahead: number; behind: number;
+  error: string | null;
+}
 
 // GET /v1/repos/{ws}/{repo}/undo → the latest entries, newest first
 interface UndoEntry {
@@ -714,6 +752,21 @@ interface Stats {
 
 // --- G6: open in, external tools, line history, stale branches, conflict prediction ---
 // POST open { what: 'files' | 'terminal' | 'editor', path?: string, line?: number } → { ok, message }
+// GET editor → Editors; POST editor { editor: string | null } → Editors (one of `editors`, null: Braid picks)
+//   Order: `editor` in ~/.braid/settings.toml (a known one, or a command with {file} and {line} written there by
+//   hand), git's core.editor and $VISUAL when they name a graphical editor, then the first one installed.
+// GET message → MessageHelp, for the commit box
+interface MessageHelp {
+  template: { path: string; text: string; notes: string; problem: string | null } | null;   // commit.template; notes: its comment lines
+  recent: string[];                   // whole messages of past commits, newest first, no merges
+}
+interface PatchCheck {
+  files: { path: string; added: number | null; removed: number | null }[];   // null: binary
+  problem: string | null;             // git's words when it doesn't fit
+  here: boolean;                      // because its changes are here already
+}
+interface EditorUse { id: string | null; name: string; why: 'setting' | 'core.editor' | 'VISUAL' | 'installed' }
+interface Editors { setting: string | null; uses: EditorUse | null; automatic: EditorUse | null; problem: string | null; file: string; editors: { id: string; name: string; installed: boolean }[] }
 // POST external { kind: 'diff' | 'merge', path, from?: 'work' | 'index' | 'commit', sha? }
 //   Answers once the tool is open; its activity runs until it's closed, and holds no lock.
 //   git difftool / mergetool with the tool git config names; 422 when none is set.
@@ -771,6 +824,15 @@ Added 18 Dec 2026.
 //   (in the returned window), and the lanes are laid out without them.
 interface LogCommit { /* … as before … */ collapsed: number }   // commits hidden behind this merge; 0 if none
 //   `parents` stays complete; only the graph leaves the hidden side out.
+
+// GET files?q=&limit=20 → { files: string[] }: the checkout's files, new ones too, whose path has every word of q; names before folders
+
+// Ignoring by a pattern: GET ignore/match?pattern= → what it matches at the top of the checkout
+interface IgnoreMatch {
+  files: string[];                    // new files it hides, or shows again for a pattern with `!`: the first 50
+  count: number;                      // how many there are
+  tracked: number;                    // matching files git tracks already: ignoring leaves them alone
+}
 
 // Ignore-file templates (Fork: .gitignore template picker), written for Braid.
 // GET ignore/templates → { templates: { id: string; name: string; lines: string[] }[] }

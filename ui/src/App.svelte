@@ -6,6 +6,7 @@
   import DetailsPanel from './lib/components/DetailsPanel.svelte';
   import Legend from './lib/components/Legend.svelte';
   import AgentsPanel from './lib/components/AgentsPanel.svelte';
+  import MappedBar from './lib/components/MappedBar.svelte';
   import MapView from './lib/components/MapView.svelte';
   import StatusLayer from './lib/components/StatusLayer.svelte';
   import TopBar from './lib/components/TopBar.svelte';
@@ -16,6 +17,9 @@
 
   onMount(() => {
     void app.start();
+    const follow = () => app.followLink();
+    addEventListener('hashchange', follow);
+    return () => removeEventListener('hashchange', follow);
   });
 
   /** The git client loads the first time it's opened. */
@@ -96,6 +100,19 @@
   }
 
 
+  /** Straight to one tab of the agents panel; again from inside closes it. */
+  function agentsTab(tab: 'usage' | 'worktrees', target: HTMLElement | null): void {
+    if (app.agents && !app.opened && app.agentsTab === tab && target?.closest?.('.agents')) {
+      app.agents = false;
+      return;
+    }
+    const already = app.agents;
+    app.openAgents(tab);
+    if (already) {
+      void tick().then(() => document.querySelector<HTMLElement>('.agents [role="tab"][aria-selected="true"]')?.focus());
+    }
+  }
+
   function onKey(e: KeyboardEvent): void {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
@@ -166,6 +183,9 @@
       case '2':
         app.lens = 'ai';
         break;
+      case '3':
+        app.lens = 'agents';
+        break;
       case 'a':
       case 'A':
         // Open it, go to it if it's open elsewhere, close it from inside.
@@ -175,18 +195,18 @@
         break;
       case 'w':
       case 'W':
-        // Straight to the worktrees tab of the agents panel.
-        if (app.agents && app.agentsTab === 'worktrees' && target?.closest?.('.agents')) app.agents = false;
-        else if (!app.agents) app.openAgents('worktrees');
-        else {
-          app.agentsTab = 'worktrees';
-          void tick().then(() =>
-            document.querySelector<HTMLElement>('.agents [role="tab"][aria-selected="true"]')?.focus(),
-          );
-        }
+        agentsTab('worktrees', target);
+        break;
+      case 'u':
+      case 'U':
+        agentsTab('usage', target);
         break;
       case 'Escape':
-        if (app.agents && target?.closest?.('.agents')) app.agents = false;
+        // From a session back to the list it was opened from, then closed.
+        if (app.agents && target?.closest?.('.agents')) {
+          if (app.opened) app.opened = null;
+          else app.agents = false;
+        }
         else if (app.panel) app.panel = false;
         else if (app.agents) app.agents = false;
         else if (onMap) up();
@@ -212,10 +232,13 @@
 <h1 class="sr-only">Braid{app.workspace ? `: ${app.workspace.name}` : ''}</h1>
 <div class="shell">
   <TopBar />
-  <main class="stage">
+  <main class="stage" class:mapped={app.shownChange && app.view === 'map'}>
     {#if app.phase === 'ready'}
       <div class="layer" inert={app.view === 'repo'}>
         <MapView />
+        {#if app.shownChange}
+          <MappedBar shown={app.shownChange} />
+        {/if}
         <Legend />
         <ZoomControls />
         {#if app.panel && app.view === 'map'}
@@ -253,6 +276,10 @@
     position: relative;
     min-height: 0;
     overflow: hidden;
+  }
+  /* The panels make room for the bar that says what the map shows. */
+  .stage.mapped {
+    --map-top: 48px;
   }
   .layer {
     position: absolute;

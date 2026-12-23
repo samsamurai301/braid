@@ -1,7 +1,7 @@
 // Diff helpers: changed words within paired lines, side-by-side rows, line
 // selections for staging, finding text and counting changes.
 
-import type { DiffFile, DiffLine, Hunk } from './types.ts';
+import type { DiffFile, DiffLine, Hunk, Whitespace } from './types.ts';
 
 export interface Span {
   text: string;
@@ -177,6 +177,17 @@ export function selectionPairs(sel: Iterable<string>): [number, number][] {
   return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 }
 
+/** The daemon sent only the start of this hunk (a very long diff). */
+export function isCut(h: Hunk): boolean {
+  let o = 0;
+  let n = 0;
+  for (const l of h.lines) {
+    if (l.k === ' ' || l.k === '-') o++;
+    if (l.k === ' ' || l.k === '+') n++;
+  }
+  return o < h.old_lines || n < h.new_lines;
+}
+
 /** Every changed line of one hunk. */
 export function hunkPairs(f: DiffFile, h: number): [number, number][] {
   const hunk = f.hunks[h];
@@ -271,3 +282,71 @@ export function markMatches(text: string, needle: string): { text: string; hit: 
 
 const IMAGE = /\.(png|jpe?g|gif|bmp|webp|svg|ico|avif)$/i;
 export const isImagePath = (p: string): boolean => IMAGE.test(p);
+/** The one image format that is text too: shown as both. */
+export const isSvgPath = (p: string): boolean => /\.svg$/i.test(p);
+
+/** Why a file listed as changed has no lines to show, and whether showing
+ * whitespace would bring some back. `file` is null when git left the file
+ * out of the diff altogether. */
+export function emptyReason(file: DiffFile | null, ws: Whitespace): { text: string; whitespace: boolean } {
+  const says = (text: string) => ({ text, whitespace: false });
+  if (file && file.old_mode && file.new_mode && file.old_mode !== file.new_mode) return says('Only the file’s mode changed.');
+  if (ws !== 'none') {
+    return {
+      text: file?.status === 'R' ? 'Renamed. Any other change is whitespace, which is ignored here.' : 'Only whitespace changed, and it’s ignored here.',
+      whitespace: true,
+    };
+  }
+  if (file?.status === 'R') return says('Renamed, with no change to its content.');
+  if (file?.status === 'A') return says('A new, empty file.');
+  if (file?.status === 'D') return says('Deleted. It was empty.');
+  return says('The content is the same on both sides.');
+}
+
+export interface SpacePart {
+  text: string;
+  /** What stands for it when whitespace is shown; null for other text. */
+  mark: string | null;
+}
+
+/** Text cut at its whitespace, each run with the mark that is drawn over
+ * it: the text itself stays as it is, so it copies as it is. */
+export function spaceParts(text: string): SpacePart[] {
+  const out: SpacePart[] = [];
+  for (const [run] of text.matchAll(/ +|\t|\r|\u00a0|[^ \t\r\u00a0]+/g)) {
+    const c = run[0];
+    const mark = c === ' ' ? '·'.repeat(run.length) : c === '\t' ? '→' : c === '\r' ? 'CR' : c === '\u00a0' ? '°' : null;
+    out.push({ text: run, mark });
+  }
+  return out;
+}
+
+/** Whether a line of a hunk ends in a line break: the last line of a file
+ * may not, and git says so on the next line. */
+export const endsLine = (h: Hunk, i: number): boolean => h.lines[i]?.k !== '\\' && h.lines[i + 1]?.k !== '\\';
+
+/** Lines that differ only in how they end look the same: say what changed. */
+export function endingsChange(f: DiffFile): string | null {
+  const cr = (t: string): boolean => t.endsWith('\r');
+  for (const h of f.hunks)
+    for (const [i, j] of partners(h)) {
+      const a = h.lines[i];
+      const b = h.lines[j];
+      if (a?.k !== '-' || !b || cr(a.t) === cr(b.t) || a.t.replace(/\r$/, '') !== b.t.replace(/\r$/, '')) continue;
+      return cr(a.t) ? 'Line endings change from CRLF to LF.' : 'Line endings change from LF to CRLF.';
+    }
+  return null;
+}
+
+/** Which hunk this is, to tell its buttons from the others': "2 of 5,
+ * lines 40–52", in the newer file's numbers unless only lines go. */
+export function hunkName(f: DiffFile, h: number): string {
+  const hunk = f.hunks[h];
+  if (!hunk) return '';
+  const nums = (key: 'o' | 'n'): number[] => hunk.lines.flatMap((l) => (selectable(l) && l[key] ? [l[key] as number] : []));
+  const added = nums('n');
+  const list = added.length ? added : nums('o');
+  const [a, b] = [Math.min(...list), Math.max(...list)];
+  const where = !list.length ? '' : `, ${added.length ? '' : 'removed '}${a === b ? `line ${a}` : `lines ${a}–${b}`}`;
+  return `${h + 1} of ${f.hunks.length}${where}`;
+}

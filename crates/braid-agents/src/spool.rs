@@ -45,7 +45,9 @@ pub struct Spooled {
     /// Per file, how many lines it wrote and removed: counts only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<SpooledEdit>,
-    /// Already redacted by the adapter.
+    /// Already redacted by the adapter, like `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default)]
@@ -81,6 +83,7 @@ impl Spooled {
                     removed: x.removed.len(),
                 })
                 .collect(),
+            detail: e.detail.clone(),
             summary: e.summary.clone(),
             terminal,
         }
@@ -112,6 +115,7 @@ impl Spooled {
             call: self.call.clone(),
             files: self.files.clone(),
             edits,
+            detail: self.detail.clone(),
             summary: self.summary.clone(),
         })
     }
@@ -212,6 +216,7 @@ mod tests {
                 removed: vec!["old".into()],
                 base: EditBase::Exact,
             }],
+            detail: None,
             summary: None,
         }
     }

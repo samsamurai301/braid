@@ -315,7 +315,7 @@ pub fn post_rewrite(
     match order {
         Some(order) => {
             for (commit, sources) in order {
-                out.push(seal(ledger, repo, &commit, &sources, Sources::Certain)?);
+                out.push(seal(ledger, repo, &commit, &sources, Sources::Replaced)?);
             }
         }
         None => {
@@ -323,7 +323,7 @@ pub fn post_rewrite(
                 if repo.resolve(new)?.is_none() {
                     continue;
                 }
-                out.push(seal(ledger, repo, new, olds, Sources::Certain)?);
+                out.push(seal(ledger, repo, new, olds, Sources::Replaced)?);
             }
         }
     }

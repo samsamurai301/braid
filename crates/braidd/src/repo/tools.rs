@@ -15,6 +15,7 @@ use braid_git::predict::Ask;
 use serde::Deserialize;
 use serde_json::json;
 
+use super::editor;
 use super::undo::Plan;
 use super::{At, OPENING, Target, Write, err, git_err, read, run_beside, run_write, target};
 use crate::state::AppState;
@@ -391,12 +392,12 @@ pub struct OpenIn {
     line: Option<u32>,
 }
 
-/// What `open` runs on this machine, found or not.
+/// What `open` runs on this machine, found or not. For an editor, only the
+/// system's own way: `editor` looks for a better one first.
 pub fn open_plan(
     what: &str,
     target: &Path,
     dir: &Path,
-    line: Option<u32>,
     mac: bool,
     has: impl Fn(&str) -> bool,
 ) -> Option<Vec<String>> {
@@ -433,24 +434,6 @@ pub fn open_plan(
             }
         }
         "editor" => {
-            let at = match line {
-                Some(l) => format!("{p}:{l}"),
-                None => p.clone(),
-            };
-            for (bin, goto) in [
-                ("code", true),
-                ("cursor", true),
-                ("zed", false),
-                ("subl", false),
-            ] {
-                if has(bin) {
-                    return Some(if goto {
-                        vec![bin.into(), "-g".into(), at]
-                    } else {
-                        vec![bin.into(), at]
-                    });
-                }
-            }
             if mac {
                 Some(vec!["open".into(), "-t".into(), p])
             } else if has("xdg-open") {
@@ -509,14 +492,32 @@ pub async fn open(
             .parent()
             .map_or_else(|| t.at.clone(), Path::to_path_buf)
     };
-    let Some(argv) = open_plan(
-        &b.what,
-        &target,
-        &dir,
-        b.line,
-        cfg!(target_os = "macos"),
-        |bin| on_path(bin).is_some(),
-    ) else {
+    let mut opened = "Opened.".to_string();
+    let mut argv = None;
+    if b.what == "editor" {
+        let (home, at, file, line) = (app.home.clone(), t.at.clone(), target.clone(), b.line);
+        let chosen = tokio::task::spawn_blocking(move || {
+            let repo = Repo::open(&at).map_err(|e| e.to_string())?;
+            let said = editor::said(&home, &repo)?;
+            editor::choose(&said, &file, line, editor::locate)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        match chosen {
+            Ok(c) => {
+                if let Some(c) = c {
+                    opened = format!("Opened in {}.", c.name);
+                    argv = Some(c.argv);
+                }
+            }
+            Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+        }
+    }
+    let argv = argv.or_else(|| {
+        let mac = cfg!(target_os = "macos");
+        open_plan(&b.what, &target, &dir, mac, |bin| on_path(bin).is_some())
+    });
+    let Some(argv) = argv else {
         let msg = match b.what.as_str() {
             "terminal" => "Braid can't find a terminal to open. Set TERMINAL to one.",
             "editor" => {
@@ -535,7 +536,7 @@ pub async fn open(
         .stderr(std::process::Stdio::null())
         .spawn();
     match spawned {
-        Ok(_) => Json(json!({ "ok": true, "message": "Opened." })).into_response(),
+        Ok(_) => Json(json!({ "ok": true, "message": opened })).into_response(),
         Err(e) => err(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("Braid couldn't run {}: {e}", argv[0]),
@@ -607,23 +608,30 @@ pub struct InitIn {
 }
 
 pub async fn init(State(app): State<Arc<AppState>>, Json(b): Json<InitIn>) -> Response {
-    let path = PathBuf::from(b.path.trim());
-    if !path.is_absolute() {
-        return err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Choose a folder by its full path.",
-        );
-    }
+    let path = match crate::folders::typed_path(&b.path) {
+        Ok(p) => p,
+        Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
+    };
     if path.join(".git").exists() {
         return err(
             StatusCode::UNPROCESSABLE_ENTITY,
             "That folder is already a repository.",
         );
     }
-    let p = path.clone();
-    let made = tokio::task::spawn_blocking(move || braid_git::remote::init(&p)).await;
+    let act = app.repos.activities.start_fixed(
+        &app.repos.events,
+        b.ws.as_deref().unwrap_or_default(),
+        "",
+        &format!("Create a repository in {}", path.display()),
+    );
+    let (p, worker) = (path.clone(), act.clone());
+    let made =
+        tokio::task::spawn_blocking(move || worker.watch(|| braid_git::remote::init(&p))).await;
+    let id = act.id();
     match made {
         Ok(Ok(())) => {
+            act.finish("ok", None);
+            let path = path.canonicalize().unwrap_or(path);
             let added = match b.ws {
                 Some(ws) => super::writes::add_to_workspace(&app, &ws, &path).await,
                 None => false,
@@ -631,8 +639,14 @@ pub async fn init(State(app): State<Arc<AppState>>, Json(b): Json<InitIn>) -> Re
             Json(json!({ "ok": true, "path": path.display().to_string(), "added": added }))
                 .into_response()
         }
-        Ok(Err(e)) => git_err(e, None),
-        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+        Ok(Err(e)) => {
+            act.finish("failed", Some(&e.to_string()));
+            git_err(e, Some(id))
+        }
+        Err(_) => {
+            act.finish("failed", None);
+            err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped.")
+        }
     }
 }
 
@@ -655,26 +669,21 @@ mod tests {
         let file = Path::new("/w/web/src/a.ts");
         let dir = Path::new("/w/web/src");
         let none = |_: &str| false;
-        let code = |b: &str| b == "code";
         assert_eq!(
-            open_plan("editor", file, dir, Some(12), true, code).unwrap(),
-            vec!["code", "-g", "/w/web/src/a.ts:12"]
-        );
-        assert_eq!(
-            open_plan("editor", file, dir, None, true, none).unwrap(),
+            open_plan("editor", file, dir, true, none).unwrap(),
             vec!["open", "-t", "/w/web/src/a.ts"]
         );
         assert_eq!(
-            open_plan("files", file, dir, None, true, none).unwrap(),
+            open_plan("files", file, dir, true, none).unwrap(),
             vec!["open", "-R", "/w/web/src/a.ts"]
         );
-        assert!(open_plan("editor", file, dir, None, false, none).is_none());
+        assert!(open_plan("editor", file, dir, false, none).is_none());
         let gnome = |b: &str| b == "gnome-terminal";
         assert_eq!(
-            open_plan("terminal", file, dir, None, false, gnome).unwrap(),
+            open_plan("terminal", file, dir, false, gnome).unwrap(),
             vec!["gnome-terminal", "--working-directory=/w/web/src"]
         );
-        assert!(open_plan("explode", file, dir, None, true, none).is_none());
+        assert!(open_plan("explode", file, dir, true, none).is_none());
     }
 }
 

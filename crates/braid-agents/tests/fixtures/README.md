@@ -33,5 +33,15 @@ Every agent hook format Braid reads has a fixture here (CLAUDE.md). The tests in
   moves and deletes files. The recording confirmed its `apply_patch` shape: the
   patch text is in `tool_input.command`, paths are relative to `cwd`.
 
+## Session files (`transcripts/`)
+
+`transcripts/claude-code.jsonl` and `transcripts/codex.jsonl` are entries from the
+session files the agents write for themselves, which is where token counts are
+(ADR-014). They come from this project's own sessions, December 2026: every
+prompt, reply, thought, tool input and tool result was replaced by `(removed)`,
+and only the shape, the IDs, the times and the counts were kept. Neither vendor
+documents these files, so the reader skips any entry it can't read, and
+`src/usage.rs` tests what a changed or half-written one does.
+
 When an agent releases a new hook format, add a folder for that version rather
 than editing these.

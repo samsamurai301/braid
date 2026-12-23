@@ -28,7 +28,7 @@ export type NodeData =
   | { kind: 'stash'; stash: Stash }
   | { kind: 'worktree'; worktree: WorktreeRef }
   | { kind: 'submodule'; submodule: Submodule }
-  | { kind: 'section'; name: 'branches' | 'lfs' | 'flow' | 'remotes' | 'other' }
+  | { kind: 'section'; name: 'branches' | 'remotes' | 'stashes' | 'lfs' | 'flow' | 'other' }
   | { kind: 'lfs-pattern'; pattern: string }
   | { kind: 'lfs-file'; path: string; downloaded: boolean }
   | { kind: 'flow'; flow: FlowKind; name: string; branch: string }
@@ -202,6 +202,13 @@ export function sidebar({ refs, changes, filter, lfs = null, flow = null }: Side
       data: { kind: 'submodule', submodule: s },
     }),
   );
+  const SECTIONS: Record<string, (NodeData & { kind: 'section' })['name']> = {
+    'sec:branches': 'branches',
+    'sec:remotes': 'remotes',
+    'sec:stashes': 'stashes',
+    'sec:lfs': 'lfs',
+    'sec:flow': 'flow',
+  };
   const section = (id: string, label: string, children: TreeNode[], count: number): TreeNode => ({
     id,
     label,
@@ -210,7 +217,7 @@ export function sidebar({ refs, changes, filter, lfs = null, flow = null }: Side
     children,
     data: {
       kind: 'section',
-      name: id === 'sec:branches' ? 'branches' : id === 'sec:lfs' ? 'lfs' : id === 'sec:flow' ? 'flow' : id === 'sec:remotes' ? 'remotes' : 'other',
+      name: SECTIONS[id] ?? 'other',
     },
     count,
   });

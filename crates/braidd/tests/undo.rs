@@ -639,3 +639,62 @@ async fn what_git_has_cleaned_up_is_not_offered() {
     assert_eq!(entry["available"], false);
     assert!(entry["why"].as_str().unwrap().contains("cleaned up"));
 }
+
+/// Discarding changes to links, scripts and new files, then undoing it.
+/// Nothing a link points at is ever written to.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn discarded_links_and_scripts_come_back_as_they_were() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let d = Daemon::start().await;
+    let at = |p: &str| d.web.join(p);
+    let relink = |to: &str, p: &str| {
+        let _ = std::fs::remove_file(at(p));
+        symlink(to, at(p)).unwrap();
+    };
+    let chmod = |p: &str, mode: u32| {
+        std::fs::set_permissions(at(p), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let looks = || -> Vec<String> {
+        [
+            "a.txt", "b.txt", "link", "was-file", "was-link", "new-link", "run.sh", "new.sh",
+        ]
+        .iter()
+        .map(|p| {
+            let Ok(m) = at(p).symlink_metadata() else {
+                return format!("{p}: gone");
+            };
+            match std::fs::read_link(at(p)) {
+                Ok(to) => format!("{p} -> {}", to.display()),
+                Err(_) => format!("{p}: {:o} {:?}", m.permissions().mode() & 0o777, d.read(p)),
+            }
+        })
+        .collect()
+    };
+    d.write("a.txt", "a\n");
+    d.write("b.txt", "b\n");
+    d.write("was-file", "file\n");
+    relink("a.txt", "link");
+    relink("a.txt", "was-link");
+    d.commit("run.sh", "echo 1\n", "links and a script");
+
+    relink("b.txt", "link");
+    relink("b.txt", "was-file");
+    std::fs::remove_file(at("was-link")).unwrap();
+    d.write("was-link", "now a file\n");
+    relink("nowhere", "new-link");
+    d.write("run.sh", "echo 2\n");
+    chmod("run.sh", 0o755);
+    d.write("new.sh", "echo new\n");
+    chmod("new.sh", 0o755);
+    let before = looks();
+
+    let paths = [
+        "link", "was-file", "was-link", "new-link", "run.sh", "new.sh",
+    ];
+    d.ok("discard", json!({ "paths": paths })).await;
+    assert_eq!(d.git(&["status", "--porcelain"]), "");
+    let title = titles(&d).await[0].clone();
+    d.undo(&title).await;
+    assert_eq!(looks(), before);
+}

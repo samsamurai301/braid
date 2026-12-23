@@ -3,10 +3,18 @@
   import { app } from '../app.svelte.ts';
   import { formatCount } from '../format.ts';
   import { AUTHORSHIP, CHANGE_STEPS, LENSES, percent } from '../map/lens.ts';
+  import { HEAT_AGES } from '../observe.ts';
 
   let open = $state(false);
   const lens = $derived(LENSES.find((l) => l.id === app.lens) ?? LENSES[0]);
+  const shown = $derived(app.shownChange);
   const last = CHANGE_STEPS[CHANGE_STEPS.length - 1];
+  /** Oldest first, so it runs light to dark like the lens itself. */
+  const ages = [...HEAT_AGES].reverse();
+  const quiet = $derived.by(() => {
+    void app.heatRev;
+    return app.heat.size === 0;
+  });
   const root = $derived.by(() => {
     void app.rev;
     return app.graph.get(app.graph.root) ?? null;
@@ -16,7 +24,9 @@
 <div class="legend" role="group" aria-label="Legend">
   {#if open && lens}
     <p id="measured" class="measured">
-      {lens.measured}{app.lens === 'changes' ? ' Plain regions had no change.' : ''}
+      {shown
+        ? `Lines added plus removed in ${shown.request.name}. Folders and repos add up what they hold. A changed file without lines, like an image, takes the lightest colour.`
+        : lens.measured}{app.lens === 'changes' ? ' Plain regions had no change.' : ''}
     </p>
   {/if}
   <div class="row">
@@ -35,6 +45,19 @@
           </span>
         {/if}
       </div>
+    {:else if app.lens === 'agents'}
+      <div class="bd-legend">
+        {#if quiet}
+          <span class="what">No agent has written here in the last 24 hours</span>
+        {:else}
+          <span class="tick">{ages[0]?.label}</span>
+          {#each ages as a, i (a.label)}
+            <i class="bd-l{i + 1}" title="In the last {a.label}"></i>
+          {/each}
+          <span class="tick">{ages[ages.length - 1]?.label}</span>
+          <span class="what">{lens?.legend}</span>
+        {/if}
+      </div>
     {:else}
       <div class="bd-legend">
         <span class="tick">{CHANGE_STEPS[0]}</span>
@@ -42,7 +65,7 @@
           <i class="bd-l{i + 1}" title="{step}+ lines"></i>
         {/each}
         <span class="tick">{last}+</span>
-        <span class="what">{lens?.legend}</span>
+        <span class="what">{shown ? `lines changed in ${shown.request.name}` : lens?.legend}</span>
       </div>
     {/if}
     <button
@@ -63,7 +86,7 @@
     left: var(--space-3);
     bottom: var(--space-3);
     z-index: 3;
-    max-width: min(420px, calc(100% - 96px));
+    max-width: min(480px, calc(100% - 96px));
     display: grid;
     gap: var(--space-2);
     padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);

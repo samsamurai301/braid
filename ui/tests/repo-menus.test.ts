@@ -9,7 +9,7 @@ import { repo } from '../src/lib/repo/store.svelte.ts';
 import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
 import type { RemoteBranch, UndoEntry } from '../src/lib/repo/types.ts';
 import { app } from '../src/lib/app.svelte.ts';
-import { branch, client, refs, remote, state } from './support/client.ts';
+import { branch, client, commit, refs, remote, state } from './support/client.ts';
 
 describe('push', () => {
   const remotes = [remote('origin', ['main']), remote('fork', ['feat/x']), remote('fork/mirror', ['x'])];
@@ -170,6 +170,22 @@ describe('merge', () => {
     expect(repo.mode).toBe('changes');
     expect(await sent('squash')).toMatchObject({ ff: 'auto', squash: true, no_commit: false });
     expect(repo.notice).toBe('The changes of feat are staged on main. Commit them to keep them.');
+  });
+
+  it('starts from the commit picked, never from the one you’re on', () => {
+    client.show({ log: [commit('f00', [], { refs: [{ kind: 'branch', name: 'feat', current: false }] })] });
+    const starts = (open: () => void, id: string): unknown => {
+      open();
+      return client.values()[id];
+    };
+    repo.selected = 'f00';
+    expect(starts(act.merge, 'rev')).toBe('feat');
+    expect(starts(act.newBranch, 'at')).toBe('f00');
+    // A repo opens on this one: it says where you are, not what to merge.
+    repo.selected = repo.state?.head.sha ?? null;
+    expect(repo.selected).not.toBeNull();
+    expect(starts(act.merge, 'rev')).toBe('');
+    expect(starts(act.newBranch, 'at')).toBe('main');
   });
 });
 

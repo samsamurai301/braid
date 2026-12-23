@@ -32,7 +32,7 @@ impl Repo {
     /// `base`. The branch tracks nothing, so a push never lands on the base.
     pub fn add_worktree(&self, path: &Path, branch: &str, base: &str) -> Result<()> {
         let path = utf8(path)?;
-        self.run(&[
+        self.run_noted(&[
             "worktree",
             "add",
             "--quiet",
@@ -72,13 +72,13 @@ impl Repo {
             args.extend(["--force", "--force"]);
         }
         args.extend(["--", path]);
-        self.run(&args)?;
+        self.run_noted(&args)?;
         Ok(())
     }
 
     /// Drops the records of checkouts whose folders are gone.
     pub fn prune_worktrees(&self) -> Result<()> {
-        self.run(&["worktree", "prune"])?;
+        self.run_noted(&["worktree", "prune"])?;
         Ok(())
     }
 
@@ -93,7 +93,7 @@ impl Repo {
     /// Deletes a local branch whatever it holds. Callers check first, with
     /// [`Repo::commits_only_on`], that nothing would be lost.
     pub fn delete_branch(&self, name: &str) -> Result<()> {
-        self.run(&["branch", "--quiet", "-D", "--", name])?;
+        self.run_noted(&["branch", "--quiet", "-D", "--", name])?;
         Ok(())
     }
 

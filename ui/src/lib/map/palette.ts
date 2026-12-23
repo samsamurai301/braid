@@ -13,6 +13,7 @@ export interface Palette {
   lineStrong: RGBA;
   accent: RGBA;
   warn: RGBA;
+  crit: RGBA;
   ink: RGBA;
   lens: [RGBA, RGBA, RGBA, RGBA, RGBA];
   human: RGBA;
@@ -50,6 +51,7 @@ export function readPalette(el: Element = document.documentElement): Palette {
     lineStrong: c('line-strong'),
     accent: c('accent'),
     warn: c('warn'),
+    crit: c('crit'),
     ink: c('ink'),
     lens: [c('lens-1'), c('lens-2'), c('lens-3'), c('lens-4'), c('lens-5')],
     human: c('human'),

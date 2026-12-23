@@ -7,7 +7,7 @@ mod home;
 mod init;
 mod manifest;
 mod registry;
-mod settings;
+pub mod settings;
 pub mod worktree;
 
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ pub use manifest::{
     Group, MANIFEST_FILE, Manifest, RepoEntry, WorkspaceMeta, add_repo, find_manifest,
 };
 pub use registry::{Registry, RegistryEntry};
-pub use settings::{SETTINGS_FILE, Settings};
+pub use settings::Settings;
 pub use worktree::{Loss, Worktree};
 
 /// How deep `braid init` looks for repos by default.

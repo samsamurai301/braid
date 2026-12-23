@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::gitai::AgentId;
 use crate::hash::{Fingerprint, line_hash, trace_id};
+use crate::seal::present_hashes;
 use crate::{Error, Grade, Kind, Result};
 
 const SCHEMA_VERSION: i64 = 1;
@@ -302,6 +303,30 @@ impl Ledger {
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// How many of a session's lines are in files on disk and in no commit
+    /// yet. Copies of the same line belong to whoever wrote it last.
+    pub fn uncommitted(&self, session: &str) -> Result<u64> {
+        let files: Vec<(String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT DISTINCT worktree, path FROM pending WHERE session = ?1")?;
+            let rows = stmt.query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let mut count = 0;
+        for (worktree, path) in files {
+            let worktree = PathBuf::from(worktree);
+            let mut left = present_hashes(&worktree.join(&path));
+            for p in self.pending(&worktree, Some(&path))? {
+                if let Some(n) = left.get_mut(&p.hash).filter(|n| **n > 0) {
+                    *n -= 1;
+                    count += u64::from(p.session == session);
+                }
+            }
+        }
+        Ok(count)
     }
 
     /// Files in a worktree with pending lines.

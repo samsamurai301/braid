@@ -89,8 +89,10 @@ pub struct Before {
     refs: Vec<(String, Option<String>)>,
     snapshot: Option<String>,
     blobs: Vec<(String, String)>,
-    /// Paths the write may create, which didn't exist before it.
-    absent: Vec<String>,
+    /// Which of those can be run.
+    exec: Vec<String>,
+    /// Links, and where they point.
+    links: Vec<(String, String)>,
     stashes: Vec<(String, String)>,
     config: Config,
     work: Option<WorkTrees>,
@@ -139,6 +141,13 @@ pub enum Action {
         /// (path, blob saved before or None when the write created it,
         /// hash of the content after or None when the write deleted it)
         files: Vec<(String, Option<String>, Option<String>)>,
+        /// Links: (path, where it pointed before, where after).
+        #[serde(default)]
+        links: Vec<(String, Option<String>, Option<String>)>,
+        /// Files whose executable bit the write changed, or that it deleted
+        /// with one: whether they could be run before.
+        #[serde(default)]
+        exec: Vec<(String, bool)>,
     },
     /// Dropped stashes, as entries from before [`Action::StashList`] have it.
     Stashes {
@@ -206,7 +215,8 @@ pub struct WireEntry {
     pub why: Option<String>,
 }
 
-pub fn before(repo: &Repo, plan: &Plan) -> Before {
+/// Fails when files the write is about to throw away can't be saved.
+pub fn before(repo: &Repo, plan: &Plan) -> braid_git::Result<Before> {
     let head = repo.head().unwrap_or_default();
     let mut b = Before {
         branch: head.branch,
@@ -257,16 +267,16 @@ pub fn before(repo: &Repo, plan: &Plan) -> Before {
             }
         }
         Plan::Files(paths) => {
-            b.blobs = repo.save_blobs(paths).unwrap_or_default();
-            b.absent = paths
-                .iter()
-                .filter(|p| !repo.root().join(p).exists())
-                .cloned()
+            b.blobs = repo.save_blobs(paths)?;
+            let all = paths.iter();
+            b.exec = all.clone().filter(|p| runs(repo, p)).cloned().collect();
+            b.links = all
+                .filter_map(|p| Some((p.clone(), link(repo, p)?)))
                 .collect();
         }
         _ => {}
     }
-    b
+    Ok(b)
 }
 
 /// What a write left to undo, with its title when that isn't the write's
@@ -508,19 +518,26 @@ fn after(repo: &Repo, plan: &Plan, b: Before) -> Option<Action> {
             })
         }
         Plan::Files(paths) => {
-            let mut files = Vec::new();
-            for (path, blob) in b.blobs {
-                let now = content_hash(repo, &path);
-                files.push((path, Some(blob), now));
-            }
-            // Files the write created: undo removes them again.
-            for path in b.absent {
-                if let Some(now) = content_hash(repo, &path) {
-                    files.push((path, None, Some(now)));
+            let of = |list: &[(String, String)], p: &String| {
+                list.iter().find(|(q, _)| q == p).map(|(_, v)| v.clone())
+            };
+            let (mut files, mut links, mut exec) = (Vec::new(), Vec::new(), Vec::new());
+            for p in paths {
+                let (was, now) = (of(&b.blobs, p), content_hash(repo, p));
+                let ran = b.exec.contains(p);
+                if was.is_some() && ran != runs(repo, p) {
+                    exec.push((p.clone(), ran));
+                }
+                if was.is_some() || now.is_some() {
+                    files.push((p.clone(), was, now));
+                }
+                let (was, now) = (of(&b.links, p), link(repo, p));
+                if was != now {
+                    links.push((p.clone(), was, now));
                 }
             }
-            let _ = paths;
-            (!files.is_empty()).then_some(Action::Files { files })
+            let any = !files.is_empty() || !links.is_empty();
+            any.then_some(Action::Files { files, links, exec })
         }
     }
 }
@@ -566,9 +583,88 @@ fn worked(repo: &Repo, b: Before, head: Option<String>) -> Option<Action> {
     })
 }
 
+/// Where the link at `path` points.
+fn link(repo: &Repo, path: &str) -> Option<String> {
+    let to = std::fs::read_link(repo.root().join(path)).ok()?;
+    Some(to.to_string_lossy().into_owned())
+}
+
+#[cfg(unix)]
+fn runs(repo: &Repo, path: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = repo.root().join(path).symlink_metadata();
+    meta.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
+}
+
+#[cfg(not(unix))]
+fn runs(_: &Repo, _: &str) -> bool {
+    false
+}
+
+/// Puts files back as they were before the write.
+fn files_back(
+    repo: &Repo,
+    files: &[Moved],
+    links: &[Moved],
+    exec: &[(String, bool)],
+) -> Result<(), String> {
+    let at = |p: &str| repo.root().join(p);
+    // Everything saved is read before anything is written.
+    let mut content = Vec::new();
+    for (p, blob, _) in files {
+        if let Some(blob) = blob {
+            let bytes = repo.blob_bytes(blob).ok().flatten();
+            content.push((
+                p,
+                bytes.ok_or_else(|| format!("Braid can't find the saved copy of {p}."))?,
+            ));
+        }
+    }
+    let made = files
+        .iter()
+        .filter(|(_, was, now)| was.is_none() && now.is_some());
+    for (p, ..) in made.chain(links.iter().filter(|(_, _, now)| now.is_some())) {
+        std::fs::remove_file(at(p)).map_err(|e| format!("Braid can't remove {p}: {e}"))?;
+    }
+    let cant = |p: &str, e: std::io::Error| format!("Braid can't write {p}: {e}");
+    let folder = |p: &str| {
+        if let Some(dir) = at(p).parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+    };
+    for (p, bytes) in content {
+        folder(p);
+        std::fs::write(at(p), bytes).map_err(|e| cant(p, e))?;
+    }
+    #[cfg(unix)]
+    for (p, to, _) in links {
+        if let Some(to) = to {
+            folder(p);
+            std::os::unix::fs::symlink(to, at(p)).map_err(|e| cant(p, e))?;
+        }
+    }
+    #[cfg(unix)]
+    for (p, run) in exec {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(at(p)).map_err(|e| cant(p, e))?;
+        let mode = mode.permissions().mode();
+        // Whoever can read it can run it, as git does.
+        let mode = if *run {
+            mode | ((mode & 0o444) >> 2)
+        } else {
+            mode & !0o111
+        };
+        std::fs::set_permissions(at(p), std::fs::Permissions::from_mode(mode))
+            .map_err(|e| cant(p, e))?;
+    }
+    #[cfg(not(unix))]
+    let _ = exec;
+    Ok(())
+}
+
 fn content_hash(repo: &Repo, path: &str) -> Option<String> {
     let full = repo.root().join(path);
-    if !full.is_file() {
+    if !repo.is_plain_file(path) {
         return None;
     }
     let bytes = std::fs::read(&full).ok()?;
@@ -600,7 +696,7 @@ fn needs(action: &Action) -> Vec<&str> {
             all.push(&from.1);
             all
         }
-        Action::Files { files } => files.iter().filter_map(|(_, b, _)| b.as_deref()).collect(),
+        Action::Files { files, .. } => old(files).collect(),
         Action::Stashes { entries } => entries.iter().map(|(s, _)| s.as_str()).collect(),
         Action::StashList { before, .. } => before.iter().map(|(s, _)| s.as_str()).collect(),
         Action::Work {
@@ -732,9 +828,18 @@ impl<'a> Now<'a> {
                     && head.sha.as_ref() == Some(&to.1)
                     && self.unmoved(work)
             }
-            Action::Files { files } => files
-                .iter()
-                .all(|(p, _, after)| content_hash(repo, p) == *after),
+            Action::Files { files, links, .. } => {
+                files
+                    .iter()
+                    .all(|(p, _, after)| content_hash(repo, p) == *after)
+                    && links.iter().all(|(p, _, after)| link(repo, p) == *after)
+                    // Something else may be where a file was.
+                    && files.iter().chain(links).all(|(p, _, after)| {
+                        after.is_some()
+                            || !repo.on_disk(p)
+                            || files.iter().chain(links).any(|(q, _, now)| q == p && now.is_some())
+                    })
+            }
             Action::Stashes { .. } => true,
             Action::StashList { after, .. } => self.stashes_are(after),
             Action::Work {
@@ -884,26 +989,7 @@ pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> 
                 let _ = repo.branch_delete(std::slice::from_ref(m), false, live);
             }
         }
-        Action::Files { files } => {
-            for (path, blob, _) in files {
-                let full = repo.root().join(path);
-                let Some(blob) = blob else {
-                    std::fs::remove_file(&full)
-                        .map_err(|e| format!("Braid can't remove {path}: {e}"))?;
-                    continue;
-                };
-                let bytes = repo
-                    .blob_bytes(blob)
-                    .ok()
-                    .flatten()
-                    .ok_or_else(|| format!("Braid can't find the saved copy of {path}."))?;
-                if let Some(dir) = full.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                std::fs::write(&full, bytes)
-                    .map_err(|e| format!("Braid can't write {path}: {e}"))?;
-            }
-        }
+        Action::Files { files, links, exec } => files_back(repo, files, links, exec)?,
         Action::Stashes { entries } => {
             for (sha, message) in entries.iter().rev() {
                 repo.stash_store(sha, message, live).map_err(fail)?;

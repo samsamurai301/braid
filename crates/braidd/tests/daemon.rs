@@ -244,12 +244,18 @@ async fn connect(
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// The next map message, skipping fleet and worktree frames.
+/// The next message about the map itself (or an error), skipping the rest.
 async fn next_msg(ws: &mut Socket) -> ServerMsg {
     loop {
-        match next_any(ws).await {
-            ServerMsg::Sessions { .. } | ServerMsg::Worktrees { .. } => continue,
-            msg => return msg,
+        let msg = next_any(ws).await;
+        if matches!(
+            msg,
+            ServerMsg::Snapshot { .. }
+                | ServerMsg::Diff { .. }
+                | ServerMsg::Nodes { .. }
+                | ServerMsg::Error { .. }
+        ) {
+            return msg;
         }
     }
 }
@@ -260,6 +266,39 @@ async fn next_any(ws: &mut Socket) -> ServerMsg {
             Message::Binary(b) => return decode_server(&b).unwrap(),
             _ => continue,
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_client_gets_everything_after_the_snapshot() {
+    let srv = start().await;
+    let mut ws = connect(srv.port, &srv.token).await.unwrap();
+    let sub = serde_json::json!({ "t": "subscribe", "ws": srv.ws });
+    ws.send(Message::Text(sub.to_string().into()))
+        .await
+        .unwrap();
+    let mut got = Vec::new();
+    while got.len() < 5 {
+        got.push(match next_any(&mut ws).await {
+            ServerMsg::Snapshot { .. } => "snapshot",
+            ServerMsg::Sessions { .. } => "sessions",
+            ServerMsg::Worktrees { .. } => "worktrees",
+            ServerMsg::Overlaps { overlaps, .. } => {
+                assert!(overlaps.is_empty());
+                "overlaps"
+            }
+            ServerMsg::Heat { all, nodes, .. } => {
+                assert!(all && nodes.is_empty());
+                "heat"
+            }
+            // The first look at the worktrees may land in between.
+            _ => continue,
+        });
+        got.dedup();
+    }
+    assert_eq!(got[0], "snapshot");
+    for want in ["sessions", "worktrees", "overlaps", "heat"] {
+        assert!(got.contains(&want), "{got:?}");
     }
 }
 

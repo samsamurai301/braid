@@ -1,85 +1,99 @@
-//! The person's own settings, in `~/.braid/settings.toml`. Every part of
-//! Braid reads the keys it knows and leaves the rest of the file as it is,
-//! comments included.
+//! `~/.braid/settings.toml`: what a person sets about Braid on this
+//! machine. They edit it too, so a key Braid doesn't know is read without
+//! complaint, and a change made from the app touches its own line only.
 
 use std::path::{Path, PathBuf};
 
-use toml_edit::{DocumentMut, Item, Table, value};
+use serde::Deserialize;
 
 use crate::{Error, Result, io_err, write_atomic};
 
-pub const SETTINGS_FILE: &str = "settings.toml";
+const SETTINGS_FILE: &str = "settings.toml";
 
-const GIT: &str = "git";
-const FETCH_EVERY: &str = "fetch_every_minutes";
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
 pub struct Settings {
-    path: PathBuf,
-    doc: DocumentMut,
+    /// The editor files open in: one Braid knows (`code`, `zed`…), or a
+    /// command, with `{file}` and `{line}` in it. None: Braid picks.
+    pub editor: Option<String>,
+    /// False: Braid doesn't open the agents' session files to count usage.
+    pub usage: Option<bool>,
+    /// Minutes between background fetches. None or 0, the default: Braid
+    /// contacts a remote only when it's asked to.
+    pub fetch_every_minutes: Option<u32>,
 }
 
 impl Settings {
-    /// What the file says; everything is at its default when there is none.
+    pub fn path(home: &Path) -> PathBuf {
+        home.join(SETTINGS_FILE)
+    }
+
     pub fn load(home: &Path) -> Result<Self> {
-        let path = home.join(SETTINGS_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(source) => return Err(Error::Io { path, source }),
-        };
-        match text.parse::<DocumentMut>() {
-            Ok(doc) => Ok(Self { path, doc }),
-            Err(e) => Err(Error::Invalid {
-                path,
-                reason: e.to_string().trim().to_string(),
-            }),
-        }
+        let path = Self::path(home);
+        toml::from_str(&read(&path)?).map_err(|source| Error::Parse { path, source })
     }
+}
 
-    /// Minutes between background fetches; None, the default, is never.
-    pub fn fetch_every(&self) -> Result<Option<u32>> {
-        let Some(item) = self.doc.get(GIT).and_then(|git| git.get(FETCH_EVERY)) else {
-            return Ok(None);
-        };
-        match item.as_integer().map(u32::try_from) {
-            Some(Ok(0)) => Ok(None),
-            Some(Ok(minutes)) => Ok(Some(minutes)),
-            _ => Err(Error::Invalid {
-                path: self.path.clone(),
-                reason: format!("{GIT}.{FETCH_EVERY} has to be a whole number of minutes"),
-            }),
-        }
-    }
+/// Sets one top-level key, or removes it with None, and leaves the rest of
+/// the file, comments included, as it is.
+pub fn set(home: &Path, key: &str, value: Option<toml::Value>) -> Result<()> {
+    let path = Settings::path(home);
+    let old = read(&path)?;
+    let parse = |text: &str| -> Result<toml::Table> {
+        toml::from_str(text).map_err(|source| Error::Parse {
+            path: path.clone(),
+            source,
+        })
+    };
+    let mut want = parse(&old)?;
+    match &value {
+        Some(v) => want.insert(key.to_string(), v.clone()),
+        None => want.remove(key),
+    };
+    let edited = with_line(&old, key, value.as_ref());
+    // A value over many lines isn't one line to replace: write it all anew.
+    let text = match parse(&edited) {
+        Ok(t) if t == want => edited,
+        _ => toml::to_string_pretty(&want)?,
+    };
+    std::fs::create_dir_all(home).map_err(io_err(home))?;
+    write_atomic(&path, &text)
+}
 
-    pub fn set_fetch_every(&mut self, minutes: Option<u32>) -> Result<()> {
-        let git = self
-            .doc
-            .entry(GIT)
-            .or_insert_with(|| Item::Table(Table::new()));
-        let Some(git) = git.as_table_like_mut() else {
-            return Err(Error::Invalid {
-                path: self.path.clone(),
-                reason: format!("{GIT} has to be a table"),
-            });
-        };
-        match minutes.filter(|m| *m > 0) {
-            Some(m) => {
-                git.insert(FETCH_EVERY, value(i64::from(m)));
-            }
-            None => {
-                git.remove(FETCH_EVERY);
-            }
-        }
-        Ok(())
+fn read(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(source) => Err(Error::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
+}
 
-    pub fn save(&self) -> Result<()> {
-        if let Some(home) = self.path.parent() {
-            std::fs::create_dir_all(home).map_err(io_err(home))?;
+/// `text` with `key`'s line replaced, added after the last key outside a
+/// table, or taken out.
+fn with_line(text: &str, key: &str, value: Option<&toml::Value>) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let tables = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .unwrap_or(lines.len());
+    let names = |l: &str| l.split_once('=').is_some_and(|(k, _)| k.trim() == key);
+    let at = lines[..tables].iter().position(|l| names(l));
+    match (at, value.map(|v| format!("{key} = {v}"))) {
+        (Some(i), Some(line)) => lines[i] = line,
+        (Some(i), None) => {
+            lines.remove(i);
         }
-        write_atomic(&self.path, &self.doc.to_string())
+        (None, Some(line)) => {
+            let set = |l: &String| !l.trim().is_empty() && !l.trim_start().starts_with('#');
+            let after = lines[..tables].iter().rposition(set).map_or(0, |i| i + 1);
+            lines.insert(after, line);
+        }
+        (None, None) => {}
     }
+    lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
 #[cfg(test)]
@@ -87,55 +101,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nothing_is_fetched_until_it_is_asked_for() {
-        let home = tempfile::tempdir().unwrap();
-        let mut s = Settings::load(home.path()).unwrap();
-        assert_eq!(s.fetch_every().unwrap(), None);
-        s.set_fetch_every(Some(15)).unwrap();
-        s.save().unwrap();
-        let mut s = Settings::load(home.path()).unwrap();
-        assert_eq!(s.fetch_every().unwrap(), Some(15));
-        s.set_fetch_every(None).unwrap();
-        s.save().unwrap();
-        let s = Settings::load(home.path()).unwrap();
-        assert_eq!(s.fetch_every().unwrap(), None);
-    }
-
-    #[test]
-    fn the_rest_of_the_file_stays_as_it_is() {
-        let home = tempfile::tempdir().unwrap();
-        let file = home.path().join(SETTINGS_FILE);
-        let text = "# mine\n[usage]\ncodex = true # on purpose\n\n[git]\nlater = \"x\"\n";
-        std::fs::write(&file, text).unwrap();
-        let mut s = Settings::load(home.path()).unwrap();
-        assert_eq!(s.fetch_every().unwrap(), None);
-        s.set_fetch_every(Some(5)).unwrap();
-        s.save().unwrap();
+    fn a_change_leaves_the_rest_of_the_file_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("braid");
+        assert_eq!(Settings::load(&home).unwrap(), Settings::default());
+        let text = |v: &str| Some(toml::Value::from(v));
+        set(&home, "editor", text("zed")).unwrap();
         assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            format!("{text}fetch_every_minutes = 5\n")
+            Settings::load(&home).unwrap().editor.as_deref(),
+            Some("zed")
         );
-        let mut s = Settings::load(home.path()).unwrap();
-        s.set_fetch_every(Some(0)).unwrap();
-        s.save().unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-    }
 
-    #[test]
-    fn a_file_it_cannot_read_is_never_written_over() {
-        let home = tempfile::tempdir().unwrap();
-        let file = home.path().join(SETTINGS_FILE);
-        std::fs::write(&file, "git = \n").unwrap();
-        let e = Settings::load(home.path()).unwrap_err().to_string();
-        assert!(e.contains("settings.toml is not valid"), "{e}");
+        let theirs =
+            "# mine\nusage = false\nfuture = [1, 2]\n\n[radar]\neditor = \"not this one\"\n";
+        std::fs::write(Settings::path(&home), theirs).unwrap();
+        assert_eq!(Settings::load(&home).unwrap().editor, None);
+        set(&home, "editor", text("a \"b\" {file}")).unwrap();
+        assert_eq!(
+            Settings::load(&home).unwrap().editor.as_deref(),
+            Some("a \"b\" {file}")
+        );
+        let now = std::fs::read_to_string(Settings::path(&home)).unwrap();
+        assert!(
+            now.starts_with("# mine\nusage = false\nfuture = [1, 2]\n"),
+            "{now}"
+        );
+        assert!(
+            now.ends_with("[radar]\neditor = \"not this one\"\n"),
+            "{now}"
+        );
+        set(&home, "editor", text("code")).unwrap();
+        set(&home, "editor", None).unwrap();
+        let back = std::fs::read_to_string(Settings::path(&home)).unwrap();
+        assert_eq!(back, theirs);
 
-        std::fs::write(&file, "[git]\nfetch_every_minutes = \"often\"\n").unwrap();
-        let s = Settings::load(home.path()).unwrap();
-        let e = s.fetch_every().unwrap_err().to_string();
-        assert!(e.contains("whole number of minutes"), "{e}");
-
-        std::fs::write(&file, "git = 3\n").unwrap();
-        let mut s = Settings::load(home.path()).unwrap();
-        assert!(s.set_fetch_every(Some(5)).is_err());
+        // A value over several lines, and a file that isn't TOML.
+        std::fs::write(
+            Settings::path(&home),
+            "editor = \"\"\"a\nb\"\"\"\nusage = true\n",
+        )
+        .unwrap();
+        set(&home, "editor", text("subl")).unwrap();
+        let now = std::fs::read_to_string(Settings::path(&home)).unwrap();
+        assert_eq!(now, "editor = \"subl\"\nusage = true\n");
+        std::fs::write(Settings::path(&home), "editor = \n").unwrap();
+        assert!(matches!(Settings::load(&home), Err(Error::Parse { .. })));
+        assert!(set(&home, "editor", None).is_err(), "never overwritten");
     }
 }

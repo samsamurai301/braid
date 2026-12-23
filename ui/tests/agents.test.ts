@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accessibleName, context, inboxOrder, markerClass, markerHost, needs, stateLabel } from '../src/lib/agents.ts';
+import { accessibleName, context, inboxOrder, markerClass, markerHost, modelName, needs, stateLabel, title } from '../src/lib/agents.ts';
 import { Graph } from '../src/lib/graph.ts';
 import type { MapNode, Session } from '../src/lib/types.ts';
 
@@ -8,11 +8,20 @@ function session(over: Partial<Session> = {}): Session {
     id: 's1', agent: 'claude-code', name: 'Claude Code', monogram: 'CC', model: 'claude-opus-5', state: 'working',
     reason: null, summary: null, guessed: false, seen: false, inbox: false, repo: 'R', repo_name: 'web',
     branch: 'main', worktree: null, cwd: '/home/dev/acme/web', target: ['W', 'R', 'D', 'F'], file: 'src/a.ts',
-    files: ['src/a.ts'], edited: 1, added: 3, removed: 1, started: 1, since: 1, last: 1, focusable: true, ...over,
+    files: ['src/a.ts'], edited: 1, added: 3, removed: 1, started: 1, since: 1, last: 1, focusable: true, usage: null, overlaps: 0, ...over,
   };
 }
 
 describe('agent copy', () => {
+  it('says a model as people do, and leaves IDs it doesn’t know alone', () => {
+    expect(['claude-opus-5-6', 'claude-sonnet-5', 'claude-haiku-4-5-20251001', 'gpt-5.6-sol', 'claude-3-5-sonnet-20241022'].map(modelName)).toEqual([
+      'Opus 5.6', 'Sonnet 5', 'Haiku 4.5', 'gpt-5.6-sol', 'claude-3-5-sonnet-20241022',
+    ]);
+    expect(title(session())).toBe('Claude Code · Opus 5');
+    expect(title(session({ model: null }))).toBe('Claude Code');
+    expect(context(session(), false)).toBe('web · main');
+  });
+
   it('names markers and says what is needed in plain words', () => {
     const asking = session({ state: 'waiting', reason: 'permission', summary: 'Wants to run npm test', inbox: true });
     expect(accessibleName(asking)).toBe('Claude Code in web, waiting for permission');

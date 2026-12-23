@@ -17,6 +17,7 @@ pub mod carry;
 pub mod gitai;
 pub mod hash;
 pub mod ledger;
+pub mod links;
 pub mod ranges;
 pub mod seal;
 
@@ -25,7 +26,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub use blame::{Blamer, Counts, LineAuthor, blame, counts};
+pub use blame::{Blamer, CommitShare, Counts, LineAuthor, blame, commit_share, counts};
 pub use braid_note::BraidNote;
 pub use gitai::{AgentId, AuthorshipLog};
 pub use hash::{inserted_lines, line_hash, session_key};

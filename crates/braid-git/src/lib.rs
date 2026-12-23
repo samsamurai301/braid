@@ -9,21 +9,28 @@
 
 pub mod diff;
 pub mod extra;
+mod find;
 pub mod flow;
 mod history;
 pub mod ignore;
+mod index;
 pub mod lanes;
 pub mod lfs;
 pub mod log;
+pub mod message;
 pub mod ops;
+pub mod overlap;
 mod parse;
+pub mod patch;
 pub mod predict;
 pub mod rebase;
 pub mod refs;
 pub mod remote;
 pub mod run;
 pub mod show;
+pub mod stash;
 pub mod status;
+pub mod submodule;
 pub mod work;
 mod worktree;
 
@@ -31,10 +38,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 pub use history::{
-    AddedLines, BlameLine, CommitMeta, EMPTY_TREE, NOT_COMMITTED, parse_added, parse_blame,
-    unquote_c,
+    AddedLines, BlameLine, CommitMeta, EMPTY_TREE, LiveCommit, NOT_COMMITTED, parse_added,
+    parse_blame, unquote_c,
 };
 pub use parse::{NumstatEntry, parse_numstat};
 pub use worktree::{WorktreeEntry, parse_status, parse_worktrees};
@@ -218,7 +226,8 @@ impl Repo {
     }
 
     /// The branch the repo integrates into: `origin/HEAD` if set, else
-    /// `main` or `master` if they exist, else the current branch.
+    /// the first of `main`, `master`, `trunk` and `develop` that exists,
+    /// else the current branch.
     pub fn default_branch(&self) -> Result<Option<String>> {
         if let Some(out) =
             self.run_ok(&["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])?
@@ -228,7 +237,7 @@ impl Repo {
                 return Ok(Some(branch.to_string()));
             }
         }
-        for candidate in ["main", "master"] {
+        for candidate in ["main", "master", "trunk", "develop"] {
             let r = format!("refs/heads/{candidate}");
             if self.run_ok(&["show-ref", "--verify", "-q", &r])?.is_some() {
                 return Ok(Some(candidate.to_string()));
@@ -323,8 +332,18 @@ impl Repo {
         Ok(split_z(&out).into_iter().collect())
     }
 
+    /// A write: git as the person's shell starts it, for the hooks it runs.
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new("git");
+        self.command_of(Path::new("git"), args)
+    }
+
+    /// A read, which runs no hooks.
+    fn read_command(&self, args: &[&str]) -> Command {
+        self.command_of(program(), args)
+    }
+
+    fn command_of(&self, git: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(git);
         cmd.arg("-C")
             .arg(&self.root)
             .args(args)
@@ -334,6 +353,9 @@ impl Repo {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if names_paths(args) {
+            cmd.env("GIT_LITERAL_PATHSPECS", "1");
+        }
         cmd
     }
 
@@ -344,12 +366,23 @@ impl Repo {
 
     /// Runs git; exit 0 gives stdout, any other exit gives None.
     fn run_ok(&self, args: &[&str]) -> Result<Option<Vec<u8>>> {
-        let out = self.command(args).output().map_err(Error::Spawn)?;
+        let out = self.read_command(args).output().map_err(Error::Spawn)?;
         Ok(out.status.success().then_some(out.stdout))
     }
 
     fn run_with_input(&self, args: &[&str], input: &[u8], ok_codes: &[i32]) -> Result<Vec<u8>> {
-        let mut cmd = self.command(args);
+        self.run_env(args, input, ok_codes, &[])
+    }
+
+    fn run_env(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        ok_codes: &[i32],
+        env: &[(&'static str, std::ffi::OsString)],
+    ) -> Result<Vec<u8>> {
+        let mut cmd = self.read_command(args);
+        cmd.envs(env.iter().map(|(k, v)| (k, v)));
         if !input.is_empty() {
             cmd.stdin(Stdio::piped());
         }
@@ -378,6 +411,48 @@ impl Repo {
             })
         }
     }
+}
+
+/// The git to start for reads. On macOS `/usr/bin/git` is a launcher that
+/// looks up the real one each time, which takes as long as git itself does
+/// for a small read; so ask it once where that is.
+fn program() -> &'static Path {
+    static REAL: OnceLock<Option<PathBuf>> = OnceLock::new();
+    REAL.get_or_init(|| {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let path = std::env::var_os("PATH")?;
+        let found = std::env::split_paths(&path)
+            .map(|d| d.join("git"))
+            .find(|p| p.is_file())?;
+        if found != Path::new("/usr/bin/git") {
+            return None;
+        }
+        let out = Command::new(&found).arg("--exec-path").output().ok()?;
+        let dir = String::from_utf8(out.stdout).ok()?;
+        Some(Path::new(dir.trim()).join("git"))
+    })
+    .as_deref()
+    // It moves when Xcode is updated or removed under a running daemon.
+    .filter(|p| p.is_file())
+    .unwrap_or(Path::new("git"))
+}
+
+/// Whether git is given paths, which are always files the person picked and
+/// never patterns: `[id].ts` must not take `i.ts` along. Not said to every
+/// command, because git hands it on to hooks and tools it starts, whose own
+/// patterns would stop working. The log's path filter is typed, so that may
+/// be a pattern; a file's history names one file.
+fn names_paths(args: &[&str]) -> bool {
+    let end = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+    let (opts, paths) = args.split_at(end);
+    let typed = opts.contains(&"log") && !opts.contains(&"--follow");
+    (paths.len() > 1 || opts.iter().any(|a| a.starts_with("--pathspec-from-file")))
+        && !opts
+            .iter()
+            .any(|a| matches!(*a, "clone" | "lfs" | "submodule"))
+        && !typed
 }
 
 fn split_z(bytes: &[u8]) -> Vec<String> {

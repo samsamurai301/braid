@@ -13,8 +13,12 @@
   } from '../agents.ts';
   import { ApiError } from '../api.ts';
   import { app, type AgentsTab } from '../app.svelte.ts';
-  import { formatNumber } from '../format.ts';
+  import { formatCount, formatNumber } from '../format.ts';
+  import { against, LEVEL, loud, overlapsOf, spent, spentInFull, tone, worstFirst } from '../observe.ts';
   import type { Session } from '../types.ts';
+  import OverlapItem from './OverlapItem.svelte';
+  import SessionView from './SessionView.svelte';
+  import UsageTab from './UsageTab.svelte';
   import WorktreesTab from './WorktreesTab.svelte';
 
   let now = $state(Date.now());
@@ -23,13 +27,48 @@
 
   const inbox = $derived(inboxOrder(app.sessions));
   const fleet = $derived(fleetOrder(app.sessions));
-  const tabs = $derived<{ id: AgentsTab; label: string; n: number }[]>([
-    { id: 'inbox', label: 'Inbox', n: inbox.length },
+  const clashes = $derived(app.overlaps.filter(loud).sort(worstFirst));
+  /** Put away, but still going on. */
+  const dismissed = $derived(app.overlaps.filter((o) => o.dismissed && o.level !== 'file').sort(worstFirst));
+  let showDismissed = $state(false);
+  const tabs = $derived<{ id: AgentsTab; label: string; n: number | null }[]>([
+    { id: 'inbox', label: 'Inbox', n: inbox.length + clashes.length },
     { id: 'fleet', label: 'Fleet', n: fleet.length },
+    { id: 'usage', label: 'Usage', n: null },
     { id: 'worktrees', label: 'Worktrees', n: app.worktrees.filter((w) => !w.parked).length },
   ]);
 
   let panel: HTMLElement;
+
+  // Coming back from a session: focus returns to its card.
+  let was: string | null = null;
+  $effect(() => {
+    const now = app.opened;
+    const left = was;
+    was = now;
+    if (now || !left) return;
+    void tick().then(() => {
+      const card = panel?.querySelector<HTMLElement>(`[data-session="${CSS.escape(left)}"]`);
+      if (card) card.focus();
+      else focusTab();
+    });
+  });
+
+  // An overlap picked on the map or on a card: bring it into view.
+  $effect(() => {
+    const id = app.overlap;
+    if (!id || app.agentsTab !== 'inbox' || app.opened) return;
+    if (clashes.every((o) => o.id !== id) && dismissed.some((o) => o.id === id)) showDismissed = true;
+    void tick().then(() => panel?.querySelector(`[data-overlap="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' }));
+  });
+
+  /** A row left the inbox: keep focus in it. */
+  async function rowGone(): Promise<void> {
+    await tick();
+    const next = panel?.querySelector<HTMLElement>('.item button');
+    if (next) next.focus();
+    else focusTab();
+  }
 
   /** The selected tab: where focus goes when the panel opens. */
   function focusTab(): void {
@@ -100,7 +139,12 @@
   }
 </script>
 
-<aside class="agents" aria-label="Agents" bind:this={panel}>
+<aside class="agents" class:wide={app.opened} aria-label="Agents" bind:this={panel} bind:offsetWidth={app.covered}>
+{#if app.opened}
+  {#key app.opened}
+    <SessionView id={app.opened} back={tabs.find((t) => t.id === app.agentsTab)?.label ?? 'Fleet'} />
+  {/key}
+{:else}
   <header>
     <div class="tabs" role="tablist" aria-label="Agents">
       {#each tabs as t (t.id)}
@@ -115,7 +159,7 @@
           onkeydown={tabKey}
         >
           {t.label}
-          <span class="count">{formatNumber(t.n)}</span>
+          {#if t.n !== null}<span class="count">{formatNumber(t.n)}</span>{/if}
         </button>
       {/each}
     </div>
@@ -131,10 +175,13 @@
 
   {#if app.agentsTab === 'inbox'}
     <div id="agents-panel-inbox" role="tabpanel" aria-labelledby="agents-tab-inbox" class="body">
-      {#if inbox.length === 0}
+      {#if inbox.length + clashes.length === 0}
         <p class="empty">Nothing waiting on you.</p>
       {:else}
-        <ul class="list">
+        <ul class="list" aria-label="Inbox">
+          {#each clashes as o (o.id)}
+            <OverlapItem overlap={o} ongone={rowGone} />
+          {/each}
           {#each inbox as s (s.id)}
             <li class="bd-inbox item" class:picked={app.session === s.id}>
               <span class={markerClass(s)} aria-hidden="true">{s.monogram}</span>
@@ -154,8 +201,24 @@
           {/each}
         </ul>
       {/if}
+      {#if dismissed.length}
+        <button
+          class="put-away bd-btn bd-btn--ghost bd-btn--sm"
+          aria-expanded={showDismissed}
+          onclick={() => (showDismissed = !showDismissed)}>{formatCount(dismissed.length, 'dismissed overlap')}</button
+        >
+        {#if showDismissed}
+          <ul class="list" aria-label="Dismissed overlaps">
+            {#each dismissed as o (o.id)}
+              <OverlapItem overlap={o} ongone={rowGone} />
+            {/each}
+          </ul>
+        {/if}
+      {/if}
       <p class="rule">You answer in the agent’s own window. Braid never answers for you.</p>
     </div>
+  {:else if app.agentsTab === 'usage'}
+    <UsageTab />
   {:else if app.agentsTab === 'worktrees'}
     <WorktreesTab />
   {:else}
@@ -168,14 +231,15 @@
       {:else}
         <ul class="list cards">
           {#each fleet as s (s.id)}
+            {@const mine = overlapsOf(app.overlaps, s.id)}
             <li>
               <!-- The title button is the keyboard way in; a click anywhere on the card does the same. -->
               <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-              <article class="bd-session card" class:picked={app.session === s.id} onclick={() => app.showSession(s)}>
+              <article class="bd-session card" class:picked={app.session === s.id} onclick={() => app.openSession(s.id)}>
                 <header>
-                  <span class={markerClass(s)} aria-hidden="true">{s.monogram}</span>
+                  <span class={markerClass(s, mine.some((o) => o.level === 'conflict'))} aria-hidden="true">{s.monogram}</span>
                   <h4>
-                    <button class="name" onclick={(e) => { e.stopPropagation(); app.showSession(s); }}>{title(s)}</button>
+                    <button class="name" data-session={s.id} onclick={(e) => { e.stopPropagation(); app.openSession(s.id); }}>{title(s)}</button>
                   </h4>
                   <span class={badge(s)} title={s.guessed ? 'No activity for 30 minutes; probably closed' : undefined}
                     >{stateLabel(s)}</span
@@ -184,16 +248,24 @@
                 {#if s.state === 'waiting' && s.summary}
                   <p class="wants">{s.summary}</p>
                 {/if}
-                <span class="bd-where">{context(s)}</span>
+                <span class="bd-where">{context(s, !s.files.length)}</span>
                 {#if s.files.length}
                   <span class="bd-files">
                     {s.files.slice(0, 3).join(', ')}{s.edited > 3 ? ` +${s.edited - 3} more` : ''}
                   </span>
                 {/if}
+                {#if mine[0]}
+                  {@const o = mine[0]}
+                  <button class="clash" onclick={(e) => { e.stopPropagation(); app.openOverlap(o.id); }}>
+                    <span class="bd-badge bd-badge--{tone(o.level) ?? 'warn'}">{LEVEL[o.level]}</span>
+                    <span>with {against(o, s.id, app.sessions)}{mine.length > 1 ? `, and ${mine.length - 1} more` : ''}</span>
+                  </button>
+                {/if}
                 <footer>
                   <span class="bd-add">+{formatNumber(s.added)}</span>
                   <span class="bd-del">−{formatNumber(s.removed)}</span>
                   <span>{duration((s.state === 'ended' ? s.last : now) - s.started)}</span>
+                  {#if s.usage}<span class="cost" title={spentInFull(s.usage)}>{spent(s.usage)}</span>{/if}
                 </footer>
               </article>
             </li>
@@ -202,16 +274,17 @@
       {/if}
     </div>
   {/if}
+{/if}
 </aside>
 
 <style>
   .agents {
     position: absolute;
-    top: var(--space-2);
+    top: calc(var(--space-2) + var(--map-top, 0px));
     left: var(--space-2);
     z-index: 4;
     width: min(var(--panel-width), calc(100% - 2 * var(--space-2)));
-    max-height: calc(100% - var(--space-2) - var(--space-3) - 64px);
+    max-height: calc(100% - var(--space-2) - var(--space-3) - 64px - var(--map-top, 0px));
     display: flex;
     flex-direction: column;
     border: 1px solid var(--line);
@@ -221,6 +294,10 @@
     font: var(--body-sm);
     color: var(--ink);
     animation: slide 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  /* A session needs room for paths and commands. */
+  .agents.wide {
+    width: min(calc(var(--panel-width) * 1.3), calc(100% - 2 * var(--space-2)));
   }
   @keyframes slide {
     from {
@@ -247,7 +324,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
-    padding: 4px var(--space-3);
+    padding: 4px 10px;
     border: 0;
     border-radius: var(--radius-pill);
     background: transparent;
@@ -263,6 +340,7 @@
   }
   .tab:focus-visible,
   .name:focus-visible,
+  .clash:focus-visible,
   .bd-btn:focus-visible {
     outline: var(--stroke-strong) solid var(--accent);
     outline-offset: 2px;
@@ -333,6 +411,32 @@
   .wants {
     margin: 0;
     font-weight: 600;
+  }
+  .clash {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: var(--body-sm);
+    text-align: left;
+    cursor: pointer;
+  }
+  .clash:hover span + span {
+    text-decoration: underline;
+  }
+  .clash .bd-badge {
+    flex: none;
+  }
+  .cost {
+    margin-left: auto;
+    color: var(--ink-muted);
+  }
+  .put-away {
+    margin: var(--space-2) var(--space-3);
+    color: var(--ink-muted);
   }
   .bd-where,
   .bd-files {

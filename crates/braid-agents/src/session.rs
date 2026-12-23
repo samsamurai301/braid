@@ -306,6 +306,7 @@ mod tests {
             call: None,
             files: Vec::new(),
             edits: Vec::new(),
+            detail: None,
             summary: None,
         }
     }

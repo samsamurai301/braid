@@ -1035,6 +1035,14 @@ async fn a_stash_is_compared_with_the_files_on_disk() {
         .map(|l| l["t"].as_str().unwrap())
         .collect();
     assert_eq!(lines, ["stashed", "local"]);
+    let patch = d
+        .get("patch?from=stash-work&index=0&paths=%5B%22new.txt%22%5D")
+        .await;
+    let patch = patch.as_str().unwrap();
+    assert!(patch.contains("-stashed\n+local\n"), "{patch}");
+    assert!(!patch.contains("cart.ts"), "{patch}");
+    let map = d.get("map?from=stash-work&index=0").await;
+    assert_eq!(map["files"], 3, "{map}");
     assert_eq!(d.dirt(), before, "looking changes nothing");
     d.git(&["checkout", "-q", "--", "kept.txt", "src/cart.ts"]);
     d.git(&["stash", "drop", "-q"]);

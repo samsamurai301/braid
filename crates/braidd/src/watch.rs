@@ -73,6 +73,14 @@ fn apply(handle: &WsHandle, manifest: &std::path::Path, batch: Vec<PathBuf>) {
     if hints_worktrees(handle, &batch) {
         handle.worktrees_dirty.notify_one();
     }
+    let files: Vec<PathBuf> = batch
+        .iter()
+        .filter(|p| relevant(p) || worktree_record(p))
+        .cloned()
+        .collect();
+    if !files.is_empty() {
+        handle.touched(files);
+    }
     // The git client: any change to a repo's files, index, HEAD, refs or
     // operation state means its status may differ.
     let git_touched: BTreeSet<braid_graph::NodeId> = {

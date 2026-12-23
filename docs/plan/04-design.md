@@ -71,7 +71,7 @@ Every authorship claim carries a grade: A captured, B observed, C imported, D we
 
 #### Lenses
 
-Lens scales run `lens-1` to `lens-5`, one hue, light to dark, so more always means darker. Every lens shows its legend and a one-line note on how it is measured.
+Lens scales run `lens-1` to `lens-5`, one hue, light to dark, so more always means darker (lighter on the dark theme). Every lens shows its legend and a one-line note on how it is measured.
 
 #### Type
 
@@ -282,11 +282,12 @@ One agent session in one worktree, as shown in the fleet panel: tool and task, w
 
 - Markup: `article.bd-session` with a `header` (marker, task name, state badge), `.bd-where` (repo and worktree), `.bd-files` (up to three paths, then "+n more") and a `footer` (added and removed lines, elapsed time).
 - The consumer provides the session, its worktree, its state and its counts.
-- Clicking the card selects the session on the map; it never opens the agent itself.
+- Clicking the card opens the session's page and shows it on the map; it never opens the agent itself.
+- Usage goes in the footer as an estimate (`est. $0.42`), and an overlap gets a badge that opens it in the inbox.
 
 ### InboxItem
 
-Something waiting on a person: a permission prompt, a question, finished work ready for review, or a predicted conflict. The inbox is a list of these, newest first, and empty is the goal.
+Something waiting on a person: a permission prompt, a question, finished work ready for review, or an overlap. The inbox is a list of these, overlaps first, then the newest, and empty is the goal.
 
 - Markup: `div.bd-inbox` with a marker, a `strong` line saying what is needed, a `.bd-ctx` line (repo, worktree, file) and `.bd-actions`.
 - Say what is needed in plain words: "Wants to run npm test", not "PermissionRequest".

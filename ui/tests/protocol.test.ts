@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { decode } from '@msgpack/msgpack';
 import { describe, expect, it } from 'vitest';
 import { Graph } from '../src/lib/graph.ts';
+import { heatWords, overlapSentence } from '../src/lib/observe.ts';
 import type { MapNode, ServerMsg } from '../src/lib/types.ts';
 
 const fixture = new URL('../../crates/braid-stream/tests/fixtures/snapshot.msgpack', import.meta.url);
@@ -85,6 +86,43 @@ describe('the worktrees frame', () => {
       created: 1_793_900_000,
     });
     expect(probe).toMatchObject({ name: 'probe', braid: false, parked: true, base: null, setup: null, ahead: null });
+    const g = new Graph();
+    expect(g.apply(msg)).toBe('ok');
+    expect(g.nodes.size).toBe(0);
+  });
+});
+
+describe('the frames agents’ work arrives in', () => {
+  const read = (name: string) =>
+    decode(readFileSync(new URL(`../../crates/braid-stream/tests/fixtures/${name}.msgpack`, import.meta.url))) as ServerMsg;
+
+  it('decodes usage, and keeps none apart from zero', () => {
+    const msg = read('sessions');
+    if (msg.t !== 'sessions') throw new Error(msg.t);
+    expect(msg.sessions[0]).toMatchObject({
+      usage: { input: 1200, output: 34_500, cache_read: 2_400_000, cache_write: 81_000, requests: 41, cost: 1_880_000, unpriced: 2 },
+      overlaps: 1,
+    });
+    expect(msg.sessions[1]?.usage).toBeNull();
+  });
+
+  it('decodes overlaps into the sentence the inbox shows', () => {
+    const msg = read('overlaps');
+    if (msg.t !== 'overlaps') throw new Error(msg.t);
+    const [o] = msg.overlaps;
+    if (!o) throw new Error('no overlap');
+    const names = [{ id: '01JSESSION1', name: 'Claude Code' }, { id: '01JSESSION2', name: 'Codex' }];
+    expect(overlapSentence(o, names)).toBe('Conflict: Claude Code (cart) and Codex (checkout) both change src/useCart.ts');
+    expect(o.files[0]).toMatchObject({ target: ['W', 'G', 'R', 'F'], a: [[40, 58]], b: [[41, 44], [57, 57]] });
+    expect(new Graph().apply(msg)).toBe('ok');
+  });
+
+  it('decodes heat, and leaves the map alone', () => {
+    const msg = read('heat');
+    if (msg.t !== 'heat') throw new Error(msg.t);
+    expect(msg.all).toBe(true);
+    const h = msg.nodes[0];
+    expect(heatWords(h, (h?.at ?? 0) + 60_000)).toBe('Claude Code 1 min ago · +12 −3');
     const g = new Graph();
     expect(g.apply(msg)).toBe('ok');
     expect(g.nodes.size).toBe(0);

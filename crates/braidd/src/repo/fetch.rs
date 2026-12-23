@@ -3,7 +3,7 @@
 //! Off is the default: Braid makes no network call nobody configured.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use braid_git::Repo;
 use braid_git::run::Live;
-use braid_ws::Settings;
+use braid_ws::{Settings, settings};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -177,13 +177,10 @@ pub async fn fetch_all(State(app): State<Arc<AppState>>, Json(b): Json<FetchAllI
     }
     let repos = repos_of(&app, Some(&b.ws)).await;
     let total = repos.len();
-    let act = app.repos.activities.start(
-        &app.repos.events,
-        &b.ws,
-        "",
-        "Fetch all repos",
-        "git fetch --all",
-    );
+    let act = app
+        .repos
+        .activities
+        .start(&app.repos.events, &b.ws, "", "Fetch all repos");
     let few = Arc::new(Semaphore::new(AT_ONCE));
     let mut running = JoinSet::new();
     for (i, one) in repos.into_iter().enumerate() {
@@ -238,13 +235,11 @@ async fn fetch_one(app: &AppState, act: &Arc<Act>, one: &One, prune: bool) -> Fe
             return Ok(false);
         }
         let line = |l: &str| worker.line(&format!("{name}: {l}"));
-        repo.fetch_plainly(
-            prune,
-            Live {
-                line: Some(&line),
-                cancel: Some(&worker.cancel),
-            },
-        )?;
+        let live = Live {
+            line: Some(&line),
+            cancel: Some(&worker.cancel),
+        };
+        worker.watch(|| repo.fetch_plainly(prune, live))?;
         Ok::<_, braid_git::Error>(true)
     })
     .await;
@@ -278,7 +273,7 @@ pub fn watch(app: Arc<AppState>) {
 
 /// Fetches every repo whose turn it is. Answers how many were tried.
 pub async fn background_round(app: &Arc<AppState>) -> usize {
-    let every = match Settings::load(&app.home).and_then(|s| s.fetch_every()) {
+    let every = match fetch_every(&app.home) {
         Ok(Some(minutes)) => Duration::from_secs(u64::from(minutes) * 60),
         Ok(None) => {
             lock(&app.repos.quiet.tried).clear();
@@ -355,7 +350,6 @@ async fn fetch_quietly(app: &Arc<AppState>, one: One) -> Tried {
             &one.ws,
             &one.id,
             "Fetch in the background",
-            "git fetch --all",
         );
         let running = Arc::new(Running {
             act,
@@ -375,7 +369,8 @@ async fn fetch_quietly(app: &Arc<AppState>, one: One) -> Tried {
             line: Some(&line),
             cancel: Some(&worker.cancel),
         };
-        let _ = tell.send(Repo::open(&root).and_then(|r| r.fetch_unasked(live)));
+        let done = worker.watch(|| Repo::open(&root).and_then(|r| r.fetch_unasked(live)));
+        let _ = tell.send(done);
     });
     let mut late = false;
     let done = match tokio::time::timeout(LONGEST, &mut told).await {
@@ -423,6 +418,12 @@ pub struct GitSettingsIn {
     fetch_every: Option<u32>,
 }
 
+/// The setting as it's used: 0 is as good as none.
+fn fetch_every(home: &Path) -> braid_ws::Result<Option<u32>> {
+    let set = Settings::load(home)?.fetch_every_minutes;
+    Ok(set.filter(|minutes| *minutes > 0))
+}
+
 fn answer(done: braid_ws::Result<Option<u32>>) -> Response {
     match done {
         Ok(minutes) => Json(json!({ "fetch_every": minutes })).into_response(),
@@ -430,21 +431,19 @@ fn answer(done: braid_ws::Result<Option<u32>>) -> Response {
     }
 }
 
-pub async fn settings(State(app): State<Arc<AppState>>) -> Response {
-    answer(Settings::load(&app.home).and_then(|s| s.fetch_every()))
+pub async fn git_settings(State(app): State<Arc<AppState>>) -> Response {
+    answer(fetch_every(&app.home))
 }
 
-pub async fn set_settings(
+pub async fn set_git_settings(
     State(app): State<Arc<AppState>>,
     Json(b): Json<GitSettingsIn>,
 ) -> Response {
     let saved = {
         let _one = lock(&app.repos.quiet.settings);
-        Settings::load(&app.home).and_then(|mut s| {
-            s.set_fetch_every(b.fetch_every)?;
-            s.save()?;
-            s.fetch_every()
-        })
+        let every = b.fetch_every.filter(|minutes| *minutes > 0);
+        let every = every.map(|minutes| toml::Value::from(i64::from(minutes)));
+        settings::set(&app.home, "fetch_every_minutes", every).and_then(|()| fetch_every(&app.home))
     };
     if matches!(saved, Ok(Some(_))) {
         // On means now, not after the next look.

@@ -36,9 +36,11 @@ export function stateWords(s: Session): string {
   }
 }
 
-/** `bd-agent` plus its state modifier. */
-export function markerClass(s: Session): string {
+/** `bd-agent` plus its state modifier. Waiting comes first: that agent is
+ * stopped until you answer, a conflict only gets worse. */
+export function markerClass(s: Session, conflict = false): string {
   if (s.state === 'waiting') return 'bd-agent bd-agent--waiting';
+  if (conflict) return 'bd-agent bd-agent--conflict';
   if (s.state === 'ready' || s.state === 'idle' || s.state === 'ended') return 'bd-agent bd-agent--done';
   return 'bd-agent';
 }
@@ -49,8 +51,8 @@ export function place(s: Session): string {
 }
 
 /** "Claude Code in web, waiting for permission" (04-design.md, AgentMarker). */
-export function accessibleName(s: Session): string {
-  return `${s.name} in ${place(s)}, ${stateWords(s)}`;
+export function accessibleName(s: Session, conflict = false): string {
+  return `${s.name} in ${place(s)}, ${stateWords(s)}${conflict ? ', in a conflict' : ''}`;
 }
 
 /** What an inbox item says is needed. */
@@ -60,19 +62,27 @@ export function needs(s: Session): string {
   return stateLabel(s);
 }
 
-/** "web · braid/cart · src/useCart.ts" */
-export function context(s: Session): string {
+/** "web · braid/cart · src/useCart.ts"; without the file where the files
+ * are listed anyway. */
+export function context(s: Session, file = true): string {
   const parts: string[] = [];
   if (s.repo_name) parts.push(s.repo_name);
   if (s.worktree) parts.push(`worktree ${s.worktree}`);
   else if (s.branch) parts.push(s.branch);
-  if (s.file) parts.push(s.file);
+  if (file && s.file) parts.push(s.file);
   return parts.join(' · ') || s.cwd;
 }
 
-/** "Claude Code · claude-opus-5" */
-export function title(s: Session): string {
-  return s.model ? `${s.name} · ${s.model}` : s.name;
+/** A model as people say it: "Opus 5.6" for `claude-opus-5-6`. An ID in
+ * another shape stays as the agent reported it. */
+export function modelName(id: string): string {
+  const m = /^claude-([a-z])([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(id);
+  return m ? `${m[1]?.toUpperCase()}${m[2]} ${m[3]}${m[4] ? `.${m[4]}` : ''}` : id;
+}
+
+/** "Claude Code · Opus 5.6" */
+export function title(s: { name: string; model?: string | null }): string {
+  return s.model ? `${s.name} · ${modelName(s.model)}` : s.name;
 }
 
 /** "4 min", "2 h 5 min". */

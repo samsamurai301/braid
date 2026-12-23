@@ -6,6 +6,8 @@ use crate::{Commit, Error, LineChange, Rename, Result};
 pub struct NumstatEntry {
     /// The path after the change (the new path for a rename).
     pub path: String,
+    /// Where a renamed file was.
+    pub orig: Option<String>,
     pub change: LineChange,
 }
 
@@ -26,9 +28,12 @@ pub fn parse_numstat(bytes: &[u8]) -> Result<Vec<NumstatEntry>> {
         let binary = a == "-" || d == "-";
         let added = if binary { 0 } else { count(a)? };
         let removed = if binary { 0 } else { count(d)? };
+        let mut orig = None;
         let path = if path.is_empty() {
             // Rename: the old path, then the new one, follow as fields.
-            let _old = fields.next();
+            orig = fields
+                .next()
+                .map(|o| String::from_utf8_lossy(o).into_owned());
             let new = fields
                 .next()
                 .ok_or_else(|| Error::Unexpected("numstat rename without a new path".into()))?;
@@ -38,6 +43,7 @@ pub fn parse_numstat(bytes: &[u8]) -> Result<Vec<NumstatEntry>> {
         };
         out.push(NumstatEntry {
             path,
+            orig,
             change: LineChange {
                 added,
                 removed,

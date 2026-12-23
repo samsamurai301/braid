@@ -335,7 +335,7 @@ The budgets that agents depend on are already met by v0.1; the open risk is the 
 | Saved file to map update | Under 1 s | Not measured |
 | Map pan and zoom, 100,000-file workspace | 60 fps, at most about 20,000 tiles drawn at once | Not measured |
 | Lens switch | Under 100 ms | Not measured |
-| Collision check per pair | Under 50 ms | Not measured separately |
+| Collision check per pair | Under 50 ms | 39 ms with 40 shared files (23 Dec 2026) |
 | Daemon memory with 50 repos | Under 400 MB; idle CPU near zero | Not measured |
 | Initial UI download | Under 500 KB gzipped | Not built |
 

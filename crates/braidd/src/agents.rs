@@ -15,13 +15,15 @@ use braid_agents::capture::{Resolver, canonical_file, record};
 use braid_agents::session::{SILENT_MS, Terminal};
 use braid_agents::{Agent, EventKind, EventLog, HookEvent, Session, State};
 use braid_git::Repo;
-use braid_graph::NodeId;
+use braid_graph::{NodeId, RepoInfo};
 use braid_prov::Ledger;
-use braid_stream::WireSession;
+use braid_prov::links::Links;
+use braid_stream::{WireSession, WireUsage};
 use tokio::sync::broadcast;
 
+use crate::edits::{Edit, Edits};
 use crate::prov::AuthJob;
-use crate::state::{AppState, lock};
+use crate::state::{AppState, WsHandle, lock};
 
 /// Ended sessions stay in the fleet this long.
 const SHOW_ENDED_MS: i64 = 60 * 60 * 1000;
@@ -60,6 +62,10 @@ pub struct Placement {
 pub struct Fleet {
     pub sessions: HashMap<(Agent, String), Session>,
     pub placed: HashMap<String, Placement>,
+    /// Session ID → what it used, once something was read.
+    pub usage: HashMap<String, WireUsage>,
+    /// Workspace → session ID → overlaps to warn about.
+    pub overlaps: HashMap<String, HashMap<String, u32>>,
 }
 
 impl Fleet {
@@ -75,11 +81,24 @@ impl Fleet {
             .filter(|s| s.state != State::Ended || now - s.state_since < SHOW_ENDED_MS)
             .filter_map(|s| {
                 let p = self.placed.get(&s.id)?;
-                (p.ws.as_deref() == Some(ws)).then(|| (s.started, wire(s, p)))
+                (p.ws.as_deref() == Some(ws)).then(|| (s.started, self.one(s, p)))
             })
             .collect();
         out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
         out.into_iter().map(|(_, w)| w).collect()
+    }
+}
+
+impl Fleet {
+    pub fn one(&self, s: &Session, p: &Placement) -> WireSession {
+        let overlaps =
+            p.ws.as_ref()
+                .and_then(|ws| self.overlaps.get(ws)?.get(&s.id));
+        WireSession {
+            usage: self.usage.get(&s.id).copied(),
+            overlaps: overlaps.copied().unwrap_or(0),
+            ..wire(s, p)
+        }
     }
 }
 
@@ -117,6 +136,8 @@ pub fn wire(s: &Session, p: &Placement) -> WireSession {
         since: s.state_since,
         last: s.last_event,
         focusable: !s.terminal.is_empty(),
+        usage: None,
+        overlaps: 0,
     }
 }
 
@@ -126,6 +147,15 @@ pub struct Agents {
     pub changed: broadcast::Sender<String>,
     pub ledger: Mutex<Option<Ledger>>,
     log: Mutex<Option<EventLog>>,
+    /// A second connection to the same log, so a long read never holds up
+    /// a hook.
+    pub store: Mutex<Option<EventLog>>,
+    pub usage: crate::usage::Usage,
+    /// What agents wrote in the last day.
+    pub edits: Edits,
+    /// Repo → what its notes say about commits and sessions.
+    links: Mutex<HashMap<PathBuf, Arc<Mutex<Links>>>>,
+    commons: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
     tx: Mutex<Option<Sender<Job>>>,
     rx: Mutex<Option<Receiver<Job>>>,
     home: PathBuf,
@@ -145,6 +175,11 @@ impl Agents {
             changed: broadcast::channel(64).0,
             ledger: Mutex::new(ledger),
             log: Mutex::new(log),
+            store: Mutex::new(EventLog::open_in(home).ok()),
+            usage: crate::usage::Usage::new(home),
+            edits: Edits::default(),
+            links: Mutex::new(HashMap::new()),
+            commons: Mutex::new(HashMap::new()),
             tx: Mutex::new(Some(tx)),
             rx: Mutex::new(Some(rx)),
             home: home.to_path_buf(),
@@ -160,6 +195,45 @@ impl Agents {
         }
     }
 
+    /// A checkout's shared git folder, asked of git once.
+    pub fn common_dir(&self, root: &Path) -> Option<PathBuf> {
+        lock(&self.commons)
+            .entry(root.to_path_buf())
+            .or_insert_with(|| Repo::open(root).ok().and_then(|g| g.common_dir().ok()))
+            .clone()
+    }
+
+    pub fn handle(&self, app: &AppState, ws: &str) -> Option<Arc<WsHandle>> {
+        let handles = app.workspaces.blocking_read();
+        handles.iter().find(|h| h.id == ws).cloned()
+    }
+
+    /// The workspace repo with this shared git folder. Blocking.
+    pub fn repo_of(&self, app: &AppState, common: &Path) -> Option<(Arc<WsHandle>, RepoInfo)> {
+        let handles = app.workspaces.blocking_read().clone();
+        for h in handles {
+            let repos = h.lock().ws.repos();
+            let hit = repos
+                .into_iter()
+                .filter(|r| r.error.is_none())
+                .find(|r| self.common_dir(&r.root).as_deref() == Some(common));
+            if let Some(r) = hit {
+                return Some((h, r));
+            }
+        }
+        None
+    }
+
+    /// The repo's commit and session links, as its notes are now.
+    pub fn links(&self, repo: &Repo) -> braid_prov::Result<Arc<Mutex<Links>>> {
+        let links = lock(&self.links)
+            .entry(repo.root().to_path_buf())
+            .or_default()
+            .clone();
+        lock(&links).refresh(repo)?;
+        Ok(links)
+    }
+
     pub fn send(&self, job: Job) {
         if let Some(tx) = lock(&self.tx).as_ref() {
             let _ = tx.send(job);
@@ -171,6 +245,7 @@ impl Agents {
         let Some(rx) = lock(&self.rx).take() else {
             return;
         };
+        self.usage.start(app.clone());
         let worker_app = app.clone();
         let spawned = std::thread::Builder::new()
             .name("braid-agents".into())
@@ -192,22 +267,23 @@ impl Agents {
 struct Worker {
     app: Arc<AppState>,
     resolver: Resolver,
-    /// Workspace repo checkout → its git common directory.
-    common: HashMap<PathBuf, Option<PathBuf>>,
     /// Worktree root → branch, refreshed on turn ends.
     branches: HashMap<PathBuf, Option<String>>,
     dirty: HashSet<String>,
+    /// Workspaces an agent wrote in since the last flush.
+    written: HashSet<String>,
 }
 
 fn worker(app: Arc<AppState>, rx: Receiver<Job>) {
     let mut w = Worker {
         app,
         resolver: Resolver::default(),
-        common: HashMap::new(),
         branches: HashMap::new(),
         dirty: HashSet::new(),
+        written: HashSet::new(),
     };
     w.restore();
+    w.restore_edits();
     w.replay_spool();
     w.flush();
     while let Ok(job) = rx.recv() {
@@ -223,6 +299,58 @@ impl Worker {
     fn flush(&mut self) {
         for ws in self.dirty.drain() {
             let _ = self.app.agents.changed.send(ws);
+        }
+        for ws in self.written.drain() {
+            if let Some(h) = self.app.agents.handle(&self.app, &ws) {
+                self.app.agents.edits.tell(&h, now_ms());
+            }
+        }
+    }
+
+    /// Keeps an edit for the Agents lens and the overlap checks.
+    fn wrote(
+        &mut self,
+        s: (Agent, &str),
+        path: &Path,
+        at: i64,
+        (added, removed): (usize, usize),
+    ) -> Option<Arc<WsHandle>> {
+        let (wt, rel) = self.resolver.locate(path)?;
+        let (h, repo) = self.app.agents.repo_of(&self.app, &wt.common_dir)?;
+        self.written.insert(h.id.clone());
+        self.app.agents.edits.add([Edit {
+            at,
+            session: s.1.to_string(),
+            agent: s.0,
+            ws: h.id.clone(),
+            repo: repo.id,
+            checkout: wt.root,
+            path: rel,
+            added: added as u64,
+            removed: removed as u64,
+        }]);
+        Some(h)
+    }
+
+    /// The last day's edits, from the log.
+    fn restore_edits(&mut self) {
+        let since = now_ms() - crate::edits::DAY_MS;
+        let logged = lock(&self.app.agents.log)
+            .as_ref()
+            .and_then(|l| l.edits_since(since).ok())
+            .unwrap_or_default();
+        for (at, agent, session, what) in logged {
+            let Some(agent) = Agent::from_slug(&agent) else {
+                continue;
+            };
+            let found = lock(&self.app.agents.fleet)
+                .sessions
+                .get(&(agent, session))
+                .map(|s| (s.id.clone(), s.cwd.clone()));
+            let Some((id, cwd)) = found else { continue };
+            for (path, added, removed) in what.edits() {
+                self.wrote((agent, &id), &what.full(path, &cwd), at, (added, removed));
+            }
         }
     }
 
@@ -240,10 +368,27 @@ impl Worker {
             if let Some(ws) = &p.ws {
                 self.dirty.insert(ws.clone());
             }
+            self.read_usage(&s, p.ws.as_deref());
             let mut fleet = lock(&self.app.agents.fleet);
             fleet.placed.insert(s.id.clone(), p);
             fleet.sessions.insert((s.agent, s.agent_session.clone()), s);
         }
+    }
+
+    /// Has the session's usage read, off this thread.
+    fn read_usage(&mut self, s: &Session, ws: Option<&str>) {
+        let Some(transcript) = s.transcript.clone() else {
+            return;
+        };
+        let repo = self.resolver.worktree(&s.cwd).map(|w| w.common_dir);
+        self.app.agents.usage.read(crate::usage::Read {
+            agent: s.agent,
+            id: s.id.clone(),
+            key: s.key.clone(),
+            transcript,
+            repo,
+            ws: ws.map(str::to_string),
+        });
     }
 
     /// Events the shim spooled while braidd wasn't running. Their edits
@@ -311,6 +456,7 @@ impl Worker {
                 for k in stale {
                     if let Some(s) = fleet.sessions.remove(&k) {
                         fleet.placed.remove(&s.id);
+                        fleet.usage.remove(&s.id);
                     }
                 }
                 for id in ended {
@@ -337,6 +483,9 @@ impl Worker {
                         fleet.placed.insert(s.id.clone(), p);
                     }
                 }
+                // The same goes for the lens; and edits grow old.
+                self.app.agents.edits.prune(now);
+                self.written.extend(self.app.agents.edits.workspaces());
                 if let Some(log) = lock(&self.app.agents.log).as_ref() {
                     let _ = log.prune(now);
                 }
@@ -418,7 +567,25 @@ impl Worker {
         {
             self.dirty.insert(old);
         }
+        for edit in &event.edits {
+            let lines = (edit.inserted.len(), edit.removed.len());
+            let h = self.wrote((session.agent, &session.id), &edit.path, at, lines);
+            if let Some(h) = h {
+                h.touched([canonical_file(&edit.path)]);
+            }
+        }
+        // Whether two sessions work at the same time depends on their state.
+        if event.edits.is_empty()
+            && !matches!(event.kind, EventKind::ToolStart | EventKind::ToolEnd)
+            && let Some(h) = place
+                .ws
+                .as_ref()
+                .and_then(|ws| self.app.agents.handle(&self.app, ws))
+        {
+            h.overlaps_dirty.notify_one();
+        }
         self.save(&session);
+        self.read_usage(&session, place.ws.as_deref());
         let mut fleet = lock(&self.app.agents.fleet);
         fleet.placed.insert(session.id.clone(), place);
         fleet.sessions.insert(key, session);
@@ -439,59 +606,44 @@ impl Worker {
                 candidates.push(wt);
             }
         }
-        let handles = self.app.workspaces.blocking_read().clone();
         let mut place = Placement::default();
         for wt in &candidates {
-            'found: for h in &handles {
-                let repos = h.lock().ws.repos();
-                for r in repos.into_iter().filter(|r| r.error.is_none()) {
-                    let common = self
-                        .common
-                        .entry(r.root.clone())
-                        .or_insert_with(|| {
-                            Repo::open(&r.root).ok().and_then(|g| g.common_dir().ok())
-                        })
-                        .clone();
-                    if common.as_ref() != Some(&wt.common_dir) {
-                        continue;
-                    }
-                    let main = r.root.canonicalize().unwrap_or(r.root.clone());
-                    place.ws = Some(h.id.clone());
-                    place.repo = Some(r.id);
-                    place.repo_name = Some(r.name.clone());
-                    place.root = Some(main.clone());
-                    if wt.root != main {
-                        place.worktree = wt
-                            .root
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned());
-                    }
-                    let inner = h.lock();
-                    let rel = |p: &Path| -> Option<String> {
-                        let full = canonical_file(p);
-                        let rel = full.strip_prefix(&wt.root).ok()?;
-                        Some(
-                            rel.components()
-                                .filter_map(|c| c.as_os_str().to_str())
-                                .collect::<Vec<_>>()
-                                .join("/"),
-                        )
-                    };
-                    let file = s.target().and_then(|t| rel(t));
-                    let node = match &file {
-                        Some(f) => inner.node_at(r.id, f),
-                        None => r.id,
-                    };
-                    place.target = inner
-                        .graph()
-                        .lineage(node)
-                        .iter()
-                        .map(NodeId::to_string)
-                        .collect();
-                    place.file = file;
-                    place.files = s.edited.iter().filter_map(|p| rel(p)).collect();
-                    break 'found;
+            if let Some((h, r)) = self.app.agents.repo_of(&self.app, &wt.common_dir) {
+                let main = r.root.canonicalize().unwrap_or(r.root.clone());
+                place.ws = Some(h.id.clone());
+                place.repo = Some(r.id);
+                place.repo_name = Some(r.name.clone());
+                place.root = Some(main.clone());
+                if wt.root != main {
+                    place.worktree = wt
+                        .root
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned());
                 }
+                let inner = h.lock();
+                let rel = |p: &Path| -> Option<String> {
+                    let full = canonical_file(p);
+                    let rel = full.strip_prefix(&wt.root).ok()?;
+                    Some(
+                        rel.components()
+                            .filter_map(|c| c.as_os_str().to_str())
+                            .collect::<Vec<_>>()
+                            .join("/"),
+                    )
+                };
+                let file = s.target().and_then(|t| rel(t));
+                let node = match &file {
+                    Some(f) => inner.node_at(r.id, f),
+                    None => r.id,
+                };
+                place.target = inner
+                    .graph()
+                    .lineage(node)
+                    .iter()
+                    .map(NodeId::to_string)
+                    .collect();
+                place.file = file;
+                place.files = s.edited.iter().filter_map(|p| rel(p)).collect();
             }
             if place.ws.is_some() {
                 let root = wt.root.clone();
@@ -510,6 +662,7 @@ impl Worker {
         if place.ws.is_none() {
             // Not in any repo of a workspace: maybe in the workspace folder itself.
             let cwd = canonical_file(&s.cwd);
+            let handles = self.app.workspaces.blocking_read().clone();
             for h in &handles {
                 let inner = h.lock();
                 let root = inner

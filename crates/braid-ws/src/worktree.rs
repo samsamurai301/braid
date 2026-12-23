@@ -327,6 +327,44 @@ pub fn run_setup(
     Ok(run)
 }
 
+/// [`run_setup`] with its output line by line as it arrives, and cancel. A
+/// cancelled setup is recorded as one that didn't finish.
+pub fn run_setup_live(
+    repo_path: &Path,
+    name: &str,
+    command: &str,
+    live: braid_git::run::Live<'_>,
+) -> Result<(SetupRun, bool)> {
+    let (main, repo) = main_of(&Repo::open(repo_path)?)?;
+    let list = list_repo(&repo)?;
+    let wt = linked(find(&list, name, &main)?)?;
+    let (path, main) = (wt.path.display().to_string(), main.display().to_string());
+    let out = braid_git::run::run_program(
+        "sh",
+        &["-c", command],
+        &wt.path,
+        braid_git::run::Exec {
+            env: &[
+                ("BRAID_WORKTREE", &path),
+                ("BRAID_WORKTREE_NAME", &wt.name),
+                ("BRAID_REPO", &main),
+            ],
+            live,
+            ..Default::default()
+        },
+    );
+    let (code, cancelled) = match out {
+        Ok(o) => (Some(o.code).filter(|c| *c >= 0), o.cancelled),
+        Err(_) => (None, false),
+    };
+    let run = SetupRun {
+        command: command.to_string(),
+        code: code.filter(|_| !cancelled),
+    };
+    update_meta(&repo, wt, |m| m.setup = Some(run.clone()))?;
+    Ok((run, cancelled))
+}
+
 /// Parks the worktree `name` (it stays on disk but leaves the map), or
 /// brings it back.
 pub fn set_parked(repo_path: &Path, name: &str, parked: bool) -> Result<Worktree> {
