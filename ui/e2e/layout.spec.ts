@@ -39,6 +39,8 @@ test('the repository view fills the window', async ({ page }) => {
     expect(b.y + b.height).toBeLessThanOrEqual(a.y + a.height + 1);
   };
   await inside();
+  // It opens on a commit, so the lower half isn't empty.
+  await expect(page.getByRole('region', { name: /^Commit [0-9a-f]{7}$/ })).toBeVisible();
   await page.getByRole('button', { name: 'Filters' }).click();
   await inside();
   await page.getByRole('button', { name: 'Filters' }).click();

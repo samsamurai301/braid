@@ -48,6 +48,27 @@ describe('a SHA in the search', () => {
     expect(asked.at(-1)).toMatchObject({ q: 'words', at: '' });
   });
 
+  it('starts at the commit the person is on, unless they picked one or search', async () => {
+    use();
+    const head = { refs: [{ kind: 'branch' as const, name: 'main', current: true }] };
+    next = answer([commit('a'), commit('b', head)], { graph: null });
+    repo.setQuery({ q: 'words' });
+    await settle();
+    expect(repo.selected).toBeNull();
+    next = answer([commit('a'), commit('b', head)]);
+    repo.setQuery({ q: '' });
+    await settle();
+    expect([repo.selected, repo.picked]).toEqual([sha('b'), [sha('b')]]);
+    // A commit made since moves HEAD, not the person.
+    next = answer([commit('c', head), commit('b')]);
+    await repo.loadLog();
+    expect(repo.selected).toBe(sha('b'));
+    repo.selected = null;
+    next = answer([commit('a'), commit('c')]);
+    await repo.loadLog();
+    expect(repo.selected).toBe(sha('a'));
+  });
+
   it('brings a commit shown from elsewhere into the list', async () => {
     use();
     next = answer([commit('a')]);

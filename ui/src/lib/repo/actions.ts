@@ -23,6 +23,14 @@ const s = (v: Values, id: string): string => (typeof v[id] === 'string' ? (v[id]
 const b = (v: Values, id: string): boolean => v[id] === true;
 
 const current = (): string => repo.state?.head.branch ?? 'HEAD';
+/** The commit picked in the list, as what a dialog starts from. The one the
+ * person is on is no pick: a repo opens there, and nobody merges a branch
+ * into itself. */
+const pickedCommit = (): string | null => (repo.selected === repo.state?.head.sha ? null : repo.selected);
+const pickedName = (): string => {
+  const sha = pickedCommit();
+  return sha ? repo.nameOf(sha) : '';
+};
 const remotes = (): string[] => repo.refs?.remotes.map((r) => r.name) ?? [];
 /** `fork/feat/x` as its remote and the branch there; null when it isn't on
  * a remote (a branch can track another one here). A remote's own name may
@@ -251,7 +259,7 @@ export function newBranch(at?: string): void {
     title: 'New branch',
     fields: [
       nameField('name', 'Name'),
-      revField('at', 'Start at', at ? repo.nameOf(start) : (repo.selected ? short(start) : current())),
+      revField('at', 'Start at', at ? repo.nameOf(start) : (pickedCommit() ? short(start) : current())),
       { kind: 'check', id: 'checkout', label: 'Check it out', value: true },
     ],
     submit: (v) => (b(v, 'checkout') ? 'Create and check out' : 'Create branch'),
@@ -585,7 +593,7 @@ export function newTag(at?: string): void {
     title: 'New tag',
     fields: [
       nameField('name', 'Name'),
-      revField('at', 'On commit', at || repo.selected ? short(start) : current()),
+      revField('at', 'On commit', at || pickedCommit() ? short(start) : current()),
       { kind: 'textarea', id: 'message', label: 'Message', value: '', rows: 3, help: 'With a message, the tag is annotated.' },
       { kind: 'check', id: 'sign', label: 'Sign the tag', value: false },
       ...(rs.length ? [{ kind: 'check', id: 'push', label: `Push it to ${defaultRemote()}`, value: false } as Field] : []),
@@ -659,7 +667,7 @@ export function merge(rev?: string): void {
   repo.ask({
     title: `Merge into ${into}`,
     fields: [
-      revField('rev', 'Merge', rev ?? (repo.selected ? repo.nameOf(repo.selected) : '')),
+      revField('rev', 'Merge', rev ?? pickedName()),
       {
         kind: 'select',
         id: 'how',
@@ -710,7 +718,7 @@ export function rebaseOnto(onto?: string): void {
   repo.ask({
     title: `Rebase ${branch}`,
     fields: [
-      revField('onto', 'Onto', onto ?? (repo.selected ? repo.nameOf(repo.selected) : (upstream() ? `${upstream()?.remote}/${upstream()?.branch}` : ''))),
+      revField('onto', 'Onto', onto ?? (pickedName() || (upstream() ? `${upstream()?.remote}/${upstream()?.branch}` : ''))),
       { kind: 'check', id: 'interactive', label: 'Choose what happens to each commit first', value: false },
       { kind: 'check', id: 'autostash', label: 'Stash local changes first and reapply them', value: true },
       { kind: 'check', id: 'update_refs', label: 'Move branches that point into the rebased commits too', value: false },
@@ -946,7 +954,7 @@ export function compareTwo(): void {
   repo.ask({
     title: 'Compare',
     fields: [
-      revField('from', 'From', repo.selected ? repo.nameOf(repo.selected) : ''),
+      revField('from', 'From', pickedName()),
       revField('to', 'To', current(), 'The diff reads from the first to the second.'),
     ],
     submit: (v) => `Compare ${s(v, 'from').trim() || '…'} with ${s(v, 'to').trim() || '…'}`,

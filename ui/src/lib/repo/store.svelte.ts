@@ -303,6 +303,12 @@ class RepoStore {
         this.compare = null;
         this.selected = log.found;
         this.picked = [log.found];
+      } else if (!this.selected && !this.compare && log.graph) {
+        // Just opened: start at the commit the person is on. (A list
+        // without a graph is a search's answer.)
+        const at = log.commits.find((c) => c.refs.some((r) => r.current)) ?? log.commits[0];
+        this.selected = at?.sha ?? null;
+        this.picked = at ? [at.sha] : [];
       }
     } finally {
       if (mine === this.seq) this.logLoading = false;
