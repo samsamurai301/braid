@@ -263,6 +263,9 @@ export interface DiffFile {
   image: boolean;
   old_mode: string | null;
   new_mode: string | null;
+  /** Bytes before and after, for binary files; null where there's no file. */
+  old_size: number | null;
+  new_size: number | null;
   hunks: Hunk[];
   /** Over 5,000 lines: ask again with full=1. */
   truncated: boolean;

@@ -1599,3 +1599,58 @@ fn a_hunk_longer_than_the_limit_shows_its_start() {
     .unwrap();
     assert_eq!(index_text(d, "big.txt"), "line 0\nline 1\nline 2");
 }
+
+#[test]
+fn binary_files_say_their_size_before_and_after() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    let bytes = |n: usize| vec![0u8; n];
+    std::fs::write(d.join("logo.bin"), bytes(1000)).unwrap();
+    std::fs::write(d.join("old.bin"), bytes(20)).unwrap();
+    write(d, "a.txt", "one\n");
+    let first = commit_all(d, "start");
+    std::fs::write(d.join("logo.bin"), bytes(2500)).unwrap();
+    std::fs::remove_file(d.join("old.bin")).unwrap();
+    std::fs::write(d.join("fresh one.bin"), bytes(7)).unwrap();
+    write(d, "a.txt", "two\n");
+    let sizes = |spec: &DiffSpec, paths: &[&str]| -> Vec<(String, Option<u64>, Option<u64>)> {
+        let opts = DiffOpts {
+            paths: paths.iter().map(ToString::to_string).collect(),
+            ..DiffOpts::default()
+        };
+        repo.diff(spec, &opts)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.old_size, f.new_size))
+            .collect()
+    };
+    let is = |p: &str, a: Option<u64>, b: Option<u64>| (p.to_string(), a, b);
+    // On disk, where git has hashed nothing yet, new files included.
+    let paths = ["a.txt", "logo.bin", "old.bin", "fresh one.bin"];
+    let want = [
+        is("a.txt", None, None),
+        is("logo.bin", Some(1000), Some(2500)),
+        is("old.bin", Some(20), None),
+        is("fresh one.bin", None, Some(7)),
+    ];
+    assert_eq!(sizes(&DiffSpec::Work, &paths), want);
+    let sorted = [
+        want[0].clone(),
+        want[3].clone(),
+        want[1].clone(),
+        want[2].clone(),
+    ];
+    let base = first.clone();
+    assert_eq!(sizes(&DiffSpec::Tree { base }, &[]), sorted);
+    git(d, &["add", "-A"]);
+    std::fs::write(d.join("logo.bin"), bytes(1)).unwrap();
+    assert_eq!(sizes(&DiffSpec::Index, &[]), sorted, "what is staged");
+    let work = is("logo.bin", Some(2500), Some(1));
+    assert_eq!(sizes(&DiffSpec::Work, &[]), [work]);
+    git(d, &["commit", "-qm", "next"]);
+    let commit = DiffSpec::Commit {
+        sha: "HEAD".into(),
+        parent: 1,
+    };
+    assert_eq!(sizes(&commit, &[]), sorted);
+}

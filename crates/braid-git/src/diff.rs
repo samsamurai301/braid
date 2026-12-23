@@ -50,6 +50,10 @@ pub struct DiffFile {
     pub image: bool,
     pub old_mode: Option<String>,
     pub new_mode: Option<String>,
+    /// Bytes before and after, for binary files, which have no lines to
+    /// count. None where there is no file, or no telling.
+    pub old_size: Option<u64>,
+    pub new_size: Option<u64>,
     pub hunks: Vec<Hunk>,
     pub truncated: bool,
     /// A hash of this file's patch text, so a selection made on one
@@ -59,6 +63,10 @@ pub struct DiffFile {
     /// building partial patches.
     #[serde(skip)]
     pub header: Vec<String>,
+    /// The blobs compared; None where there is no file, or git hasn't
+    /// hashed the one on disk.
+    #[serde(skip)]
+    pub blobs: [Option<String>; 2],
 }
 
 /// What to compare.
@@ -121,6 +129,7 @@ impl Repo {
             "core.quotePath=false".into(),
             "diff".into(),
             "--patch-with-raw".into(),
+            "--no-abbrev".into(),
             "-z".into(),
             "-M".into(),
             "--no-color".into(),
@@ -188,7 +197,50 @@ impl Repo {
                 cut(f);
             }
         }
+        let on_disk = matches!(spec, DiffSpec::Work | DiffSpec::Tree { .. });
+        self.fill_sizes(&mut files, on_disk)?;
         Ok(files)
+    }
+
+    /// Sizes for the binary files. `on_disk`: the new side is the working
+    /// tree, which git may not have hashed.
+    fn fill_sizes(&self, files: &mut [DiffFile], on_disk: bool) -> Result<()> {
+        let blobs: Vec<&str> = files
+            .iter()
+            .filter(|f| f.binary)
+            .flat_map(|f| f.blobs.iter().flatten().map(String::as_str))
+            .collect();
+        let sizes = self.blob_sizes(&blobs)?;
+        for f in files.iter_mut().filter(|f| f.binary) {
+            let size = |blob: &Option<String>| sizes.get(blob.as_deref()?).copied();
+            f.old_size = size(&f.blobs[0]);
+            f.new_size = size(&f.blobs[1]);
+            if on_disk && f.new_size.is_none() && f.status != 'D' {
+                f.new_size = std::fs::metadata(self.root().join(&f.path))
+                    .ok()
+                    .map(|m| m.len());
+            }
+        }
+        Ok(())
+    }
+
+    /// The size of each blob this repo has, in one git call.
+    fn blob_sizes(&self, blobs: &[&str]) -> Result<HashMap<String, u64>> {
+        if blobs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut input = blobs.join("\n");
+        input.push('\n');
+        let out = self.run_with_input(
+            &["cat-file", "--batch-check=%(objectname) %(objectsize)"],
+            input.as_bytes(),
+            &[0],
+        )?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter_map(|(sha, size)| Some((sha.to_string(), size.parse().ok()?)))
+            .collect())
     }
 
     /// The SHA of a commit-ish, refusing anything that could be read as an
@@ -329,6 +381,7 @@ struct Raw {
     status: char,
     old_mode: String,
     new_mode: String,
+    blobs: [Option<String>; 2],
     path: String,
     orig: Option<String>,
 }
@@ -367,7 +420,15 @@ pub fn parse_diff(bytes: &[u8]) -> Result<Vec<DiffFile>> {
         } else {
             (first, None)
         };
+        // git writes zeros for "no file" and for "not hashed yet".
+        let blob = |i: usize| {
+            parts
+                .get(i)
+                .filter(|sha| sha.bytes().any(|b| b != b'0'))
+                .map(ToString::to_string)
+        };
         raws.push(Raw {
+            blobs: [blob(sides + 1), blob(2 * sides + 1)],
             status: code,
             old_mode: old_mode.to_string(),
             new_mode: new_mode.to_string(),
@@ -490,9 +551,12 @@ fn parse_file(raw: Raw, chunks: &[&str]) -> DiffFile {
         image,
         old_mode: mode(&raw.old_mode),
         new_mode: mode(&raw.new_mode),
+        old_size: None,
+        new_size: None,
         hunks,
         truncated: false,
         header,
+        blobs: raw.blobs,
     }
 }
 
@@ -879,6 +943,8 @@ diff --git \"a/empty \\\"one\\\".txt\" \"b/empty \\\"one\\\".txt\"\nnew file mod
             image: false,
             old_mode: None,
             new_mode: None,
+            old_size: None,
+            new_size: None,
             hunks: vec![Hunk {
                 header: String::new(),
                 old_start: 1,
@@ -894,6 +960,7 @@ diff --git \"a/empty \\\"one\\\".txt\" \"b/empty \\\"one\\\".txt\"\nnew file mod
                 "--- a/f.txt".into(),
                 "+++ b/f.txt".into(),
             ],
+            blobs: [None, None],
         }
     }
 

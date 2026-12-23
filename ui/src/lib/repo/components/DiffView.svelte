@@ -35,7 +35,7 @@
   import { showBlame } from '../menus.ts';
   import { hunkTokens, langFor, layer, type Piece } from '../syntax.ts';
   import { repo, savePref } from '../store.svelte.ts';
-  import { linesLabel, plural, statusWord } from '../text.ts';
+  import { binaryWords, byteSize, linesLabel, plural, statusWord } from '../text.ts';
   import type { DiffFile, DiffLine, Whitespace } from '../types.ts';
   import EmptyDiff from './EmptyDiff.svelte';
 
@@ -257,6 +257,8 @@
   function lineClass(l: DiffLine): string {
     return l.k === '+' ? 'add' : l.k === '-' ? 'del' : l.k === '\\' ? 'note' : 'ctx';
   }
+
+  const size = (n: number | null): string => (n === null ? '' : ` · ${byteSize(n)}`);
 
   const mark = (l: DiffLine): string => (l.k === ' ' ? '' : l.k === '\\' ? '' : l.k);
 
@@ -505,11 +507,11 @@
           {#if imageMode === 'side' || !images.old || !images.new}
             <div class="pair">
               <figure>
-                <figcaption>Before</figcaption>
+                <figcaption>Before{size(file.old_size)}</figcaption>
                 {#if images.old}<img src={images.old} alt="{file.orig ?? file.path} before" />{:else}<p class="info">No file</p>{/if}
               </figure>
               <figure>
-                <figcaption>After</figcaption>
+                <figcaption>After{size(file.new_size)}</figcaption>
                 {#if images.new}<img src={images.new} alt="{file.path} after" />{:else}<p class="info">Deleted</p>{/if}
               </figure>
             </div>
@@ -531,7 +533,7 @@
     {/if}
     <!-- An SVG is an image and text: its lines follow the picture. -->
     {#if file.binary}
-      {#if !showImage}<p class="info">Binary file: no text to compare.</p>{/if}
+      {#if !showImage || images.error}<p class="info">{binaryWords(file)}</p>{/if}
     {:else if !file.hunks.length}
       <EmptyDiff {file} />
     {:else}

@@ -66,7 +66,7 @@ Missing:
 - [x] **R16** Columns that resize by drag and by key, and can be hidden; widths and the split are remembered. (test: ui `the commit list’s columns`)
 - [x] **R17** The AI share of a commit in words and as a ribbon, not only a line count. (test: `a_commit_says_who_wrote_the_lines_it_adds`, ui `who wrote a commit`)
 - [x] **R18** Show whitespace: marks for spaces, tabs and line endings. (test: ui `marks spaces, tabs and line ends over the text, on request`, `line_ends_survive_the_diff_and_line_staging`)
-- [ ] **R19** Sizes for binary files, before and after.
+- [x] **R19** Sizes for binary files, before and after. (test: `binary_files_say_their_size_before_and_after`, ui `says how big a binary file was and is`)
 - [ ] **R20** Submodule diffs that list the commits between.
 - [ ] **R21** The editor is the person's choice: a setting, then `core.editor` or `$VISUAL` when it's a known graphical editor, then what's installed.
 - [ ] **R22** Copy or save a patch of a file, a range or local changes; apply a patch from a file or the clipboard, checked first.

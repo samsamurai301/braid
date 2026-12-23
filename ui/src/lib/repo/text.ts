@@ -235,3 +235,27 @@ export function gradeWords(g: Grade): string {
   };
   return `Evidence grade ${g}: ${words[g]}`;
 }
+
+/** `12.4 KB`, in units of 1,024 as git counts them. */
+export function byteSize(n: number): string {
+  if (n < 1024) return plural(n, 'byte');
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1023.95 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${v < 100 ? v.toFixed(1).replace(/\.0$/, '') : Math.round(v)} ${units[u]}`;
+}
+
+/** What a binary file's sizes say, when its content can't be shown. */
+export function binaryWords(f: { status: string; old_size: number | null; new_size: number | null }): string {
+  const [a, b] = [f.old_size, f.new_size];
+  if (a === null && b === null) return 'Binary file: no text to compare.';
+  if (a === null) return `New binary file, ${byteSize(b ?? 0)}.`;
+  if (b === null) return `Deleted binary file. It was ${byteSize(a)}.`;
+  if (a === b) return `Binary file, still ${byteSize(a)}, with other content.`;
+  const d = Math.abs(b - a);
+  return `Binary file: ${byteSize(a)} before, ${byteSize(b)} after (${byteSize(d)} ${b > a ? 'larger' : 'smaller'}).`;
+}

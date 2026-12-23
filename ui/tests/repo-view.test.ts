@@ -15,7 +15,7 @@ const line = (k: DiffLine['k'], t: string, o: number | null, n: number | null): 
 
 function file(over: Partial<DiffFile> = {}): DiffFile {
   return {
-    path: 'src/a.ts', orig: null, status: 'M', binary: false, image: false, old_mode: '100644', new_mode: '100644',
+    path: 'src/a.ts', orig: null, status: 'M', binary: false, image: false, old_mode: '100644', new_mode: '100644', old_size: null, new_size: null,
     hunks: [], truncated: false, key: 'k', ...over,
   };
 }
@@ -73,6 +73,16 @@ describe('a file’s diff', () => {
       'Discard hunk 2 of 2, removed lines 10–11',
     ]);
     expect(names('index')).toEqual(['Unstage hunk 1 of 2, line 1', 'Unstage hunk 2 of 2, removed lines 10–11']);
+  });
+
+  it('says how big a binary file was and is', () => {
+    const says = (old_size: number | null, new_size: number | null): string =>
+      pane({ file: file({ path: 'a.zip', binary: true, old_size, new_size }) });
+    expect(says(1000, 12_700)).toContain('Binary file: 1,000 bytes before, 12.4 KB after (11.4 KB larger).');
+    expect(says(3_400_000, 1_500_000)).toContain('Binary file: 3.2 MB before, 1.4 MB after (1.8 MB smaller).');
+    expect(says(null, 1)).toContain('New binary file, 1 byte.');
+    expect(says(2048, null)).toContain('Deleted binary file. It was 2 KB.');
+    expect(says(2048, 2048)).toContain('Binary file, still 2 KB, with other content.');
   });
 
   it('marks spaces, tabs and line ends over the text, on request', () => {

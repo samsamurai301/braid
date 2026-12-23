@@ -582,6 +582,7 @@ interface DiffFile {
   path: string; orig: string | null; status: 'A' | 'M' | 'D' | 'R' | 'C' | 'T';
   binary: boolean; image: boolean;
   old_mode: string | null; new_mode: string | null;
+  old_size: number | null; new_size: number | null;   // bytes, for binary files
   hunks: Hunk[];
   truncated: boolean;                 // over 5,000 lines: ask again with full=1
   key: string;                        // hash of this file's diff text, for `lines`
