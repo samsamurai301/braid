@@ -89,7 +89,11 @@ pub async fn lfs_write(
         "pull" => "Download Git LFS files".to_string(),
         other => format!("Git LFS: {other}"),
     };
-    run_write(app, t, w(title, "git lfs", Plan::None), move |r, live| {
+    let plan = match b.action.as_str() {
+        "track" | "untrack" => Plan::Files(vec![".gitattributes".into()]),
+        _ => Plan::None,
+    };
+    run_write(app, t, w(title, "git lfs", plan), move |r, live| {
         r.lfs(
             &b.action,
             b.pattern.as_deref(),
@@ -147,11 +151,10 @@ pub async fn flow_init(
         hotfix: b.hotfix.trim().into(),
         version_tag: b.version_tag.trim().into(),
     };
-    let plan = Plan::Refs(vec![format!("refs/heads/{}", setup.develop)]);
     run_write(
         app,
         t,
-        w("Set up Git Flow", "git config gitflow.*", plan),
+        w("Set up Git Flow", "git config gitflow.*", Plan::Repo),
         move |r, live| r.flow_init(&setup, live),
     )
     .await
@@ -176,7 +179,7 @@ pub async fn flow_start(
     run_write(
         app,
         t,
-        w(title, "git switch -c", Plan::None),
+        w(title, "git switch -c", Plan::Repo),
         move |r, live| r.flow_start(&b.kind, &b.name, b.base.as_deref(), live),
     )
     .await
@@ -203,7 +206,7 @@ pub async fn flow_finish(
     run_write(
         app,
         t,
-        w(title, "git merge --no-ff", Plan::None),
+        w(title, "git merge --no-ff", Plan::Repo),
         move |r, live| {
             r.flow_finish(
                 &b.kind,
@@ -298,7 +301,7 @@ pub async fn stash_rename(
     run_write(
         app,
         t,
-        w(title, "git stash store", Plan::None),
+        w(title, "git stash store", Plan::StashList),
         move |r, live| r.stash_rename(b.index, &b.message, live),
     )
     .await

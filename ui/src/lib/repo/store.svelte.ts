@@ -31,9 +31,11 @@ export type MenuItem =
 
 export type Mode = 'changes' | 'history' | 'blame' | 'file' | 'reflog' | 'conflict' | 'stash' | 'prs' | 'stats';
 
-/** A side panel over the view: LFS locks, or an agent's review. */
+/** A side panel over the view: LFS locks, what can be undone, or an agent's
+ * review. */
 export type Panel =
   | { kind: 'locks' }
+  | { kind: 'undo' }
   | { kind: 'review'; title: string; text: string | null; error: string | null; started: number };
 
 export const defaultQuery = (): LogQuery => ({
@@ -357,7 +359,8 @@ class RepoStore {
     });
   }
 
-  /** The newest action braidd can undo, asked about first. */
+  /** Undoes the newest action, asked about first. When that one can't be,
+   * shows them all: an older one is never undone in its place. */
   async undo(): Promise<void> {
     const api = this.api;
     if (!api) return;
@@ -368,16 +371,19 @@ class RepoStore {
       this.problem = failure(e);
       return;
     }
-    const last = list.find((u) => u.available);
-    if (!last) {
-      this.say(list.length ? 'Something changed since the last action, so it can’t be undone.' : 'Nothing to undo.');
-      return;
-    }
+    const last = list[0];
+    if (!last) this.say('Nothing to undo.');
+    else if (last.available) this.undoEntry(last);
+    else this.panel = { kind: 'undo' };
+  }
+
+  /** Undoes one action, asked about first. */
+  undoEntry(u: UndoEntry): void {
     this.confirm(
       'Undo',
-      `Undo “${last.title}”? Branches and files go back to how they were before it.`,
+      `Undo “${u.title}”? Branches and files go back to how they were before it.`,
       'Undo',
-      () => this.write('Undo', 'undo', { id: last.id }, `Undid “${last.title}”.`),
+      () => this.write('Undo', 'undo', { id: u.id }, `Undid “${u.title}”.`),
       false,
     );
   }

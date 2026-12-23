@@ -23,6 +23,7 @@ pub mod remote;
 pub mod run;
 pub mod show;
 pub mod status;
+pub mod work;
 mod worktree;
 
 use std::collections::{HashMap, HashSet};

@@ -368,6 +368,51 @@ impl Repo {
         self.run_ok(&["cat-file", "blob", sha])
     }
 
+    /// Moves, makes and deletes refs together: all of them, or none when one
+    /// isn't where `(ref, new, old)` says it is.
+    pub fn update_refs(
+        &self,
+        refs: &[(String, Option<String>, Option<String>)],
+        msg: &str,
+    ) -> Result<()> {
+        if refs.is_empty() {
+            return Ok(());
+        }
+        let mut text = String::new();
+        for (r, new, old) in refs {
+            if !r.starts_with("refs/") {
+                return Err(Error::Invalid(format!("{r} is not a full ref name.")));
+            }
+            text.push_str(&match (new, old) {
+                (Some(new), Some(old)) => format!("update {r}\0{new}\0{old}\0"),
+                (Some(new), None) => format!("create {r}\0{new}\0"),
+                (None, Some(old)) => format!("delete {r}\0{old}\0"),
+                (None, None) => continue,
+            });
+        }
+        self.run_with_input(
+            &["update-ref", "-m", msg, "-z", "--stdin"],
+            text.as_bytes(),
+            &[0],
+        )?;
+        Ok(())
+    }
+
+    /// Every local branch and tag as (full ref, the object it's at).
+    pub fn heads_and_tags(&self) -> Result<Vec<(String, String)>> {
+        let out = self.run(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+            "refs/tags",
+        ])?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.rsplit_once(' '))
+            .map(|(r, sha)| (r.to_string(), sha.to_string()))
+            .collect())
+    }
+
     /// The object a full ref points at, without peeling tags.
     pub fn ref_object(&self, refname: &str) -> Result<Option<String>> {
         if !refname.starts_with("refs/") {

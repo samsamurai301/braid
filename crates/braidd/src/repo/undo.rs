@@ -1,7 +1,12 @@
-//! Undo for the git client: before a write that moves refs or discards
-//! changes, Braid notes what it will move; afterwards it records the old
-//! and new values. Undo puts them back only if nothing has moved since,
-//! so it never overwrites work done in the meantime.
+//! Undo for the git client: before a write that moves refs or changes
+//! files, Braid notes what it will move; afterwards it records the old and
+//! new values. Undo puts them back only if none of them has moved since, so
+//! it never overwrites work done in the meantime. That holds for each entry
+//! by itself: deleting a branch can be undone after ten commits on another.
+//!
+//! What records nothing: whatever has its reverse one key away (staging and
+//! unstaging), what happens on a remote (a push, a deleted remote branch),
+//! the settings of a remote, and what moves nothing here (a fetch).
 //!
 //! A merge, rebase, cherry-pick or revert that stops is one action from
 //! where it began, whoever began it: while it's going there is nothing to
@@ -10,13 +15,15 @@
 //!
 //! Entries are kept per checkout under `~/.braid/undo/`, newest first.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use braid_git::Repo;
 use braid_git::run::Live;
 use braid_git::status::OpStart;
+use braid_git::work::{Config, Files, WorkTrees};
+use braid_git::{Head, Repo};
 use serde::{Deserialize, Serialize};
 
 use crate::state::lock;
@@ -52,9 +59,23 @@ pub enum Plan {
     },
     /// Files lose their unstaged changes; their content is saved first.
     Files(Vec<String>),
-    /// Stash entries are dropped.
-    Stashes(Vec<u32>),
+    /// Stash entries are dropped or renamed.
+    StashList,
+    /// Files change, on disk or staged, and maybe the stash list with them,
+    /// but no branch moves. `untracked`: new files may go too, so they are
+    /// saved first.
+    Work {
+        untracked: bool,
+    },
+    /// Any branch or tag may move, be made or be deleted, and HEAD switch.
+    Repo,
+    /// Settings of branches change (what they track), under a title of
+    /// their own when that's not all the write does.
+    Config(Option<String>),
 }
+
+/// The repo's own settings that branches and Git Flow have.
+const SETTINGS: [&str; 2] = ["branch.", "gitflow."];
 
 /// What [`Plan`] found before the write.
 #[derive(Debug, Clone, Default)]
@@ -67,7 +88,18 @@ pub struct Before {
     /// Paths the write may create, which didn't exist before it.
     absent: Vec<String>,
     stashes: Vec<(String, String)>,
+    config: Config,
+    work: Option<WorkTrees>,
+    /// New files: their names, and their content when the write may take
+    /// them.
+    untracked: Vec<String>,
+    saved: Option<Files>,
 }
+
+/// A ref that moved: (full ref, before, after).
+type Moved = (String, Option<String>, Option<String>);
+/// A setting that changed: (key, values before, values after).
+type Changed = (String, Vec<String>, Vec<String>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
@@ -77,13 +109,16 @@ pub enum Action {
         to: String,
         soft: bool,
         snapshot: Option<String>,
-        /// Other branches that moved with it: (full ref, before, after).
+        /// Other branches that moved with it.
         #[serde(default)]
-        refs: Vec<(String, Option<String>, Option<String>)>,
+        refs: Vec<Moved>,
     },
     Refs {
-        /// (full ref, before, after)
-        refs: Vec<(String, Option<String>, Option<String>)>,
+        refs: Vec<Moved>,
+        /// What the branches' settings were: git forgets those of a branch
+        /// it deletes.
+        #[serde(default)]
+        config: Vec<Changed>,
     },
     Rename {
         from: String,
@@ -101,11 +136,41 @@ pub enum Action {
         /// hash of the content after or None when the write deleted it)
         files: Vec<(String, Option<String>, Option<String>)>,
     },
+    /// Dropped stashes, as entries from before [`Action::StashList`] have it.
     Stashes {
         /// (stash commit, message)
         entries: Vec<(String, String)>,
     },
+    /// The whole stash list, newest first, as (stash commit, message).
+    StashList {
+        before: Vec<(String, String)>,
+        after: Vec<(String, String)>,
+    },
+    Work {
+        /// Where HEAD was throughout.
+        head: Option<String>,
+        from: WorkTrees,
+        to: WorkTrees,
+        /// New files the write made, and those it took away.
+        made: Option<Files>,
+        took: Option<Files>,
+        /// The stash list before and after, when that changed too.
+        stashes: Option<StashLists>,
+    },
+    Repo {
+        /// (branch, commit) checked out before and after.
+        from: (Option<String>, String),
+        to: (Option<String>, String),
+        refs: Vec<Moved>,
+        config: Vec<Changed>,
+    },
+    Config {
+        config: Vec<Changed>,
+    },
 }
+
+/// A stash list before and after.
+type StashLists = (Vec<(String, String)>, Vec<(String, String)>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -121,8 +186,10 @@ pub struct WireEntry {
     pub id: String,
     pub title: String,
     pub time: i64,
-    /// Nothing has moved since, so it can be undone.
+    /// Nothing it moved has moved since, so it can be undone.
     pub available: bool,
+    /// Why it can't be, in words.
+    pub why: Option<String>,
 }
 
 pub fn before(repo: &Repo, plan: &Plan) -> Before {
@@ -154,6 +221,21 @@ pub fn before(repo: &Repo, plan: &Plan) -> Before {
                 .iter()
                 .map(|r| (r.clone(), repo.ref_object(r).ok().flatten()))
                 .collect();
+            b.config = settings(repo);
+        }
+        Plan::Repo => {
+            b.refs = every_ref(repo);
+            b.config = settings(repo);
+        }
+        Plan::Config(_) => b.config = settings(repo),
+        Plan::StashList => b.stashes = repo.stash_pairs().unwrap_or_default(),
+        Plan::Work { untracked } => {
+            b.work = repo.work_trees().ok();
+            b.stashes = repo.stash_pairs().unwrap_or_default();
+            b.untracked = repo.untracked().unwrap_or_default();
+            if *untracked && !b.untracked.is_empty() {
+                b.saved = repo.save_files(b.untracked.clone()).ok();
+            }
         }
         Plan::Files(paths) => {
             b.blobs = repo.save_blobs(paths).unwrap_or_default();
@@ -161,14 +243,6 @@ pub fn before(repo: &Repo, plan: &Plan) -> Before {
                 .iter()
                 .filter(|p| !repo.root().join(p).exists())
                 .cloned()
-                .collect();
-        }
-        Plan::Stashes(indexes) => {
-            let list = repo.stash_list().unwrap_or_default();
-            b.stashes = indexes
-                .iter()
-                .filter_map(|i| list.iter().find(|s| s.index == *i))
-                .map(|s| (s.sha.clone(), s.message.clone()))
                 .collect();
         }
         _ => {}
@@ -191,11 +265,46 @@ pub fn record(
                 return Some((Some(title), action));
             }
         }
-        // It stopped part-way: abort is the way back.
-        (None, true) => return None,
+        // It stopped part-way: abort is the way back. Not for a flow, whose
+        // earlier steps are done: undoing those waits until this one is over.
+        (None, true) if !matches!(plan, Plan::Repo) => return None,
         _ => {}
     }
-    after(repo, plan, before).map(|a| (None, a))
+    let title = match plan {
+        Plan::Config(title) => title.clone(),
+        _ => None,
+    };
+    after(repo, plan, before).map(|a| (title, a))
+}
+
+fn settings(repo: &Repo) -> Config {
+    repo.local_config(&SETTINGS).unwrap_or_default()
+}
+
+/// Every branch and tag with where it is.
+fn every_ref(repo: &Repo) -> Vec<(String, Option<String>)> {
+    repo.heads_and_tags()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(r, sha)| (r, Some(sha)))
+        .collect()
+}
+
+/// The settings that aren't what they were.
+fn changed(before: &Config, now: &Config) -> Vec<Changed> {
+    let of = |c: &Config, key: &str| {
+        c.iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let mut keys: Vec<&String> = before.iter().chain(now).map(|(k, _)| k).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .map(|k| (k.clone(), of(before, k), of(now, k)))
+        .filter(|(_, was, is)| was != is)
+        .collect()
 }
 
 /// The operation that began at `start` and has just ended, as one action.
@@ -274,10 +383,7 @@ fn short(rev: &str) -> &str {
 }
 
 /// The refs that aren't where they were, with where they are now.
-fn moved(
-    repo: &Repo,
-    refs: Vec<(String, Option<String>)>,
-) -> Vec<(String, Option<String>, Option<String>)> {
+fn moved(repo: &Repo, refs: Vec<(String, Option<String>)>) -> Vec<Moved> {
     refs.into_iter()
         .map(|(r, old)| {
             let new = repo.ref_object(&r).ok().flatten();
@@ -306,7 +412,80 @@ fn after(repo: &Repo, plan: &Plan, b: Before) -> Option<Action> {
         }
         Plan::Refs(_) => {
             let refs = moved(repo, b.refs);
-            (!refs.is_empty()).then_some(Action::Refs { refs })
+            (!refs.is_empty()).then(|| Action::Refs {
+                refs,
+                config: changed(&b.config, &settings(repo)),
+            })
+        }
+        Plan::Repo => {
+            let (from, to) = (b.sha?, head.sha?);
+            let mut all = b.refs;
+            for (r, _) in every_ref(repo) {
+                if !all.iter().any(|(known, _)| *known == r) {
+                    all.push((r, None));
+                }
+            }
+            let refs = moved(repo, all);
+            let config = changed(&b.config, &settings(repo));
+            let same = from == to && b.branch == head.branch;
+            (!same || !refs.is_empty() || !config.is_empty()).then_some(Action::Repo {
+                from: (b.branch, from),
+                to: (head.branch, to),
+                refs,
+                config,
+            })
+        }
+        Plan::Config(_) => {
+            let config = changed(&b.config, &settings(repo));
+            (!config.is_empty()).then_some(Action::Config { config })
+        }
+        Plan::StashList => {
+            let after = repo.stash_pairs().ok()?;
+            (after != b.stashes).then_some(Action::StashList {
+                before: b.stashes,
+                after,
+            })
+        }
+        Plan::Work { .. } => {
+            let (from, to) = (b.work?, repo.work_trees().ok()?);
+            // A branch moved after all: these files say too little.
+            if from.staged.is_none() || b.sha != head.sha {
+                return None;
+            }
+            let now = repo.untracked().ok()?;
+            let only = |a: &[String], b: &[String]| -> Vec<String> {
+                a.iter().filter(|p| !b.contains(p)).cloned().collect()
+            };
+            let made = match only(&now, &b.untracked) {
+                new if new.is_empty() => None,
+                new => Some(repo.save_files(new).ok()?),
+            };
+            // A new file that's tracked now isn't gone; `from` has it as
+            // untracked, so undoing would have to say both. It can't happen
+            // with what uses this plan: git refuses to write over new files.
+            let gone: Vec<String> = only(&b.untracked, &now)
+                .into_iter()
+                .filter(|p| !repo.on_disk(p))
+                .collect();
+            let took = match (gone.is_empty(), b.saved) {
+                (true, _) => None,
+                (false, Some(saved)) => Some(Files {
+                    tree: saved.tree,
+                    paths: gone,
+                }),
+                (false, None) => return None,
+            };
+            let list = repo.stash_pairs().ok()?;
+            let stashes = (list != b.stashes).then_some((b.stashes, list));
+            let same = from == to && made.is_none() && took.is_none() && stashes.is_none();
+            (!same).then_some(Action::Work {
+                head: head.sha,
+                from,
+                to,
+                made,
+                took,
+                stashes,
+            })
         }
         Plan::Rename { from, to } => Some(Action::Rename {
             from: from.clone(),
@@ -337,9 +516,6 @@ fn after(repo: &Repo, plan: &Plan, b: Before) -> Option<Action> {
             let _ = paths;
             (!files.is_empty()).then_some(Action::Files { files })
         }
-        Plan::Stashes(_) => {
-            (!b.stashes.is_empty()).then_some(Action::Stashes { entries: b.stashes })
-        }
     }
 }
 
@@ -352,60 +528,187 @@ fn content_hash(repo: &Repo, path: &str) -> Option<String> {
     Some(braid_git::diff::fnv(&String::from_utf8_lossy(&bytes)))
 }
 
-/// The operation in progress that undoing would cut across: moving HEAD in
-/// the middle of a merge, cherry-pick or revert loses what it had done.
-fn in_the_way(repo: &Repo, action: &Action) -> Option<String> {
-    if !matches!(action, Action::Head { .. } | Action::Checkout { .. }) {
-        return None;
+/// The objects undoing an action puts back.
+fn needs(action: &Action) -> Vec<&str> {
+    fn old(refs: &[Moved]) -> impl Iterator<Item = &str> {
+        refs.iter().filter_map(|(_, old, _)| old.as_deref())
     }
-    repo.op_state()
-        .ok()
-        .flatten()
-        .map(|o| o.kind)
-        .filter(|k| matches!(k.as_str(), "merge" | "cherry-pick" | "revert"))
-}
-
-/// Whether the action can still be undone: everything it moved is where
-/// it left it, and no operation is in the way.
-pub fn available(repo: &Repo, action: &Action) -> bool {
-    in_the_way(repo, action).is_none() && unmoved(repo, action)
-}
-
-fn unmoved(repo: &Repo, action: &Action) -> bool {
-    let head = repo.head().unwrap_or_default();
-    let still = |refs: &[(String, Option<String>, Option<String>)]| {
-        refs.iter()
-            .all(|(r, _, new)| repo.ref_object(r).ok().flatten() == *new)
-    };
     match action {
         Action::Head {
-            branch, to, refs, ..
-        } => head.branch == *branch && head.sha.as_deref() == Some(to) && still(refs),
-        Action::Refs { refs } => still(refs),
-        Action::Rename { from, to } => {
-            repo.local_branch_exists(to).unwrap_or(false)
-                && !repo.local_branch_exists(from).unwrap_or(true)
+            from,
+            snapshot,
+            refs,
+            ..
+        } => std::iter::once(from.as_str())
+            .chain(snapshot.as_deref())
+            .chain(old(refs))
+            .collect(),
+        Action::Refs { refs, .. } => old(refs).collect(),
+        Action::Repo { from, refs, .. } => {
+            std::iter::once(from.1.as_str()).chain(old(refs)).collect()
         }
-        Action::Checkout {
-            to_branch, to_sha, ..
-        } => head.branch == *to_branch && head.sha.as_deref() == Some(to_sha),
-        Action::Files { files } => files
-            .iter()
-            .all(|(p, _, after)| content_hash(repo, p) == *after),
-        Action::Stashes { .. } => true,
+        Action::Checkout { from_sha, .. } => vec![from_sha],
+        Action::Files { files } => files.iter().filter_map(|(_, b, _)| b.as_deref()).collect(),
+        Action::Stashes { entries } => entries.iter().map(|(s, _)| s.as_str()).collect(),
+        Action::StashList { before, .. } => before.iter().map(|(s, _)| s.as_str()).collect(),
+        Action::Work {
+            from,
+            took,
+            stashes,
+            ..
+        } => std::iter::once(from.disk.as_str())
+            .chain(from.staged.as_deref())
+            .chain(took.as_ref().map(|t| t.tree.as_str()))
+            .chain(
+                stashes
+                    .iter()
+                    .flat_map(|(before, _)| before.iter().map(|(s, _)| s.as_str())),
+            )
+            .collect(),
+        Action::Rename { .. } | Action::Config { .. } => Vec::new(),
+    }
+}
+
+/// The repo as it is now, each part read once however many entries ask.
+pub struct Now<'a> {
+    repo: &'a Repo,
+    head: Head,
+    work: OnceCell<Option<WorkTrees>>,
+    stashes: OnceCell<Vec<(String, String)>>,
+    config: OnceCell<Config>,
+    refs: OnceCell<HashMap<String, String>>,
+    op: OnceCell<Option<String>>,
+}
+
+impl<'a> Now<'a> {
+    pub fn new(repo: &'a Repo) -> Self {
+        Self {
+            repo,
+            head: repo.head().unwrap_or_default(),
+            work: OnceCell::new(),
+            stashes: OnceCell::new(),
+            config: OnceCell::new(),
+            refs: OnceCell::new(),
+            op: OnceCell::new(),
+        }
+    }
+
+    /// Why an action can't be undone now, or None when it can: everything it
+    /// moved is where it left it, and no operation is in the way.
+    pub fn blocked(&self, action: &Action) -> Option<String> {
+        if let Some(kind) = self.in_the_way(action) {
+            return Some(format!("Finish or abort the {kind} first, then undo this."));
+        }
+        if !self.unmoved(action) {
+            return Some(
+                "Something has changed since, so Braid won't undo this: it would overwrite newer work."
+                    .into(),
+            );
+        }
+        (!self.repo.has_objects(&needs(action))).then(|| {
+            "git has cleaned up what this needs: it drops what no branch or stash has after about two weeks."
+                .into()
+        })
+    }
+
+    /// The operation in progress that undoing would cut across: moving HEAD
+    /// in the middle of a merge, cherry-pick or revert loses what it had
+    /// done.
+    fn in_the_way(&self, action: &Action) -> Option<String> {
+        if !matches!(
+            action,
+            Action::Head { .. } | Action::Checkout { .. } | Action::Repo { .. }
+        ) {
+            return None;
+        }
+        self.op
+            .get_or_init(|| self.repo.op_state().ok().flatten().map(|o| o.kind))
+            .clone()
+            .filter(|k| matches!(k.as_str(), "merge" | "cherry-pick" | "revert"))
+    }
+
+    fn refs_are(&self, refs: &[Moved]) -> bool {
+        let now = self.refs.get_or_init(|| {
+            let all = self.repo.heads_and_tags().unwrap_or_default();
+            all.into_iter().collect()
+        });
+        refs.iter().all(|(r, _, new)| now.get(r) == new.as_ref())
+    }
+
+    fn config_is(&self, config: &[Changed]) -> bool {
+        config.is_empty() || {
+            let now = self.config.get_or_init(|| settings(self.repo));
+            config.iter().all(|(key, _, after)| {
+                let is = now.iter().find(|(k, _)| k == key);
+                is.map_or(after.is_empty(), |(_, v)| v == after)
+            })
+        }
+    }
+
+    fn stashes_are(&self, list: &[(String, String)]) -> bool {
+        self.stashes
+            .get_or_init(|| self.repo.stash_pairs().unwrap_or_default())
+            == list
+    }
+
+    fn unmoved(&self, action: &Action) -> bool {
+        let (repo, head) = (self.repo, &self.head);
+        match action {
+            Action::Head {
+                branch, to, refs, ..
+            } => head.branch == *branch && head.sha.as_deref() == Some(to) && self.refs_are(refs),
+            Action::Refs { refs, config } => self.refs_are(refs) && self.config_is(config),
+            Action::Rename { from, to } => {
+                repo.local_branch_exists(to).unwrap_or(false)
+                    && !repo.local_branch_exists(from).unwrap_or(true)
+            }
+            Action::Checkout {
+                to_branch, to_sha, ..
+            } => head.branch == *to_branch && head.sha.as_deref() == Some(to_sha),
+            Action::Files { files } => files
+                .iter()
+                .all(|(p, _, after)| content_hash(repo, p) == *after),
+            Action::Stashes { .. } => true,
+            Action::StashList { after, .. } => self.stashes_are(after),
+            Action::Work {
+                head: at,
+                to,
+                made,
+                took,
+                stashes,
+                ..
+            } => {
+                head.sha == *at
+                    && stashes
+                        .as_ref()
+                        .is_none_or(|(_, now)| self.stashes_are(now))
+                    && took
+                        .as_ref()
+                        .is_none_or(|t| !t.paths.iter().any(|p| repo.on_disk(p)))
+                    && made.as_ref().is_none_or(|m| repo.files_are(m))
+                    && self
+                        .work
+                        .get_or_init(|| repo.work_trees().ok())
+                        .as_ref()
+                        .is_some_and(|w| w == to)
+            }
+            Action::Repo {
+                to, refs, config, ..
+            } => {
+                head.branch == to.0
+                    && head.sha.as_ref() == Some(&to.1)
+                    && self.refs_are(refs)
+                    && self.config_is(config)
+            }
+            Action::Config { config } => self.config_is(config),
+        }
     }
 }
 
 /// Puts things back. Refuses when something has moved since.
 pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> {
-    if let Some(kind) = in_the_way(repo, action) {
-        return Err(format!("Finish or abort the {kind} first, then undo this."));
-    }
-    if !unmoved(repo, action) {
-        return Err(
-            "Something has changed since, so Braid won't undo this: it would overwrite newer work."
-                .into(),
-        );
+    if let Some(why) = Now::new(repo).blocked(action) {
+        return Err(why);
     }
     let fail = |e: braid_git::Error| e.to_string();
     match action {
@@ -429,7 +732,64 @@ pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> 
             }
             put_back(repo, refs)?;
         }
-        Action::Refs { refs } => put_back(repo, refs)?,
+        Action::Refs { refs, config } => {
+            put_back(repo, refs)?;
+            set_back(repo, config)?;
+        }
+        Action::Repo {
+            from, refs, config, ..
+        } => {
+            // The branch checked out moves last or with its files; the
+            // others first, since the one to go back to may be among them.
+            let here = Now::new(repo).head.branch;
+            let (this, others): (Vec<Moved>, Vec<Moved>) =
+                refs.iter().cloned().partition(|(r, ..)| {
+                    here.as_ref()
+                        .is_some_and(|b| *r == format!("refs/heads/{b}"))
+                });
+            put_back(repo, &others)?;
+            let back = if here.is_some() && here == from.0 {
+                repo.reset_keep(&from.1, live)
+            } else {
+                repo.checkout(from.0.as_deref().unwrap_or(&from.1), None, false, live)
+                    .map(|_| ())
+            };
+            if let Err(e) = back {
+                // Local changes are in the way: leave all as it was.
+                let again: Vec<Moved> = others
+                    .into_iter()
+                    .map(|(r, old, new)| (r, new, old))
+                    .collect();
+                put_back(repo, &again)?;
+                return Err(e.to_string());
+            }
+            if here != from.0 {
+                put_back(repo, &this)?;
+            }
+            set_back(repo, config)?;
+        }
+        Action::Config { config } => set_back(repo, config)?,
+        Action::StashList { before, .. } => {
+            repo.stash_set(before, live).map_err(fail)?;
+        }
+        Action::Work {
+            from,
+            made,
+            took,
+            stashes,
+            ..
+        } => {
+            repo.restore_work(from, live).map_err(fail)?;
+            if let Some(m) = made {
+                repo.remove_files(&m.paths).map_err(fail)?;
+            }
+            if let Some(t) = took {
+                repo.put_files(t).map_err(fail)?;
+            }
+            if let Some((list, _)) = stashes {
+                repo.stash_set(list, live).map_err(fail)?;
+            }
+        }
         Action::Rename { from, to } => {
             repo.branch_rename(to, from, live).map_err(fail)?;
         }
@@ -477,12 +837,16 @@ pub fn undo(repo: &Repo, action: &Action, live: Live<'_>) -> Result<(), String> 
     Ok(())
 }
 
-fn put_back(repo: &Repo, refs: &[(String, Option<String>, Option<String>)]) -> Result<(), String> {
-    for (r, old, new) in refs {
-        repo.update_ref(r, old.as_deref(), new.as_deref(), "braid undo")
-            .map_err(|e| e.to_string())?;
+fn set_back(repo: &Repo, config: &[Changed]) -> Result<(), String> {
+    for (key, was, _) in config {
+        repo.set_config(key, was).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+fn put_back(repo: &Repo, refs: &[Moved]) -> Result<(), String> {
+    repo.update_refs(refs, "braid undo")
+        .map_err(|e| e.to_string())
 }
 
 /// The undo log, per checkout.

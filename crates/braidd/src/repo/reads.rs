@@ -815,15 +815,18 @@ pub async fn undo_list(
     };
     let entries = app.repos.undo.list(&t.at);
     read(&t, move |r| {
+        let now = super::undo::Now::new(r);
         Ok(entries
             .into_iter()
-            .enumerate()
-            .map(|(i, e)| super::undo::WireEntry {
-                // Only the newest can be undone, and only if nothing moved.
-                available: i == 0 && super::undo::available(r, &e.action),
-                id: e.id,
-                title: e.title,
-                time: e.time,
+            .map(|e| {
+                let why = now.blocked(&e.action);
+                super::undo::WireEntry {
+                    available: why.is_none(),
+                    why,
+                    id: e.id,
+                    title: e.title,
+                    time: e.time,
+                }
             })
             .collect::<Vec<_>>())
     })

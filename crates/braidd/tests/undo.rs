@@ -304,3 +304,346 @@ async fn nothing_is_undone_in_the_middle_of_an_operation() {
     d.ok("op", json!({ "action": "abort" })).await;
     d.undo("Commit: Mine").await;
 }
+
+/// Every file on disk, what's staged, what isn't, and the stash list: what
+/// an undo has to put back exactly.
+fn all(d: &Daemon) -> [String; 4] {
+    let mut files: Vec<String> = d
+        .git(&["ls-files", "-co", "--exclude-standard"])
+        .lines()
+        .filter(|f| d.web.join(f).exists())
+        .map(|f| format!("{f}: {:?}", d.read(f)))
+        .collect();
+    files.sort();
+    files.dedup();
+    [
+        files.join("\n"),
+        d.git(&["diff", "--cached"]),
+        d.git(&["diff"]),
+        d.git(&["stash", "list", "--format=%H %gs"]),
+    ]
+}
+
+/// A tracked file changed both in the index and on disk after that, a
+/// deleted file and a new one in a new folder.
+fn make_a_mess(d: &Daemon) {
+    d.commit("gone.ts", "soon\n", "one to delete");
+    d.write("src/cart.ts", "a\nstaged\nc\n");
+    d.git(&["add", "src/cart.ts"]);
+    d.write("src/cart.ts", "a\nstaged\nnot staged\n");
+    std::fs::remove_file(d.web.join("gone.ts")).unwrap();
+    d.write("fresh/new.ts", "new\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stash_push_comes_back_as_it_was() {
+    let d = Daemon::start().await;
+    make_a_mess(&d);
+    let before = all(&d);
+    for body in [
+        json!({ "message": "wip", "untracked": true, "keep_index": false }),
+        json!({ "message": "", "untracked": false, "keep_index": true }),
+        json!({ "message": "some", "paths": ["src/cart.ts"], "untracked": false, "keep_index": false }),
+        json!({ "message": "new", "paths": ["fresh/new.ts"], "untracked": true, "keep_index": false }),
+    ] {
+        let done = d.ok("stash/push", body.clone()).await;
+        assert!(done["undo"].is_string(), "{body}: {done}");
+        assert_ne!(all(&d), before, "{body}");
+        let title = titles(&d).await[0].clone();
+        d.undo(&title).await;
+        assert_eq!(all(&d), before, "{body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn applying_and_popping_a_stash_are_undone() {
+    let d = Daemon::start().await;
+    make_a_mess(&d);
+    d.git(&["stash", "push", "-qu", "-m", "older"]);
+    d.write("src/cart.ts", "a\nb\nc\nd\n");
+    d.git(&["stash", "push", "-qm", "newer"]);
+    // Something else is going on when the stash comes back.
+    d.write("notes.md", "mine\n");
+    let before = all(&d);
+    for (body, title) in [
+        (json!({ "index": 1, "pop": false }), "Apply stash 1"),
+        (
+            json!({ "index": 1, "pop": true, "reinstate_index": true }),
+            "Pop stash 1",
+        ),
+    ] {
+        d.ok("stash/apply", body).await;
+        assert!(d.web.join("fresh/new.ts").exists());
+        d.undo(title).await;
+        assert_eq!(all(&d), before, "{title}");
+        assert!(!d.web.join("fresh").exists(), "the folder it made goes too");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stash_that_conflicts_is_undone_too() {
+    let d = Daemon::start().await;
+    d.write("src/cart.ts", "a\nstashed\nc\n");
+    d.git(&["stash", "push", "-qm", "wip"]);
+    d.commit("src/cart.ts", "a\ncommitted\nc\n", "in the way");
+    let before = all(&d);
+    let out = d
+        .stops("stash/apply", json!({ "index": 0, "pop": true }))
+        .await;
+    assert_eq!(out["conflicts"], json!(["src/cart.ts"]));
+    assert!(d.read("src/cart.ts").contains("<<<<<<<"));
+    d.undo("Pop stash 0").await;
+    assert_eq!(all(&d), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renaming_and_dropping_stashes_are_undone_in_place() {
+    let d = Daemon::start().await;
+    for name in ["one", "two", "three", "four"] {
+        d.write("src/cart.ts", &format!("{name}\n"));
+        d.git(&["stash", "push", "-qm", name]);
+    }
+    let before = all(&d);
+    d.ok("stash/rename", json!({ "index": 2, "message": "better" }))
+        .await;
+    assert_ne!(all(&d), before);
+    d.undo("Rename stash 2").await;
+    assert_eq!(all(&d), before);
+    d.ok("stash/drop", json!({ "indexes": [1, 3] })).await;
+    assert_eq!(d.git(&["stash", "list"]).lines().count(), 2);
+    d.undo("Drop 2 stashes").await;
+    assert_eq!(all(&d), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stash_is_not_put_back_over_newer_work() {
+    let d = Daemon::start().await;
+    make_a_mess(&d);
+    let stash = json!({ "message": "wip", "untracked": true, "keep_index": false });
+    let done = d.ok("stash/push", stash).await;
+    d.write("src/cart.ts", "a\nafterwards\nc\n");
+    let later = all(&d);
+    let entry = d.get("undo").await[0].clone();
+    assert_eq!(entry["available"], false);
+    assert!(entry["why"].as_str().unwrap().contains("changed since"));
+    let (status, _) = d.post("undo", json!({ "id": done["undo"] })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(all(&d), later);
+    // Back as the stash left it, it can be undone again.
+    d.git(&["restore", "src/cart.ts"]);
+    let entry = d.get("undo").await[0].clone();
+    assert_eq!(
+        (&entry["available"], &entry["why"]),
+        (&json!(true), &Value::Null)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_brought_in_without_a_commit_are_undone() {
+    let d = Daemon::start().await;
+    d.git(&["switch", "-qc", "feat"]);
+    let made = d.commit("feat.ts", "two\n", "feat two");
+    d.git(&["switch", "-q", "main"]);
+    d.write("notes.md", "mine\n");
+    let before = all(&d);
+    d.ok("merge", json!({ "rev": "feat", "squash": true }))
+        .await;
+    assert!(d.web.join("feat.ts").exists());
+    d.undo("Merge feat").await;
+    assert_eq!(all(&d), before);
+    d.ok(
+        "cherry-pick",
+        json!({ "shas": [made], "x": false, "no_commit": true }),
+    )
+    .await;
+    assert!(d.web.join("feat.ts").exists());
+    d.undo("Cherry-pick 1 commit").await;
+    assert_eq!(all(&d), before);
+    let patch = d.git(&["format-patch", "-1", "--stdout", "feat"]) + "\n";
+    d.ok("patch/apply", json!({ "patch": patch, "index": false }))
+        .await;
+    assert!(d.web.join("feat.ts").exists());
+    d.undo("Apply a patch").await;
+    assert_eq!(all(&d), before);
+}
+
+fn tracks(d: &Daemon, branch: &str) -> String {
+    d.git(&[
+        "for-each-ref",
+        "--format=%(upstream:short)",
+        &format!("refs/heads/{branch}"),
+    ])
+}
+
+/// A bare `origin` with `main` pushed and tracked.
+fn origin(d: &Daemon) {
+    let bare = d.root.join("origin.git");
+    d.git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+    d.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+    d.git(&["push", "-qu", "origin", "main"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_branch_tracks_is_undone() {
+    let d = Daemon::start().await;
+    origin(&d);
+    d.git(&["branch", "feat"]);
+    d.ok(
+        "branch/upstream",
+        json!({ "branch": "feat", "upstream": "origin/main" }),
+    )
+    .await;
+    d.undo("Track origin/main from feat").await;
+    assert_eq!(tracks(&d, "feat"), "");
+    d.ok(
+        "branch/upstream",
+        json!({ "branch": "main", "upstream": null }),
+    )
+    .await;
+    assert_eq!(tracks(&d, "main"), "");
+    d.undo("Stop tracking for main").await;
+    assert_eq!(tracks(&d, "main"), "origin/main");
+    // A push can't be taken back; what it made the branch track can.
+    d.ok(
+        "push",
+        json!({ "remote": "origin", "branch": "feat", "set_upstream": true }),
+    )
+    .await;
+    assert_eq!(tracks(&d, "feat"), "origin/feat");
+    d.undo("Track origin/feat from feat").await;
+    assert_eq!(tracks(&d, "feat"), "");
+    // A deleted branch comes back tracking what it did.
+    d.git(&["branch", "-u", "origin/main", "feat"]);
+    d.ok("branch/delete", json!({ "names": ["feat"] })).await;
+    let title = titles(&d).await[0].clone();
+    d.undo(&title).await;
+    assert_eq!(tracks(&d, "feat"), "origin/main");
+}
+
+/// Where every branch and tag is, and which one is checked out.
+fn places(d: &Daemon) -> String {
+    d.git(&["for-each-ref", "refs/heads", "refs/tags"]) + &d.branch()
+}
+
+async fn flow(d: &Daemon) {
+    d.ok(
+        "flow/init",
+        json!({
+            "main": "main", "develop": "develop", "feature": "feature/",
+            "release": "release/", "hotfix": "hotfix/", "version_tag": "v"
+        }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_flow_is_undone_step_by_step() {
+    let d = Daemon::start().await;
+    let start = places(&d);
+    flow(&d).await;
+    let ready = places(&d);
+    d.ok("flow/start", json!({ "kind": "release", "name": "1.0" }))
+        .await;
+    assert_eq!(d.branch(), "release/1.0");
+    d.commit("version.ts", "1.0\n", "bump");
+    let bumped = places(&d);
+    d.ok("flow/finish", json!({ "kind": "release", "name": "1.0" }))
+        .await;
+    assert_eq!((d.branch(), d.at("release/1.0")), ("develop".into(), None));
+    d.git(&["rev-parse", "v1.0"]);
+    d.undo("Finish release 1.0").await;
+    assert_eq!(places(&d), bumped, "main, develop, the tag and the branch");
+    assert_eq!(d.dirt(), "");
+
+    // The start can't be undone while its branch has a commit of its own.
+    assert_eq!(d.get("undo").await[0]["available"], false);
+    d.git(&["reset", "-q", "--hard", "HEAD~"]);
+    d.undo("Start release 1.0").await;
+    assert_eq!(places(&d), ready);
+    d.undo("Set up Git Flow").await;
+    assert_eq!(places(&d), start);
+    assert_eq!(d.get("flow").await["initialized"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_that_stops_on_conflicts_is_undone_once_it_is_aborted() {
+    let d = Daemon::start().await;
+    flow(&d).await;
+    d.ok("flow/start", json!({ "kind": "hotfix", "name": "1.1" }))
+        .await;
+    d.commit("src/cart.ts", "a\nhotfix\nc\n", "fix");
+    d.git(&["switch", "-q", "develop"]);
+    d.commit("src/cart.ts", "a\ndevelop\nc\n", "meanwhile");
+    d.git(&["switch", "-q", "hotfix/1.1"]);
+    let before = places(&d);
+    // main and the tag are done; develop conflicts.
+    d.stops("flow/finish", json!({ "kind": "hotfix", "name": "1.1" }))
+        .await;
+    let entry = d.get("undo").await[0].clone();
+    assert_eq!(entry["title"], "Finish hotfix 1.1");
+    assert!(entry["why"].as_str().unwrap().contains("abort the merge"));
+    d.ok("op", json!({ "action": "abort" })).await;
+    d.undo("Finish hotfix 1.1").await;
+    assert_eq!(places(&d), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_undo_with_changes_in_the_way_moves_nothing() {
+    let d = Daemon::start().await;
+    flow(&d).await;
+    d.ok("flow/start", json!({ "kind": "feature", "name": "x" }))
+        .await;
+    d.commit("x.ts", "feature\n", "feature");
+    d.git(&["switch", "-q", "develop"]);
+    d.commit("dev.ts", "develop\n", "only on develop");
+    d.git(&["switch", "-q", "feature/x"]);
+    let before = places(&d);
+    d.ok("flow/finish", json!({ "kind": "feature", "name": "x" }))
+        .await;
+    let finished = places(&d);
+    // feature/x has no dev.ts, so git won't switch to it and lose this.
+    d.write("dev.ts", "changed\n");
+    let id = d.get("undo").await[0]["id"].clone();
+    let (status, v) = d.post("undo", json!({ "id": id })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("dev.ts"), "{v}");
+    assert_eq!(places(&d), finished);
+    assert_eq!(d.read("dev.ts"), "changed\n");
+    d.git(&["restore", "dev.ts"]);
+    d.undo("Finish feature x").await;
+    assert_eq!(places(&d), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn older_actions_are_undone_too_when_nothing_moved_them() {
+    let d = Daemon::start().await;
+    d.git(&["branch", "old"]);
+    let was = d.tip("old");
+    d.ok("branch/delete", json!({ "names": ["old"] })).await;
+    d.write("a.ts", "1\n");
+    d.ok("stage", json!({ "all": true })).await;
+    d.ok("commit", json!({ "message": "Later" })).await;
+    let list = d.get("undo").await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[1]["available"], true, "{list}");
+    d.ok("undo", json!({ "id": list[1]["id"] })).await;
+    assert_eq!(d.at("old"), Some(was));
+    // The commit is still there, and still undoable.
+    assert_eq!(d.git(&["log", "-1", "--format=%s"]), "Later");
+    assert_eq!(titles(&d).await, ["Commit: Later"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_git_has_cleaned_up_is_not_offered() {
+    let d = Daemon::start().await;
+    d.git(&["switch", "-qc", "old"]);
+    d.commit("a.ts", "1\n", "only here");
+    d.git(&["switch", "-q", "main"]);
+    d.ok("branch/delete", json!({ "names": ["old"], "force": true }))
+        .await;
+    d.git(&["reflog", "expire", "--expire=now", "--all"]);
+    d.git(&["gc", "-q", "--prune=now"]);
+    let entry = d.get("undo").await[0].clone();
+    assert_eq!(entry["available"], false);
+    assert!(entry["why"].as_str().unwrap().contains("cleaned up"));
+}

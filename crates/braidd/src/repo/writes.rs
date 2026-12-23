@@ -459,7 +459,7 @@ pub async fn branch_upstream(
     run_write(
         app,
         t,
-        w(title, "git branch --set-upstream-to", Plan::None),
+        w(title, "git branch --set-upstream-to", Plan::Config(None)),
         move |r, live| r.branch_upstream(&b.branch, b.upstream.as_deref(), live),
     )
     .await
@@ -607,6 +607,15 @@ fn moves_head() -> Plan {
     }
 }
 
+/// Files change and the branch stays.
+fn work() -> Plan {
+    Plan::Work { untracked: false }
+}
+
+fn picks(no_commit: bool) -> Plan {
+    if no_commit { work() } else { moves_head() }
+}
+
 #[derive(Deserialize)]
 pub struct MergeIn {
     rev: String,
@@ -636,7 +645,11 @@ pub async fn merge(
     run_write(
         app,
         t,
-        w(title, "git merge", moves_head()),
+        w(
+            title,
+            "git merge",
+            if b.squash { work() } else { moves_head() },
+        ),
         move |r, live| {
             r.merge(
                 &b.rev,
@@ -741,7 +754,7 @@ pub async fn cherry_pick(
     run_write(
         app,
         t,
-        w(title, "git cherry-pick", moves_head()),
+        w(title, "git cherry-pick", picks(b.no_commit)),
         move |r, live| r.cherry_pick(&b.shas, b.x, b.mainline, b.no_commit, live),
     )
     .await
@@ -758,7 +771,7 @@ pub async fn revert(
     run_write(
         app,
         t,
-        w(title, "git revert", moves_head()),
+        w(title, "git revert", picks(b.no_commit)),
         move |r, live| r.revert(&b.shas, b.mainline, b.no_commit, live),
     )
     .await
@@ -848,12 +861,12 @@ pub async fn stash_push(
         untracked: b.untracked,
         keep_index: b.keep_index,
     };
-    run_write(
-        app,
-        t,
-        w(title, "git stash push", Plan::None),
-        move |r, live| r.stash_push(&opts, live),
-    )
+    let plan = Plan::Work {
+        untracked: opts.untracked,
+    };
+    run_write(app, t, w(title, "git stash push", plan), move |r, live| {
+        r.stash_push(&opts, live)
+    })
     .await
 }
 
@@ -878,7 +891,7 @@ pub async fn stash_apply(
     run_write(
         app,
         t,
-        w(title, "git stash apply", Plan::None),
+        w(title, "git stash apply", work()),
         move |r, live| r.stash_apply(b.index, b.pop, b.reinstate_index, live),
     )
     .await
@@ -897,10 +910,12 @@ pub async fn stash_drop(
 ) -> Response {
     let t = resolve!(app, ids, at);
     let title = format!("Drop {}", plural(b.indexes.len(), "stash", "stashes"));
-    let plan = Plan::Stashes(b.indexes.clone());
-    run_write(app, t, w(title, "git stash drop", plan), move |r, live| {
-        r.stash_drop(&b.indexes, live)
-    })
+    run_write(
+        app,
+        t,
+        w(title, "git stash drop", Plan::StashList),
+        move |r, live| r.stash_drop(&b.indexes, live),
+    )
     .await
 }
 
@@ -1206,7 +1221,16 @@ pub async fn push(
         tags: b.tags,
         set_upstream: b.set_upstream,
     };
-    run_write(app, t, w(title, "git push", Plan::None), move |r, live| {
+    // The push itself can't be undone, but what the branch tracks can.
+    let plan = match (&opts.branch, opts.set_upstream) {
+        (Some(br), true) => Plan::Config(Some(format!(
+            "Track {}/{} from {br}",
+            opts.remote,
+            opts.to.as_deref().unwrap_or(br)
+        ))),
+        _ => Plan::None,
+    };
+    run_write(app, t, w(title, "git push", plan), move |r, live| {
         r.push(&opts, live)
     })
     .await
@@ -1254,10 +1278,15 @@ pub async fn ignore(
     let t = resolve!(app, ids, at);
     let local = b.place.as_deref() == Some("exclude");
     let title = format!("Ignore {}", b.pattern.trim());
+    let plan = if local {
+        Plan::None
+    } else {
+        Plan::Files(vec![".gitignore".into()])
+    };
     run_write(
         app,
         t,
-        w(title, "edit .gitignore", Plan::None),
+        w(title, "edit .gitignore", plan),
         move |r, _live: Live<'_>| {
             r.ignore(&b.pattern, local)?;
             ok_outcome(r, String::new())
@@ -1287,7 +1316,8 @@ pub async fn patch_apply(
     } else {
         "Apply a patch"
     };
-    run_write(app, t, w(title, "git apply", Plan::None), move |r, live| {
+    let plan = if b.check { Plan::None } else { work() };
+    run_write(app, t, w(title, "git apply", plan), move |r, live| {
         let text = r.apply_patch(&b.patch, b.check, b.index, live)?;
         ok_outcome(r, text)
     })
@@ -1342,11 +1372,10 @@ pub async fn undo(
     Json(b): Json<UndoIn>,
 ) -> Response {
     let t = resolve!(app, ids, at);
-    let latest = app.repos.undo.list(&t.at).into_iter().next();
-    let Some(entry) = latest.filter(|e| e.id == b.id) else {
+    let Some(entry) = app.repos.undo.get(&t.at, &b.id) else {
         return err(
-            StatusCode::CONFLICT,
-            "Only the most recent action can be undone, and this isn't it.",
+            StatusCode::NOT_FOUND,
+            "Braid no longer has what it needs to undo that.",
         );
     };
     let title = format!("Undo: {}", entry.title);

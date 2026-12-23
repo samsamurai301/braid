@@ -102,6 +102,7 @@ class Client {
     repo.problem = null;
     repo.notice = null;
     repo.menu = null;
+    repo.panel = null;
     repo.busy = null;
     repo.forge = null;
     repo.lfs = null;

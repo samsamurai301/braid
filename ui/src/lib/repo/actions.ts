@@ -625,7 +625,7 @@ export function reset(to: string): void {
         tone: 'crit',
         text: (v) =>
           v.mode === 'hard'
-            ? `A hard reset discards changes in ${plural(changed, 'file')} as well as the commits after ${short(to)}. Braid can undo the branch move; uncommitted changes go.`
+            ? `A hard reset discards changes in ${plural(changed, 'file')} as well as the commits after ${short(to)}. Braid keeps a copy of both, so you can undo it.`
             : '',
       },
     ],
@@ -686,7 +686,7 @@ export function stashApply(index: number, pop: boolean): void {
 
 export function stashDrop(indexes: number[]): void {
   const what = indexes.length === 1 ? `stash@{${indexes[0]}}` : plural(indexes.length, 'stash', 'stashes');
-  repo.confirm(`Drop ${what}`, `Drop ${what}? Its changes are gone unless Braid can undo it.`, `Drop ${what}`, () =>
+  repo.confirm(`Drop ${what}`, `Drop ${what}? Braid can undo this.`, `Drop ${what}`, () =>
     repo.write('Drop stash', 'stash/drop', { indexes }, `Dropped ${what}.`),
   );
 }
@@ -798,6 +798,7 @@ export function actionList(): RepoAction[] {
     { id: 'g:rebase', label: `Rebase ${current()} onto…`, hint: 'R', run: () => rebaseOnto() },
     { id: 'g:stash', label: 'Stash changes', run: () => stashPush() },
     { id: 'g:undo', label: 'Undo the last git action', hint: '⌘Z', run: () => void repo.undo() },
+    { id: 'g:undos', label: 'Show what can be undone', run: () => (repo.panel = { kind: 'undo' }) },
     { id: 'g:activity', label: 'Show git activity', run: () => (repo.activityOpen = true) },
     { id: 'g:reflog', label: 'Show the reflog', run: () => (repo.mode = 'reflog') },
     { id: 'g:remote', label: 'Add a remote', run: () => addRemote() },

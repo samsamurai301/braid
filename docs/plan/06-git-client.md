@@ -53,7 +53,7 @@ Braid's place: open source (Apache-2.0), on Linux as well as macOS, a full clien
 1. **Knows who wrote each line.** The commit list marks commits with sealed AI authorship; blame shows human, AI, mixed and unknown lines with evidence grades; commit details name the agent and session. Fork's blame only knows the committer.
 2. **Agents and worktrees are first-class.** Fork can create a worktree; Braid gives every task its own worktree with setup scripts, parking, and the agent working in it on the map and in the inbox.
 3. **Many repos as one workspace.** One window, every repo of the workspace in tabs, status and fetch across all of them, and the map shows where a commit lands.
-4. **Undo.** Every write records the refs it moved; the last commit, reset, merge, rebase, cherry-pick, branch deletion or discard can be undone, and discarded changes are kept as git objects first, so they come back.
+4. **Undo.** Every write records what it moved: branches and tags, files and what's staged, the stash list, what a branch tracks. Commits, resets, merges, rebases, cherry-picks, stashes, Git Flow steps, branch deletions and discards can be undone, and what they take away is kept as git objects first, so it comes back. The last 30 are listed, each undoable by itself as long as nothing it moved has moved since.
 5. **Review as a picture.** A commit, a branch or a compare opens on the map's Changes lens, then in the change story, before the diff.
 6. **Open, scriptable, everywhere.** Apache-2.0; the same HTTP API the UI uses is there for scripts; the same UI runs in the desktop app, a browser tab and later VS Code.
 7. **Neutral AI steps.** Commit messages and branch reviews run through whichever agent the person already uses (Claude Code, Codex), as Fork now does, but without favouring one vendor and with the result shown before anything is committed.
@@ -355,7 +355,7 @@ Network commands run only when the person asks, or on the opt-in background fetc
 ### Safety
 
 - **Confirmations** for anything that loses work: discard, hard reset, force push, branch deletion of unmerged work, dropping stashes, aborting an operation. The confirmation says what will be lost in numbers ("Discard 14 changed lines in `cart.ts`?").
-- **Undo log**: before a write that moves refs or discards changes, the daemon records the old values (and blobs for discarded content) under `~/.braid/undo/`. Undo puts them back if nothing has moved since; otherwise it says what changed and does nothing.
+- **Undo log**: before a write that moves refs or discards changes, the daemon records the old values (and blobs for discarded content) under `~/.braid/undo/`. Undo puts them back if nothing has moved since; otherwise it says what changed and does nothing. A write that changes files without moving a branch (a stash, a squash merge, a patch) records the whole working copy as trees: the files, the index and new files. Staging, remotes and anything that happens on a remote record nothing.
 - **One writer per repo**: writes wait for the repo's lock, so two clicks can't race git's own index lock.
 - **No surprise network**: listed above.
 
@@ -628,7 +628,11 @@ interface Activity {
 // stream frame { t: 'repo', ws, repo }: refetch what you show for this repo.
 
 // GET /v1/repos/{ws}/{repo}/undo → the latest entries, newest first
-interface UndoEntry { id: string; title: string; time: number; available: boolean }
+interface UndoEntry {
+  id: string; title: string; time: number;
+  available: boolean;     // each entry by itself, not only the newest
+  why: string | null;     // why it can't be undone now
+}
 ```
 
 ## Appendix: G6 and G7 wire types

@@ -378,6 +378,8 @@ export interface UndoEntry {
   title: string;
   time: number;
   available: boolean;
+  /** Why it can't be undone now, in words; null when it can. */
+  why: string | null;
 }
 
 /** What `log` is asked for. */

@@ -1,8 +1,10 @@
 // What the Repository view's menus and dialogs offer, and what they send:
 // each test goes from the menu item to the request braidd gets.
 import { describe, expect, it, vi } from 'vitest';
+import { actionList } from '../src/lib/repo/actions.ts';
 import { branchesMenu, branchMenu } from '../src/lib/repo/menus.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
+import type { UndoEntry } from '../src/lib/repo/types.ts';
 import { branch, client, refs, remote } from './support/client.ts';
 
 describe('push', () => {
@@ -116,5 +118,37 @@ describe('merge', () => {
     expect(repo.mode).toBe('changes');
     expect(await sent('squash')).toMatchObject({ ff: 'auto', squash: true, no_commit: false });
     expect(repo.notice).toBe('The changes of feat are staged on main. Commit them to keep them.');
+  });
+});
+
+describe('undo', () => {
+  const entry = (id: string, title: string, why: string | null = null): UndoEntry => ({ id, title, time: 0, available: !why, why });
+
+  it('asks about the newest action, by its name', async () => {
+    client.show();
+    client.on('undo', (body) => ({ body: body.id ? { ok: true, activity: 'a' } : [entry('u2', 'Drop 1 stash'), entry('u1', 'Commit: x')] }));
+    await repo.undo();
+    expect(client.words()).toContain('Undo “Drop 1 stash”?');
+    await client.submit();
+    expect(client.sent).toEqual([{ path: 'undo', body: { id: 'u2' } }]);
+  });
+
+  it('shows them all when the newest can’t be, rather than picking another', async () => {
+    client.show();
+    client.on('undo', { body: [entry('u2', 'Check out feat', 'Something has changed since.'), entry('u1', 'Commit: x')] });
+    await repo.undo();
+    expect(repo.dialog).toBeNull();
+    expect(repo.panel).toEqual({ kind: 'undo' });
+    // Any of them, from the panel.
+    repo.undoEntry(entry('u1', 'Commit: x'));
+    await client.submit();
+    expect(client.sent).toEqual([{ path: 'undo', body: { id: 'u1' } }]);
+  });
+
+  it('is in the palette, as the last action and as the list', () => {
+    client.show();
+    actionList().find((a) => a.label === 'Show what can be undone')?.run();
+    expect(repo.panel).toEqual({ kind: 'undo' });
+    expect(actionList().map((a) => a.label)).toContain('Undo the last git action');
   });
 });
