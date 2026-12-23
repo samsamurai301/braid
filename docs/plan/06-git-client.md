@@ -563,12 +563,13 @@ interface CommitDetail {
   files: ChangedFile[]; signature: Signature; ai: AiSummary | null;
 }
 
-// GET diff?from=work|index|commit|range|stash&path=&sha=&base=&index=&parent=&ws=none|all|change|eol&context=3
+// GET diff?from=work|index|commit|range|stash&path=&orig=&sha=&base=&index=&parent=&ws=none|all|change|eol&context=3
 //   work: index → working tree (untracked files diff against nothing)
 //   index: HEAD → index
 //   commit: sha's parent (parent=N, default 1) → sha
 //   range: base → sha
 //   stash: stash@{index}'s base → stash@{index}
+//   orig: a renamed file's old path; without it git sees only a new file at `path`
 interface DiffLine { k: ' ' | '+' | '-' | '\\'; o: number | null; n: number | null; t: string }
 interface Hunk { header: string; old_start: number; old_lines: number; new_start: number; new_lines: number; lines: DiffLine[] }
 interface DiffFile {

@@ -3,7 +3,7 @@
   // and unstage by key, button, double click or drag), the diff of the
   // file picked with line and hunk staging, and the commit box.
   import Sparkles from '@lucide/svelte/icons/sparkles';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { discard, push, stashPush } from '../actions.ts';
   import { failure } from '../api.ts';
   import { aiMessage, cancelSince, installedAgents } from '../extras.ts';
@@ -16,6 +16,7 @@
     plural,
     recentMessages,
     rememberMessage,
+    renamedFrom,
     splitMessage,
     splitPath,
     staged,
@@ -85,7 +86,7 @@
     let gone = false;
     diffError = null;
     api
-      .diff({ from: c.from, path: c.path, ...q })
+      .diff({ from: c.from, path: c.path, orig: untrack(() => renamedFrom(repo.files, c.path, c.from)), ...q })
       .then((d) => {
         if (!gone) diff = d.files.find((f) => f.path === c.path) ?? d.files[0] ?? null;
       })

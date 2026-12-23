@@ -65,7 +65,7 @@
     let gone = false;
     diffError = null;
     api
-      .diff({ from: 'commit', sha: d.sha, path: p, ...q })
+      .diff({ from: 'commit', sha: d.sha, path: p, orig: d.files.find((f) => f.path === p)?.orig, ...q })
       .then((r) => {
         if (!gone) diff = r.files.find((f) => f.path === p) ?? r.files[0] ?? null;
       })

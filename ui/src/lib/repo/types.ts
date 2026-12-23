@@ -251,6 +251,8 @@ export type Whitespace = 'none' | 'all' | 'change' | 'eol';
 export interface DiffQuery {
   from: DiffFrom;
   path?: string;
+  /** Where a renamed file was before. */
+  orig?: string | null;
   sha?: string;
   base?: string;
   index?: number;

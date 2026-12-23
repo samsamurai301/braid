@@ -828,3 +828,61 @@ async fn the_log_says_exactly_which_commits_are_to_push_and_to_pull() {
     let found = d.get("log?q=second").await;
     assert_eq!(found["push"], json!([]), "an old commit found by search");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_file_diffs_against_its_old_path() {
+    let d = Daemon::start().await;
+    let text: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(d.web.join("src/old name.ts"), &text).unwrap();
+    git(&d.web, &["add", "-A"]);
+    git(&d.web, &["commit", "-qm", "long file"]);
+    git(&d.web, &["mv", "src/old name.ts", "src/new.ts"]);
+    std::fs::write(
+        d.web.join("src/new.ts"),
+        text.replace("line 3\n", "line three\n")
+            .replace("line 28\n", "line twenty-eight\n"),
+    )
+    .unwrap();
+    git(&d.web, &["add", "-A"]);
+
+    let status = d.get("status").await;
+    assert_eq!(status["files"][0]["orig"], "src/old name.ts");
+    let staged = d
+        .get("diff?from=index&path=src/new.ts&orig=src/old%20name.ts&context=1")
+        .await;
+    assert_eq!(staged["files"].as_array().unwrap().len(), 1);
+    let f = &staged["files"][0];
+    assert_eq!(
+        (&f["status"], &f["orig"]),
+        (&json!("R"), &json!("src/old name.ts"))
+    );
+    assert_eq!(f["hunks"].as_array().unwrap().len(), 2, "two small edits");
+
+    // One hunk of a staged rename can be taken back out of the index.
+    let lines: Vec<Value> = f["hunks"][1]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l["k"] != " ")
+        .map(|(i, _)| json!([1, i]))
+        .collect();
+    d.ok(
+        "lines",
+        json!({ "path": "src/new.ts", "from": "index", "action": "unstage", "key": f["key"], "lines": lines, "context": 1, "ws": "none" }),
+    )
+    .await;
+    let index = git(&d.web, &["show", ":src/new.ts"]);
+    assert!(index.contains("line three") && index.contains("line 28"));
+
+    git(&d.web, &["add", "-A"]);
+    git(&d.web, &["commit", "-qm", "rename"]);
+    let sha = git(&d.web, &["rev-parse", "HEAD"]);
+    let c = d
+        .get(&format!(
+            "diff?from=commit&sha={sha}&path=src/new.ts&orig=src/old%20name.ts"
+        ))
+        .await;
+    assert_eq!(c["files"][0]["status"], "R");
+    assert_eq!(c["files"][0]["hunks"].as_array().unwrap().len(), 2);
+}

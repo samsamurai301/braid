@@ -47,7 +47,9 @@
   $effect(() => {
     const api = repo.api;
     const e = entry;
-    const q = { ws: repo.ws, context: repo.context, full };
+    // The next older entry has the path before a rename.
+    const older = history?.commits[at + 1]?.path;
+    const q = { orig: older && older !== e?.path ? older : null, ws: repo.ws, context: repo.context, full };
     if (!api || !e) {
       diff = null;
       return;

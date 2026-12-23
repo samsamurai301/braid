@@ -8,6 +8,7 @@ import {
   opSentence,
   pushLabel,
   refName,
+  renamedFrom,
   splitMessage,
   staged,
   statusLetter,
@@ -71,6 +72,14 @@ describe('words', () => {
     expect(unstaged(files).map((f) => f.path)).toEqual(['b', 'c', 'd']);
     expect(staged(files).map((f) => f.path)).toEqual(['a', 'c']);
     expect(statusLetter('?')).toBe('N');
+  });
+
+  it('names where a renamed file was, on the side that renamed it', () => {
+    const moved = { ...fs('b', 'R', 'M'), orig: 'a' };
+    expect(renamedFrom([moved], 'b', 'index')).toBe('a');
+    expect(renamedFrom([moved], 'b', 'work')).toBeNull();
+    expect(renamedFrom([fs('b', 'M', '.')], 'b', 'index')).toBeNull();
+    expect(query(diffParams({ from: 'index', path: 'b', orig: 'a' }))).toBe('?from=index&path=b&orig=a');
   });
 
   it('joins and splits commit messages', () => {

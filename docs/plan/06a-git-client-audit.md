@@ -46,7 +46,7 @@ Missing:
 Faults:
 
 - [x] **R1** Every commit is marked "Not pushed yet" when the upstream's tip isn't among the loaded rows. (test: `the_log_says_exactly_which_commits_are_to_push_and_to_pull`)
-- [ ] **R2** A renamed file's diff shows it as wholly added: only the new path is asked for.
+- [x] **R2** A renamed file's diff shows it as wholly added: only the new path is asked for. (test: `a_renamed_file_diffs_against_its_old_path`)
 - [ ] **R3** A merge's details against its second parent list the first parent's files, and an unchanged file loads forever.
 - [ ] **R4** A file with only whitespace changes, with whitespace ignored, loads forever or says "Pick a file".
 - [ ] **R5** Raw entries and patches are paired by position; pair them by path.

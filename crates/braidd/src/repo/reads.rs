@@ -378,6 +378,9 @@ pub struct DiffParams {
     wt: Option<String>,
     from: Option<String>,
     path: Option<String>,
+    /// Where a renamed file was before: without it, git sees only a new
+    /// file at `path`.
+    orig: Option<String>,
     sha: Option<String>,
     base: Option<String>,
     index: Option<u32>,
@@ -426,8 +429,10 @@ pub async fn diff(
             );
         }
     };
+    let path = some(p.path.clone());
+    let orig = some(p.orig.clone()).filter(|_| path.is_some());
     let opts = DiffOpts {
-        paths: some(p.path.clone()).into_iter().collect(),
+        paths: orig.into_iter().chain(path).collect(),
         whitespace: match p.ws.as_deref() {
             Some("all") => Whitespace::All,
             Some("change") => Whitespace::Change,

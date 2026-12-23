@@ -67,6 +67,7 @@ export function diffParams(q: DiffQuery): Record<string, Param> {
   return {
     from: q.from,
     path: q.path,
+    orig: q.orig,
     sha: q.sha,
     base: q.base,
     index: q.index,

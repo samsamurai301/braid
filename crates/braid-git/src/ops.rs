@@ -299,13 +299,25 @@ impl Repo {
             LinesFrom::Work => DiffSpec::Work,
             LinesFrom::Index => DiffSpec::Index,
         };
-        let opts = DiffOpts {
+        let mut opts = DiffOpts {
             paths: vec![path.to_string()],
             context,
             full: true,
             ..DiffOpts::default()
         };
-        let files = self.diff(&spec, &opts)?;
+        let mut files = self.diff(&spec, &opts)?;
+        // A renamed file's diff names both paths.
+        if !files.iter().any(|f| f.path == path && f.key == key)
+            && let Some(orig) = self
+                .status()?
+                .files
+                .into_iter()
+                .find(|f| f.path == path)
+                .and_then(|f| f.orig)
+        {
+            opts.paths.push(orig);
+            files = self.diff(&spec, &opts)?;
+        }
         let Some(file) = files.into_iter().find(|f| f.path == path) else {
             return Err(Error::Stale);
         };

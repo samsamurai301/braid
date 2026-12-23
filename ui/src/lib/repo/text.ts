@@ -164,3 +164,12 @@ export function splitMessage(message: string): { subject: string; body: string }
   const [first = '', ...rest] = message.replace(/\r\n/g, '\n').split('\n');
   return { subject: first, body: rest.join('\n').replace(/^\n+/, '') };
 }
+
+/** Where a file was before, when the side shown is a rename or a copy: a
+ * diff of the new path alone reads as a whole new file. */
+export function renamedFrom(files: FileStatus[], path: string, side: 'work' | 'index'): string | null {
+  const f = files.find((x) => x.path === path);
+  if (!f?.orig) return null;
+  const code = side === 'work' ? f.work : f.index;
+  return code === 'R' || code === 'C' ? f.orig : null;
+}

@@ -460,9 +460,12 @@ pub fn partial_patch(file: &DiffFile, chosen: &[(usize, usize)], dir: Direction)
             "Binary files can only be staged whole.".into(),
         ));
     }
-    if file.status == 'R' || file.status == 'C' {
+    // Taking lines back out works on the new path alone and leaves the
+    // rename; staging part of one would have to split it.
+    let renamed = file.status == 'R' || file.status == 'C';
+    if renamed && dir == Direction::Forward {
         return Err(Error::Invalid(
-            "Renamed files can only be staged or unstaged whole.".into(),
+            "Renamed files can only be staged whole.".into(),
         ));
     }
     let picked = |h: usize, l: usize| chosen.contains(&(h, l));
@@ -483,7 +486,7 @@ pub fn partial_patch(file: &DiffFile, chosen: &[(usize, usize)], dir: Direction)
     if chosen_changes == 0 {
         return Err(Error::Invalid("Nothing selected.".into()));
     }
-    let whole = chosen_changes == total_changes && !file.truncated;
+    let whole = chosen_changes == total_changes && !file.truncated && !renamed;
     let new_or_gone = file.status == 'A' || file.status == 'D';
     if !whole && new_or_gone && dir == Direction::Reverse {
         return Err(Error::Invalid(
