@@ -20,11 +20,21 @@
       .filter((n) => n.kind !== 'workspace' && !(n.kind === 'group' && hidden));
   });
 
-  /** Long paths keep the repo and the last two steps. */
-  const shown = $derived.by((): (MapNode | null)[] =>
-    crumbs.length > 4 ? [crumbs[0] ?? null, null, ...crumbs.slice(-2)] : crumbs,
-  );
-  const hiddenPath = $derived(crumbs.slice(1, -2).map((c) => c.name).join(' / '));
+  /** The room between the view switch and the search. */
+  let room = $state(0);
+  /** About how wide the crumbs come out: a letter, a crumb's padding, a "/". */
+  const wide = (list: (MapNode | null)[]): number =>
+    list.reduce((w, c) => w + (c?.name.length ?? 1) * 7.5 + 8, 0) + (list.length - 1) * 12;
+  /** The whole path when it fits; else its ends, the file last of all to go. */
+  const shown = $derived.by((): (MapNode | null)[] => {
+    const first = crumbs[0] ?? null;
+    const ways: (MapNode | null)[][] = [crumbs];
+    if (crumbs.length > 3) ways.push([first, null, ...crumbs.slice(-2)]);
+    if (crumbs.length > 2) ways.push([first, null, ...crumbs.slice(-1)]);
+    if (crumbs.length > 1) ways.push([null, ...crumbs.slice(-1)]);
+    return ways.find((w) => wide(w) <= room) ?? ways.at(-1) ?? [];
+  });
+  const hiddenPath = $derived(crumbs.filter((c) => !shown.includes(c)).map((c) => c.name).join(' / '));
 
   const root = $derived.by(() => {
     void app.rev;
@@ -89,9 +99,9 @@
     </div>
   {/if}
 
-  <nav class="crumbs" aria-label="Location" class:gone={app.view === 'repo'}>
+  <nav class="crumbs" aria-label="Location" class:gone={app.view === 'repo'} bind:clientWidth={room}>
     {#each shown as c, i (c?.id ?? 'more')}
-      <span class="sep" aria-hidden="true">/</span>
+      {#if i > 0}<span class="sep" aria-hidden="true">/</span>{/if}
       {#if c}
         <button
           class="crumb"
@@ -278,6 +288,9 @@
   }
   .gone {
     display: none !important;
+  }
+  .crumbs:not(:empty) + .search {
+    flex-basis: 220px;
   }
   .crumbs.gone + .search {
     margin-left: auto;
