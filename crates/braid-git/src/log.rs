@@ -13,7 +13,8 @@ const US: char = '\u{1f}';
 /// A ref drawn on a commit row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefLabel {
-    /// `head`, `branch`, `remote`, `tag` or `stash`.
+    /// `head`, `branch`, `remote`, `tag` or `stash`; `bisect-good`,
+    /// `bisect-bad` or `bisect-skip` for a mark, named by its word.
     pub kind: String,
     pub name: String,
     /// The branch HEAD points at.
@@ -146,6 +147,11 @@ impl Repo {
                 });
             }
         }
+        for (sha, mark) in self.bisect_marks()? {
+            if let Some(c) = commits.iter_mut().find(|c| c.sha == sha) {
+                c.refs.push(mark);
+            }
+        }
         let more = commits.len() > limit;
         commits.truncate(limit);
         if q.refs.is_none() && !q.hide.is_empty() {
@@ -154,6 +160,35 @@ impl Repo {
             }
         }
         Ok((commits, more))
+    }
+
+    /// The commits a bisect has marked. Git keeps them as refs, but doesn't
+    /// decorate a log with those.
+    pub(crate) fn bisect_marks(&self) -> Result<Vec<(String, RefLabel)>> {
+        if !self.git_dir()?.join("BISECT_LOG").exists() {
+            return Ok(Vec::new());
+        }
+        let format = "--format=%(objectname) %(refname)";
+        let out = self.run(&["for-each-ref", format, "refs/bisect/"])?;
+        // `bad`, `good-<sha>`, `skip-<sha>`, or the person's own words.
+        let mark = |line: &str| {
+            let (sha, name) = line.split_once(" refs/bisect/")?;
+            let (kind, name) = match name.strip_suffix(sha).and_then(|n| n.strip_suffix('-')) {
+                Some("skip") => ("bisect-skip", "skipped"),
+                Some(word) => ("bisect-good", word),
+                None => ("bisect-bad", name),
+            };
+            let label = RefLabel {
+                kind: kind.into(),
+                name: name.into(),
+                current: false,
+            };
+            Some((sha.to_string(), label))
+        };
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(mark)
+            .collect())
     }
 
     /// Where `sha` is in the list the query makes without a limit, from 0.

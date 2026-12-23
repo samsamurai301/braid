@@ -2,8 +2,6 @@
 //! paths (`git status --porcelain=v2`), the branch and its upstream, and
 //! the operation in progress (merge, rebase, cherry-pick, revert, bisect).
 
-use std::path::Path;
-
 use serde::Serialize;
 
 use crate::{Error, Repo, Result};
@@ -58,16 +56,19 @@ pub struct OpState {
     /// `merge`, `rebase`, `cherry-pick`, `revert` or `bisect`.
     pub kind: String,
     pub step: Option<u32>,
+    /// The steps of a rebase; how many commits a bisect is left with when
+    /// it can't tell them apart.
     pub total: Option<u32>,
     /// The branch being rebased.
     pub head_name: Option<String>,
     /// Rebase: the commit it replays onto, None from the first commit;
-    /// merge, cherry-pick, revert: the incoming commit.
+    /// merge, cherry-pick, revert: the incoming commit; bisect: the commit
+    /// it was looking for, once found.
     pub onto: Option<String>,
     /// The name of what comes in, or what a rebase replays onto, when a
     /// branch is there or git recorded one.
     pub label: Option<String>,
-    /// The prepared commit message.
+    /// The prepared commit message; bisect: what it found, by its subject.
     pub message: Option<String>,
 }
 
@@ -192,19 +193,42 @@ impl Repo {
                 message: None,
             }));
         }
-        if dir_has(&dir, "BISECT_LOG") {
+        if let Ok(log) = std::fs::read(dir.join("BISECT_LOG")) {
+            let (found, total) = bisect_end(&String::from_utf8_lossy(&log));
+            let (onto, message) = found.unzip();
             return Ok(Some(OpState {
                 kind: "bisect".into(),
                 step: None,
-                total: None,
+                total,
                 head_name: read("BISECT_START"),
-                onto: None,
+                onto,
                 label: None,
-                message: None,
+                message,
             }));
         }
         Ok(None)
     }
+}
+
+/// What a bisect's log ends with: the commit it found, with its subject, or
+/// how many it's left with when the rest were skipped. A mark after that
+/// starts it again.
+fn bisect_end(log: &str) -> (Option<(String, String)>, Option<u32>) {
+    let mut left = 0;
+    for line in log.lines().rev().take_while(|l| l.starts_with("# ")) {
+        // `# first bad commit: [<sha>] <subject>`, with the person's words.
+        let Some((what, commit)) = line.split_once(" commit: [") else {
+            continue;
+        };
+        if what.starts_with("# possible first ") {
+            left += 1;
+        } else if what.starts_with("# first ")
+            && let Some((sha, subject)) = commit.split_once("] ")
+        {
+            return (Some((sha.to_string(), subject.to_string())), None);
+        }
+    }
+    (None, (left > 0).then_some(left))
 }
 
 impl Repo {
@@ -301,10 +325,6 @@ impl Repo {
             .find(|l| !l.is_empty() && !l.ends_with("/HEAD"))
             .map(str::to_string))
     }
-}
-
-fn dir_has(dir: &Path, name: &str) -> bool {
-    dir.join(name).exists()
 }
 
 fn first_word(text: &str) -> Option<&str> {

@@ -508,11 +508,11 @@ interface RepoState {
 interface RepoOp {
   kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'bisect';
   step: number | null;                // rebase: current step
-  total: number | null;               // rebase: number of steps
+  total: number | null;               // rebase: number of steps; bisect: commits left when skipped ones keep it from telling
   head_name: string | null;           // rebase: the branch being rebased
-  onto: string | null;                // rebase: onto SHA; merge, cherry-pick, revert: the incoming SHA
+  onto: string | null;                // rebase: onto SHA; merge, cherry-pick, revert: the incoming SHA; bisect: the commit it found
   label: string | null;               // human name of the incoming side (branch name when known)
-  message: string | null;             // MERGE_MSG, prepared commit message
+  message: string | null;             // MERGE_MSG, prepared commit message; bisect: the subject of what it found
 }
 
 // GET status
@@ -545,7 +545,8 @@ interface Submodule { path: string; sha: string | null; state: 'ok' | 'modified'
 interface Refs { head: string | null; default_branch: string | null; branches: Branch[]; remotes: Remote[]; tags: Tag[]; stashes: Stash[]; worktrees: WorktreeRef[]; submodules: Submodule[] }
 
 // GET log
-interface RefLabel { kind: 'head' | 'branch' | 'remote' | 'tag' | 'stash'; name: string; current: boolean }
+// bisect-*: a mark, named by its word (good, bad, skipped, or the person's own terms)
+interface RefLabel { kind: 'head' | 'branch' | 'remote' | 'tag' | 'stash' | 'bisect-good' | 'bisect-bad' | 'bisect-skip'; name: string; current: boolean }
 interface LogCommit {
   sha: string; parents: string[];
   author: string; email: string; time: number;

@@ -30,16 +30,19 @@ export type OpKind = 'merge' | 'rebase' | 'cherry-pick' | 'revert' | 'bisect';
 
 export interface RepoOp {
   kind: OpKind;
-  /** Rebase: the current step and the number of steps. */
+  /** Rebase: the current step and the number of steps. Bisect: how many
+   * commits are left when it can't tell them apart. */
   step: number | null;
   total: number | null;
   /** Rebase: the branch being rebased. */
   head_name: string | null;
-  /** Rebase: the onto SHA; merge, cherry-pick, revert: the incoming SHA. */
+  /** Rebase: the onto SHA; merge, cherry-pick, revert: the incoming SHA;
+   * bisect: the commit it found. */
   onto: string | null;
   /** A person's name for the incoming side (a branch name when known). */
   label: string | null;
-  /** MERGE_MSG: the prepared commit message. */
+  /** MERGE_MSG: the prepared commit message; bisect: what it found, by its
+   * subject. */
   message: string | null;
 }
 
@@ -159,7 +162,8 @@ export interface Refs {
 }
 
 export interface RefLabel {
-  kind: 'head' | 'branch' | 'remote' | 'tag' | 'stash';
+  /** `bisect-…`: a mark, named by its word (good, bad, skipped or the person's own). */
+  kind: 'head' | 'branch' | 'remote' | 'tag' | 'stash' | 'bisect-good' | 'bisect-bad' | 'bisect-skip';
   name: string;
   current: boolean;
 }

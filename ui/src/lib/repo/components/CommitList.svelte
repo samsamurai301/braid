@@ -859,6 +859,30 @@
     border-style: dotted;
     color: var(--ink-muted);
   }
+  /* A bisect's marks: a sign of their own, not the lane's colour. */
+  .ref:is(.bisect-good, .bisect-bad, .bisect-skip)::before {
+    content: '–';
+    width: auto;
+    height: auto;
+    background: none;
+  }
+  .ref.bisect-good {
+    color: var(--ok);
+    border-color: var(--ok);
+  }
+  .ref.bisect-good::before {
+    content: '✓';
+  }
+  .ref.bisect-bad {
+    color: var(--crit);
+    border-color: var(--crit);
+  }
+  .ref.bisect-bad::before {
+    content: '✕';
+  }
+  .ref.bisect-skip {
+    color: var(--ink-muted);
+  }
   .fold {
     flex: none;
     width: 18px;

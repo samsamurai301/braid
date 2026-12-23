@@ -7,6 +7,7 @@ import {
   opSentence,
   pushLabel,
   refName,
+  refWords,
   renamedFrom,
   signatureWords,
   staged,
@@ -59,6 +60,16 @@ describe('words', () => {
     });
     expect(opSentence(root)).toBe('Rebasing main from the first commit, step 1 of 7.');
     expect(opSentence(state())).toBe('');
+  });
+
+  it('says what a bisect found, or why it can’t tell', () => {
+    const bisect = { kind: 'bisect', step: null, total: null, head_name: 'main', onto: null, label: null, message: null } as const;
+    const at = { branch: null, sha: 'f'.repeat(40), detached: true, unborn: false };
+    expect(opSentence(state({ head: at, op: bisect }))).toBe('Bisecting: mark fffffff good or bad to narrow it down.');
+    expect(opSentence(state({ head: at, op: { ...bisect, onto: 'a'.repeat(40), message: 'Fix cart' } }))).toBe('Bisect found it: aaaaaaa “Fix cart” is where it changed.');
+    expect(opSentence(state({ head: at, op: { ...bisect, total: 2 } }))).toContain('it changed in one of 2.');
+    const words = (['bisect-good', 'bisect-bad', 'bisect-skip'] as const).map((kind) => refWords({ kind, name: kind.slice(7), current: false }));
+    expect(words).toEqual(['marked good in the bisect', 'marked bad in the bisect', 'marked skip in the bisect']);
   });
 
   it('says what a signature is worth, and nothing when there is none', () => {

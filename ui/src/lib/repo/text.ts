@@ -77,6 +77,8 @@ export function opSentence(state: RepoState): string {
     case 'revert':
       return `Reverting ${incoming} on ${here}${tail}`;
     case 'bisect':
+      if (op.onto) return `Bisect found it: ${short(op.onto)} “${op.message ?? ''}” is where it changed.`;
+      if (op.total) return `Only skipped commits are left: it changed in one of ${op.total}. Mark one of them good or bad to go on.`;
       return `Bisecting: mark ${short(state.head.sha)} good or bad to narrow it down.`;
   }
 }
@@ -149,6 +151,10 @@ export function refWords(l: RefLabel): string {
       return `tag ${l.name}`;
     case 'stash':
       return l.name;
+    case 'bisect-good':
+    case 'bisect-bad':
+    case 'bisect-skip':
+      return `marked ${l.name} in the bisect`;
   }
 }
 

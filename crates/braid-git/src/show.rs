@@ -91,6 +91,9 @@ impl Repo {
         else {
             return Err(Error::Unexpected(format!("show: {text}")));
         };
+        let mut refs = parse_decorations(deco);
+        let marks = self.bisect_marks()?.into_iter();
+        refs.extend(marks.filter(|(s, _)| s == sha).map(|(_, mark)| mark));
         let body = body.trim_end();
         let (subject, rest) = body.split_once('\n').unwrap_or((body, ""));
         let status = match g {
@@ -113,7 +116,7 @@ impl Repo {
             commit_time: ct.parse().unwrap_or(0),
             subject: subject.trim().into(),
             body: rest.trim_start_matches('\n').into(),
-            refs: parse_decorations(deco),
+            refs,
             signature: Signature {
                 status: status.into(),
                 signer: Some(gs.to_string()).filter(|s| !s.is_empty()),

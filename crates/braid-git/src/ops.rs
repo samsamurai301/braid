@@ -1300,8 +1300,13 @@ impl Repo {
         {
             args.push(s);
         }
-        let out = self.write_checked(&args, None, live)?;
-        self.done(out)
+        let mut out = self.write(&args, None, live)?;
+        // With only skipped commits left git exits with 2, though the mark
+        // is made: the operation's state says that's where it ended.
+        if out.code == 2 && self.op_state()?.is_some_and(|o| o.total.is_some()) {
+            out.code = 0;
+        }
+        self.done(out.check(self, &args)?)
     }
 
     // Submodules ------------------------------------------------------------

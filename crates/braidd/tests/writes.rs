@@ -1090,3 +1090,88 @@ async fn a_conflict_comes_with_what_was_there_before() {
         .await;
     assert_eq!(d.read("list.txt"), was);
 }
+
+/// The commits with bisect marks in the graph, by subject.
+async fn marked(d: &Daemon) -> Vec<String> {
+    let log = d.get("log?limit=50").await;
+    let mut out = Vec::new();
+    for c in log["commits"].as_array().unwrap() {
+        for l in c["refs"].as_array().unwrap() {
+            if let Some(kind) = l["kind"].as_str().unwrap().strip_prefix("bisect-") {
+                out.push(format!(
+                    "{} {kind} {}",
+                    c["subject"].as_str().unwrap(),
+                    l["name"].as_str().unwrap()
+                ));
+            }
+        }
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bisect_shows_its_marks_and_what_it_found() {
+    let d = Daemon::start().await;
+    let mut shas = Vec::new();
+    for i in 0..8 {
+        shas.push(d.commit("n.txt", &i.to_string(), &format!("c{i}")));
+    }
+    let mark = async |action: &str, i: Option<usize>| {
+        let rev = i.map(|i| shas[i].clone());
+        d.ok("bisect", json!({ "action": action, "rev": rev }))
+            .await
+    };
+    let at = |d: &Daemon| {
+        shas.iter()
+            .position(|s| *s == d.git(&["rev-parse", "HEAD"]))
+    };
+    mark("start", None).await;
+    assert_eq!(d.get("state").await["op"]["kind"], "bisect");
+    assert!(marked(&d).await.is_empty());
+    mark("bad", None).await;
+    mark("good", Some(0)).await;
+    assert_eq!(marked(&d).await, ["c7 bad bad", "c0 good good"]);
+    // Between them git picks; one is skipped, then it narrows down to c5.
+    let first = at(&d).unwrap();
+    mark("skip", None).await;
+    let skipped = format!("c{first} skip skipped");
+    assert!(marked(&d).await.contains(&skipped));
+    let detail = d.get(&format!("commit/{}", shas[first])).await;
+    assert_eq!(detail["refs"][0]["kind"], "bisect-skip");
+    while d.get("state").await["op"]["onto"].is_null() {
+        let i = at(&d).unwrap();
+        mark(if i >= 5 { "bad" } else { "good" }, None).await;
+    }
+    let op = d.get("state").await["op"].clone();
+    assert_eq!(
+        (&op["onto"], &op["message"]),
+        (&json!(shas[5]), &json!("c5"))
+    );
+    assert!(marked(&d).await.contains(&"c5 bad bad".to_string()));
+    mark("reset", None).await;
+    assert_eq!(d.get("state").await["op"], Value::Null);
+    assert_eq!((d.branch(), at(&d)), ("main".to_string(), Some(7)));
+    assert!(marked(&d).await.is_empty());
+
+    // Everything between is skipped: git can't tell, and Braid says so.
+    mark("start", None).await;
+    mark("bad", Some(3)).await;
+    mark("good", Some(1)).await;
+    mark("skip", None).await;
+    let op = d.get("state").await["op"].clone();
+    assert_eq!((&op["onto"], &op["total"]), (&Value::Null, &json!(2)));
+    mark("reset", None).await;
+
+    // Words of the person's own, chosen in a terminal.
+    d.git(&[
+        "bisect",
+        "start",
+        "--term-new=slow",
+        "--term-old=fast",
+        &shas[7],
+        &shas[0],
+    ]);
+    assert_eq!(marked(&d).await, ["c7 bad slow", "c0 good fast"]);
+    let (status, _) = d.post("bisect", json!({ "action": "explode" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

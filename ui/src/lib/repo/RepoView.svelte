@@ -21,7 +21,7 @@
   import { toolbarMore } from './menus.ts';
   import { repo } from './store.svelte.ts';
   import { Tabs } from './tabs.svelte.ts';
-  import { compareNote, opSentence, plural, pullLabel, pushLabel, tabInfo } from './text.ts';
+  import { compareNote, opSentence, plural, pullLabel, pushLabel, short, tabInfo } from './text.ts';
   import ActionDialog from './components/ActionDialog.svelte';
   import ActivityPanel from './components/ActivityPanel.svelte';
   import BlameView from './components/BlameView.svelte';
@@ -367,9 +367,14 @@
     <div class="banner" role="status">
       <span class="what">{opSentence(st)}</span>
       {#if st.op.kind === 'bisect'}
-        <button class="bd-btn bd-btn--sm" onclick={() => act.bisect('good')}>Good</button>
-        <button class="bd-btn bd-btn--sm" onclick={() => act.bisect('bad')}>Bad</button>
-        <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => act.bisect('skip')}>Skip</button>
+        {@const found = st.op.onto}
+        {#if found}
+          <button class="bd-btn bd-btn--sm" onclick={() => repo.showCommit(found)}>Show {short(found)}</button>
+        {:else if !st.op.total}
+          <button class="bd-btn bd-btn--sm" onclick={() => act.bisect('good')}>Good</button>
+          <button class="bd-btn bd-btn--sm" onclick={() => act.bisect('bad')}>Bad</button>
+          <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => act.bisect('skip')}>Skip</button>
+        {/if}
         <button class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => act.bisect('reset')}>Stop bisecting</button>
       {:else}
         {#if st.counts.conflicted}
