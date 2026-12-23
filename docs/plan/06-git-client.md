@@ -735,7 +735,8 @@ interface PullRequest {
 // POST ai/message { agent, amend?: bool } → { message: string; activity: string }
 //   Reads the staged diff (or the last commit's, to amend); never commits.
 // POST ai/review { agent, base?, branch? } → { review: string; activity: string }
-//   Reviews HEAD against base (default: where it forked from the default branch).
+//   Reviews branch (default: the one checked out) against where it forked from
+//   base (default: the default branch).
 // The agent runs with tools off (Claude Code) or a read-only sandbox (Codex), and
 // BRAID_NO_CAPTURE=1, so Braid's own hooks don't record it as a session.
 ```

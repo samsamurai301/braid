@@ -259,10 +259,15 @@ pub fn with_programs(test: &str, programs: &[(&str, &str)]) -> bool {
     false
 }
 
-/// What a stand-in program was given: `args`, `dir` or `input`.
+/// Where a stand-in program writes what it was given: `args`, `dir` or
+/// `input`.
+pub fn said_file(name: &str, what: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("SAID").unwrap()).join(format!("{name}.{what}"))
+}
+
+/// What a stand-in program was given, once it has written it.
 pub fn said(name: &str, what: &str) -> String {
-    let dir = PathBuf::from(std::env::var_os("SAID").unwrap());
-    let path = dir.join(format!("{name}.{what}"));
+    let path = said_file(name, what);
     // Programs Braid starts and leaves running answer in their own time.
     for _ in 0..100 {
         if let Ok(text) = std::fs::read_to_string(&path)

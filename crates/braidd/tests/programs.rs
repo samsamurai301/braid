@@ -7,7 +7,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{Daemon, said, with_programs};
+use common::{Daemon, said, said_file, with_programs};
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -54,4 +54,49 @@ async fn a_review_reads_the_branch_it_names() {
         .post("ai/review", json!({ "agent": "claude", "branch": "nope" }))
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worktree_opens_in_the_file_manager_and_a_terminal() {
+    let programs = [("open", ""), ("xdg-open", ""), ("gnome-terminal", "")];
+    if !with_programs(
+        "a_worktree_opens_in_the_file_manager_and_a_terminal",
+        &programs,
+    ) {
+        return;
+    }
+    let (files, terminal) = if cfg!(target_os = "macos") {
+        ("open", "open")
+    } else {
+        ("xdg-open", "gnome-terminal")
+    };
+    let d = Daemon::start().await;
+    let wt = d.root.join("web.worktrees/fix it");
+    let path = wt.to_str().unwrap();
+    d.git(&["worktree", "add", "-q", "-b", "fix", path]);
+
+    d.ok(
+        "open",
+        json!({ "what": "files", "path": path, "line": null }),
+    )
+    .await;
+    assert_eq!(said(files, "args").trim(), path);
+    std::fs::remove_file(said_file(files, "args")).unwrap();
+    d.ok(
+        "open",
+        json!({ "what": "terminal", "path": path, "line": null }),
+    )
+    .await;
+    assert!(said(terminal, "args").trim().ends_with(path));
+    assert_eq!(said(terminal, "dir").trim(), path);
+
+    // Only the repo's own worktrees: no other folder on the machine, nor a
+    // way out of one.
+    let sideways = format!("{path}/../..");
+    for other in ["/etc", d.home.to_str().unwrap(), "../web", &sideways] {
+        let (status, v) = d
+            .post("open", json!({ "what": "files", "path": other }))
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{other}: {v}");
+    }
 }

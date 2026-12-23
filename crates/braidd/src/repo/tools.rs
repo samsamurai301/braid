@@ -450,14 +450,20 @@ pub async fn open(
     Json(b): Json<OpenIn>,
 ) -> Response {
     let t = resolve!(app, ids, at.wt);
-    let rel = b.path.clone().filter(|p| !p.is_empty());
-    if rel.as_deref().is_some_and(|p| !super::reads::safe_rel(p)) {
-        return err(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "That path isn't inside the repo.",
-        );
-    }
-    let target = rel.as_ref().map_or_else(|| t.at.clone(), |p| t.at.join(p));
+    // A path in the checkout, or the folder of one of the repo's worktrees.
+    let target = match b.path.as_deref().filter(|p| !p.is_empty()) {
+        None => t.at.clone(),
+        Some(p) if super::reads::safe_rel(p) => t.at.join(p),
+        Some(p) => match super::target(&app, &t.ws, &t.repo, Some(p.to_string())).await {
+            Ok(wt) if Path::new(p).is_absolute() => wt.at,
+            _ => {
+                return err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "That path isn't inside the repo.",
+                );
+            }
+        },
+    };
     let dir = if target.is_dir() {
         target.clone()
     } else {

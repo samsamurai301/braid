@@ -193,8 +193,7 @@ export function worktreeMenu(w: WorktreeRef): MenuItem[] {
       disabled: w.current,
       run: () => app.openRepo(app.repo, w.main ? null : w.path),
     },
-    { label: `Show in ${ex.filesName()}`, run: () => void ex.openIn('files', w.path) },
-    { label: 'Open in terminal', run: () => void ex.openIn('terminal', w.path) },
+    ...openItems(w.path, null, true),
     { label: 'Copy path', run: () => void copy(w.path, 'the path') },
   ];
 }
