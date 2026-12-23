@@ -282,7 +282,10 @@ async fn reading_a_repo_is_not_a_change_to_it() {
     assert_eq!(settle().await, 0);
 
     std::fs::write(d.web.join("src/cart.ts"), "a\nB\nc\n").unwrap();
-    assert!(settle().await > 0, "a save is one (does this machine tell?)");
+    assert!(
+        settle().await > 0,
+        "a save is one (does this machine tell?)"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
