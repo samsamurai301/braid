@@ -90,6 +90,8 @@ export function savePref(key: string, value: string): void {
 
 const PAGE = 500;
 const MAX = 5000;
+/** How long an action waits for a write that is nearly done, in ms. */
+const PATIENCE = 400;
 
 class RepoStore {
   api = $state<RepoApi | null>(null);
@@ -163,8 +165,9 @@ class RepoStore {
 
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private pulseTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The newest thing started, until the view shows what it did. */
-  private going: Promise<unknown> = Promise.resolve();
+  /** The newest thing started, until the view shows what it did; null
+   * when the view is up to date with it. */
+  private going: Promise<unknown> | null = null;
   /** The repo whose first load is done. */
   private loaded = '';
   private seq = 0;
@@ -209,7 +212,7 @@ class RepoStore {
     this.commands = null;
     this.panel = null;
     this.collapse = parseCollapse(loadPref(collapseKey(this.collapseId)));
-    void this.refresh();
+    this.track(this.refresh());
     if (!this.agentsAsked) {
       this.agentsAsked = true;
       aiAgents()
@@ -417,18 +420,41 @@ class RepoStore {
   /** Runs something braidd does as an activity, under an ID `cancel` can
    * name; null when it failed or was cancelled. */
   run<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {
-    const going = this.start(title, work);
+    return this.track(this.start(title, work));
+  }
+
+  private track<T>(going: Promise<T>): Promise<T> {
     this.going = going;
+    const over = (): void => {
+      if (this.going === going) this.going = null;
+    };
+    void going.then(over, over);
     return going;
   }
 
   /** Waits for what is running now, and for the view to show it. */
   async idle(): Promise<void> {
-    let seen: Promise<unknown>;
-    do {
-      seen = this.going;
-      await seen;
-    } while (seen !== this.going);
+    while (this.going) await this.going;
+  }
+
+  /** Does something that says what git is about to do ("Push 2 commits to
+   * origin/main") once the view knows where the repo stands: at once, or
+   * after the first read, or after a write that is nearly done. One that
+   * takes longer, like a fetch, holds nothing up. */
+  when(then: () => void): void {
+    const known = (): boolean => !!this.state && !!this.refs;
+    if (!this.going && known()) {
+      then();
+      return;
+    }
+    const key = this.key;
+    const soon = known() ? [new Promise((r) => setTimeout(r, PATIENCE))] : [];
+    void Promise.race([this.idle(), ...soon]).then(() => {
+      // Not in another repo, nor over a question asked meanwhile.
+      if (this.key !== key || this.dialog) return;
+      if (known()) then();
+      else if (this.loadError) this.say(this.loadError);
+    });
   }
 
   private async start<T>(title: string, work: (activity: string) => Promise<T>): Promise<T | null> {

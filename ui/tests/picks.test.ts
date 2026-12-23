@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'svelte/server';
 import type { RepoApi } from '../src/lib/repo/api.ts';
-import { stashPush } from '../src/lib/repo/actions.ts';
+import { push, stashPush } from '../src/lib/repo/actions.ts';
 import ChangesView from '../src/lib/repo/components/ChangesView.svelte';
 import { changeMenu, changesMenu } from '../src/lib/repo/menus.ts';
 import { menuFor, pick } from '../src/lib/repo/picks.ts';
@@ -73,5 +73,54 @@ describe('picking several changed files', () => {
     staged();
     await waited;
     expect(order).toEqual(['staged', 'list read', 'idle']);
+  });
+
+  it('asks where to push once it knows what there is to push', async () => {
+    const answers: (() => void)[] = [];
+    const later = <T>(v: T): Promise<T> => new Promise((done) => answers.push(() => done(v)));
+    const main = { name: 'main', sha: 'a', upstream: 'origin/main', ahead: 1, current: true };
+    const state = { head: { branch: 'main', sha: 'a' }, upstream: { name: 'origin/main', ahead: 1, behind: 0 }, counts: {} };
+    const refs = { branches: [main], remotes: [{ name: 'origin', branches: [] }], tags: [] };
+    const read = vi.spyOn(repo, 'refresh').mockImplementation(async () => {
+      repo.state = await later(state as unknown as NonNullable<typeof repo.state>);
+      repo.refs = refs as unknown as NonNullable<typeof repo.refs>;
+    });
+    const settle = (): Promise<void> => new Promise((done) => setTimeout(done));
+
+    repo.notice = null;
+    // Pressed as the repo opens: not "This repo has no remotes".
+    repo.open('ws', 'one', null);
+    repo.when(push);
+    repo.when(push);
+    await settle();
+    expect([repo.dialog, repo.notice]).toEqual([null, null]);
+    answers.pop()?.();
+    await settle();
+    expect(repo.dialog?.submit({ remote: 'origin', to: 'main' })).toBe('Push 1 commit to origin/main');
+    repo.dialog = null;
+
+    // Known already: at once.
+    repo.when(push);
+    expect(repo.dialog).not.toBeNull();
+    repo.dialog = null;
+
+    // Gone to another repo meanwhile: it was never about that one.
+    repo.open('ws', 'two', null);
+    repo.when(push);
+    repo.open('ws', 'three', null);
+    for (const a of answers.splice(0)) a();
+    await settle();
+    expect(repo.dialog).toBeNull();
+
+    // A write that takes long, like a fetch, holds nothing up.
+    vi.useFakeTimers();
+    repo.api = { post: () => new Promise(() => undefined) } as unknown as RepoApi;
+    void repo.write('Fetch', 'fetch');
+    repo.when(push);
+    expect(repo.dialog).toBeNull();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(repo.dialog).not.toBeNull();
+    vi.useRealTimers();
+    read.mockRestore();
   });
 });
