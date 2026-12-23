@@ -16,6 +16,7 @@ pub mod lanes;
 pub mod lfs;
 pub mod log;
 pub mod ops;
+pub mod overlap;
 mod parse;
 pub mod rebase;
 pub mod refs;

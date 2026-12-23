@@ -622,7 +622,7 @@ pub fn parse_added(bytes: &[u8]) -> Vec<AddedLines> {
 }
 
 /// A path from a `---` or `+++` line; None for `/dev/null`.
-fn header_path(rest: &str, prefix: &str) -> Option<String> {
+pub(crate) fn header_path(rest: &str, prefix: &str) -> Option<String> {
     if rest == "/dev/null" {
         return None;
     }
@@ -634,6 +634,16 @@ fn header_path(rest: &str, prefix: &str) -> Option<String> {
         rest.to_string()
     };
     Some(raw.strip_prefix(prefix).unwrap_or(&raw).to_string())
+}
+
+/// `-a,b +c,d @@` → ((a, b), (c, d)).
+pub(crate) fn hunk_ranges(rest: &str) -> Option<((u32, u32), (u32, u32))> {
+    let range = |sign: char| {
+        let r = rest.split_whitespace().find_map(|p| p.strip_prefix(sign))?;
+        let (start, len) = r.split_once(',').unwrap_or((r, "1"));
+        Some((start.parse().ok()?, len.parse().ok()?))
+    };
+    Some((range('-')?, range('+')?))
 }
 
 /// `-a,b +c,d @@` → c.
