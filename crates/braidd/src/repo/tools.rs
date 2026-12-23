@@ -307,6 +307,81 @@ pub async fn predict(
 }
 
 #[derive(Deserialize)]
+pub struct PushSubmodulesIn {
+    wt: Option<String>,
+    remote: String,
+    /// With commas between them.
+    branches: String,
+}
+
+/// The submodules to push before these branches go to `remote`.
+pub async fn push_submodules(
+    State(app): State<Arc<AppState>>,
+    ids: Ids,
+    Query(p): Query<PushSubmodulesIn>,
+) -> Response {
+    let t = resolve!(app, ids, p.wt);
+    let names = p.branches.split(',').filter(|b| !b.is_empty());
+    let names: Vec<String> = names.map(str::to_string).collect();
+    read(&t, move |r| {
+        let submodules = r.submodules_not_pushed(&p.remote, &names)?;
+        Ok(json!({ "submodules": submodules }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct SubmoduleOpenIn {
+    path: String,
+}
+
+/// Makes a submodule a repo of the workspace, unless it's one already, and
+/// answers which. It's the repo's own checkout that has it, also when asked
+/// from a linked worktree: that one goes away again.
+pub async fn submodule_open(
+    State(app): State<Arc<AppState>>,
+    ids: Ids,
+    Json(b): Json<SubmoduleOpenIn>,
+) -> Response {
+    let ws = ids.0.0.clone();
+    let t = resolve!(app, ids, None);
+    let (at, path) = (t.at.clone(), b.path.clone());
+    let known = move || Repo::open(&at)?.submodules();
+    let list = match tokio::task::spawn_blocking(known).await {
+        Ok(Ok(list)) => list,
+        Ok(Err(e)) => return git_err(e, None),
+        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "Braid's worker stopped."),
+    };
+    if !list.iter().any(|s| s.path == path) {
+        return err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("This repo has no submodule {path}."),
+        );
+    }
+    let dir = t.at.join(&path);
+    if !dir.join(".git").exists() {
+        return err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("{path} isn't checked out yet. Update it first."),
+        );
+    }
+    let added = super::writes::add_to_workspace(&app, &ws, &dir).await;
+    let dir = super::canonical(&dir);
+    let repos = match app.find(&ws).await {
+        Some(h) => h.lock().ws.repos(),
+        None => Vec::new(),
+    };
+    match repos.iter().find(|r| super::canonical(&r.root) == dir) {
+        Some(r) => Json(json!({ "repo": r.id.to_string(), "name": r.name, "added": added }))
+            .into_response(),
+        None => err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!("Braid couldn't add {path} to this workspace."),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct StashRenameIn {
     index: u32,
     message: String,

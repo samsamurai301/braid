@@ -306,7 +306,7 @@ Refusals (a bad name, a dirty tree where a clean one is needed) answer 422 with 
 | `bisect` | `{ action: 'start'|'good'|'bad'|'skip'|'reset', rev? }` |
 | `ignore` | `{ pattern, where: 'gitignore'|'exclude' }` |
 | `undo` | `{ id }` |
-| `submodule` | `{ action, paths? }` (G6) |
+| `submodule`, `submodule/open` | `{ action: 'update'|'init'|'sync', paths? }`; `{ path }` makes the submodule in the repo's own checkout a repo of the workspace, unless it is one, and answers `{ repo, name, added }` (G6) |
 | `patch/save` | `{ from, sha?, base?, index?, parent?, paths, to }`: writes a new `.patch` or `.diff` file, never over one (G6) |
 | `patch/check`, `patch/apply` | `{ patch }`, or `{ base64 }` when it isn't UTF-8. The check answers `PatchCheck`; applying changes files on disk only and can be undone (G6) |
 
@@ -773,6 +773,9 @@ interface Editors { setting: string | null; uses: EditorUse | null; automatic: E
 // GET history?path=&lines=<start>,<end>&rev=   → History: the commits that changed those
 //   lines, counted in the file at rev (a commit, WORK, INDEX; default HEAD)
 // GET branches/stale?into=<branch>        → { into: string; merged: string[]; gone: string[] }
+// GET push/submodules?remote=&branches=main,feat → { submodules: { path: string; commits: number }[] }
+//   The submodules whose commits these branches would bring to the remote without those being on the
+//   submodule's own remote, as far as this clone knows. One that isn't checked out says nothing.
 // GET predict?op=merge|rebase|cherry-pick|revert&rev=<rev>&revs=<sha>,<sha>&mainline=<n>
 //   rev: what's merged, picked or reverted, or what a rebase lands on (none: from the first
 //   commit). revs: several commits, or the ones a rebase plan keeps, in its order.

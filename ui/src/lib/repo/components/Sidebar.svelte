@@ -29,6 +29,7 @@
     stashesMenu,
     stashMenu,
     submoduleMenu,
+    submodulesMenu,
     tagMenu,
     worktreeMenu,
   } from '../menus.ts';
@@ -201,6 +202,7 @@
     branches: branchesMenu,
     remotes: remotesMenu,
     stashes: stashesMenu,
+    submodules: submodulesMenu,
     lfs: lfsMenu,
     flow: flowMenu,
   };

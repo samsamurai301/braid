@@ -140,6 +140,12 @@ export interface Submodule {
   state: 'ok' | 'modified' | 'uninitialized' | 'conflict';
 }
 
+/** A submodule with commits of its own that are on no remote of it. */
+export interface NotPushed {
+  path: string;
+  commits: number;
+}
+
 export interface Refs {
   head: string | null;
   /** The branch the others integrate into: origin's, else main, master… */

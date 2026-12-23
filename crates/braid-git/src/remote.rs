@@ -62,7 +62,7 @@ fn plain(word: &str, what: &str) -> Result<()> {
 }
 
 impl Repo {
-    fn check_remote(&self, name: &str) -> Result<()> {
+    pub(crate) fn check_remote(&self, name: &str) -> Result<()> {
         plain(name, "remote name")?;
         let names = self.run(&["remote"])?;
         if !String::from_utf8_lossy(&names).lines().any(|l| l == name) {

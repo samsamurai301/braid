@@ -28,6 +28,7 @@ import type {
   LfsLock,
   Log,
   LogQuery,
+  NotPushed,
   MessageHelp,
   PatchCheck,
   PatchOf,
@@ -210,6 +211,10 @@ export class RepoApi {
   }
   predict(ask: PredictAsk): Promise<Prediction> {
     return this.get('predict', { op: ask.op, rev: ask.rev, revs: ask.revs?.join(','), mainline: ask.mainline });
+  }
+  /** The submodules to push before these branches go to `remote`. */
+  submodulesNotPushed(remote: string, branches: string[]): Promise<{ submodules: NotPushed[] }> {
+    return this.get('push/submodules', { remote, branches: branches.join(',') });
   }
   prs(state: 'open' | 'closed' | 'merged' | 'all'): Promise<{ prs: PullRequest[] }> {
     return this.get('prs', { state });

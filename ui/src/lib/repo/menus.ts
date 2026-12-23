@@ -324,10 +324,20 @@ export function worktreeMenu(w: WorktreeRef): MenuItem[] {
   ];
 }
 
+/** The Submodules section itself. */
+export function submodulesMenu(): MenuItem[] {
+  return [
+    { label: 'Update all', run: () => void repo.write('Update submodules', 'submodule', { action: 'update', paths: [] }, 'Updated every submodule.') },
+    { label: 'Take all URLs from .gitmodules', run: () => void repo.write('Sync submodules', 'submodule', { action: 'sync', paths: [] }, 'Every submodule has the URL in .gitmodules now.') },
+  ];
+}
+
 export function submoduleMenu(m: Submodule): MenuItem[] {
   return [
+    { label: 'Open as its own repo', run: () => void act.openSubmodule(m.path), disabled: m.state === 'uninitialized' },
     { label: 'Update', run: () => void repo.write('Update submodule', 'submodule', { action: 'update', paths: [m.path] }, `Updated ${m.path}.`) },
     { label: 'Initialise', run: () => void repo.write('Initialise submodule', 'submodule', { action: 'init', paths: [m.path] }, `Initialised ${m.path}.`) },
+    { label: 'Take its URL from .gitmodules', run: () => void repo.write('Sync submodule', 'submodule', { action: 'sync', paths: [m.path] }, `${m.path} has the URL in .gitmodules now.`) },
     { label: 'Copy path', run: () => void copy(m.path, 'the path') },
   ];
 }

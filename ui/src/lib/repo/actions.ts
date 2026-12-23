@@ -13,6 +13,7 @@ import { badPattern, matcher, suggestions } from './ignore.svelte.ts';
 import { applyPatchClipboard, applyPatchFile, copyPatch, LOCAL, localName, savePatch } from './patches.ts';
 import { predictor } from './predict.svelte.ts';
 import { repo } from './store.svelte.ts';
+import { pushCheck } from './submodules.svelte.ts';
 import { abortText, badRefName, plural, pullLabel, pushLabel, refName, short } from './text.ts';
 import { basename } from './tree.ts';
 import type { WorkspaceInfo } from '../types.ts';
@@ -200,6 +201,7 @@ export function push(branch?: string): void {
   const tracks = (isCurrent ? repo.state?.upstream?.name : null) ?? local?.upstream ?? null;
   const up = onRemote(tracks);
   const ahead = isCurrent ? (repo.state?.upstream?.ahead ?? 0) : (local?.ahead ?? 0);
+  pushCheck.reset();
   repo.ask({
     title: 'Push',
     fields: [
@@ -227,6 +229,7 @@ export function push(branch?: string): void {
               ? 'Force with lease rewrites the remote branch, but stops if someone pushed since your last fetch.'
               : '',
       },
+      { kind: 'note', id: 'submodules', tone: 'warn', text: (v) => pushCheck.note([{ branch: name, remote: s(v, 'remote') }]) },
       { kind: 'check', id: 'upstream', label: 'Track the remote branch', value: !tracks, help: tracks ? `${name} tracks ${tracks} now.` : undefined },
       { kind: 'check', id: 'tags', label: 'Push tags too', value: false },
     ],
@@ -578,6 +581,7 @@ export function pushBranches(list: RepoBranch[]): void {
       const up = onRemote(x.upstream);
       return { branch: x.name, remote: up?.remote ?? s(v, 'remote'), to: up?.branch ?? x.name, track: !up };
     });
+  pushCheck.reset();
   repo.ask({
     title: `Push ${what}`,
     fields: [
@@ -605,11 +609,50 @@ export function pushBranches(list: RepoBranch[]): void {
             })
             .join('\n'),
       },
+      { kind: 'note', id: 'submodules', tone: 'warn', text: (v) => pushCheck.note(places(v)) },
     ],
     submit: () => `Push ${what}`,
     run: async (v) => {
       await repo.write('Push', 'push/branches', { branches: places(v) }, `Pushed ${what}.`);
     },
+  });
+}
+
+/** Gives a submodule a tab of its own, as a repo of this workspace. */
+export async function openSubmodule(path: string): Promise<void> {
+  const at = repo.api;
+  if (!at) return;
+  const name = basename(path);
+  const all = app.workspace?.repos ?? [];
+  const here = all.find((r) => r.id === app.repo)?.path;
+  const known = all.some((r) => !r.error && r.path === (here && here !== '.' ? `${here}/${path}` : path));
+  const open = async (): Promise<boolean> => {
+    try {
+      const r = await at.post<{ repo: string; name: string; added: boolean }>('submodule/open', { path });
+      if (r.added) app.workspaces = await api<WorkspaceInfo[]>('/v1/workspaces');
+      app.openRepo(r.repo, null);
+      if (r.added) repo.say(`${r.name} has a tab of its own now.`);
+      return true;
+    } catch (e) {
+      repo.problem = failure(e);
+      return false;
+    }
+  };
+  if (known) {
+    await open();
+    return;
+  }
+  repo.ask({
+    title: `Open ${name} as its own repo`,
+    fields: [
+      {
+        kind: 'note',
+        id: 'what',
+        text: `${path} joins this workspace: it gets a tab here and a place on the map, and braid.toml lists it. Its files stay where they are.`,
+      },
+    ],
+    submit: () => `Open ${name}`,
+    run: open,
   });
 }
 

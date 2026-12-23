@@ -28,7 +28,7 @@ export type NodeData =
   | { kind: 'stash'; stash: Stash }
   | { kind: 'worktree'; worktree: WorktreeRef }
   | { kind: 'submodule'; submodule: Submodule }
-  | { kind: 'section'; name: 'branches' | 'remotes' | 'stashes' | 'lfs' | 'flow' | 'other' }
+  | { kind: 'section'; name: 'branches' | 'remotes' | 'stashes' | 'submodules' | 'lfs' | 'flow' | 'other' }
   | { kind: 'lfs-pattern'; pattern: string }
   | { kind: 'lfs-file'; path: string; downloaded: boolean }
   | { kind: 'flow'; flow: FlowKind; name: string; branch: string }
@@ -206,6 +206,7 @@ export function sidebar({ refs, changes, filter, lfs = null, flow = null }: Side
     'sec:branches': 'branches',
     'sec:remotes': 'remotes',
     'sec:stashes': 'stashes',
+    'sec:submodules': 'submodules',
     'sec:lfs': 'lfs',
     'sec:flow': 'flow',
   };

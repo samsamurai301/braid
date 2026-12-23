@@ -3,11 +3,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as act from '../src/lib/repo/actions.ts';
 import { actionList } from '../src/lib/repo/actions.ts';
-import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu, remoteMenu, remotesMenu, stashMenu, tagMenu, toolbarMore } from '../src/lib/repo/menus.ts';
+import { branchesMenu, branchMenu, commitMenu, pickedMenu, remoteBranchMenu, remoteMenu, remotesMenu, stashMenu, submoduleMenu, submodulesMenu, tagMenu, toolbarMore } from '../src/lib/repo/menus.ts';
 import { pickAll, pickedRows, pickedWords, rangePick, togglePick } from '../src/lib/repo/pick.ts';
 import { repo } from '../src/lib/repo/store.svelte.ts';
 import { sidebar, visible, type TreeNode } from '../src/lib/repo/tree.ts';
-import type { RemoteBranch, UndoEntry } from '../src/lib/repo/types.ts';
+import type { RemoteBranch, Submodule, UndoEntry } from '../src/lib/repo/types.ts';
 import { app } from '../src/lib/app.svelte.ts';
 import { branch, client, commit, refs, remote, state } from './support/client.ts';
 
@@ -348,6 +348,70 @@ describe('a stash’s menu', () => {
     expect([repo.mode, repo.stash, repo.stashOnDisk]).toEqual(['stash', 1, true]);
     client.pick(items, 'Show changes');
     expect(repo.stashOnDisk).toBe(false);
+  });
+});
+
+describe('submodules', () => {
+  const lib: Submodule = { path: 'libs/core', sha: 'f00', state: 'ok' };
+  const show = () => client.show({ refs: { remotes: [remote('origin'), remote('fork')], submodules: [lib] } });
+  const missing = (list: object[]) => client.on('push/submodules', { body: { submodules: list } });
+
+  it('are asked about before a push, for the remote that’s picked', async () => {
+    show();
+    missing([{ path: 'libs/core', commits: 2 }]);
+    act.push();
+    client.words();
+    await vi.waitFor(() => expect(client.words()).toContain('libs/core has 2 commits that aren’t on its own remote. Push libs/core first'));
+    expect(client.field('submodules')).toMatchObject({ tone: 'warn' });
+    missing([]);
+    client.words({ remote: 'fork' });
+    await vi.waitFor(() => expect(client.asked.filter((x) => x.startsWith('push/submodules'))).toEqual(['push/submodules?remote=origin&branches=main', 'push/submodules?remote=fork&branches=main']));
+    await vi.waitFor(() => expect(client.words({ remote: 'fork' }).trim()).toBe(''));
+  });
+
+  it('are asked about for several branches at once', async () => {
+    show();
+    missing([
+      { path: 'libs/core', commits: 1 },
+      { path: 'docs', commits: 3 },
+    ]);
+    act.pushBranches([branch('a', 'f00', { upstream: 'fork/a' }), branch('b', 'f00')]);
+    client.words();
+    await vi.waitFor(() => expect(client.words()).toContain('libs/core (1), docs (3). Push them first'));
+    expect(client.asked).toEqual(expect.arrayContaining(['push/submodules?remote=fork&branches=a', 'push/submodules?remote=origin&branches=b']));
+  });
+
+  it('are left alone in a repo that has none', async () => {
+    client.show({ refs: { remotes: [remote('origin')] } });
+    act.push();
+    expect(client.words().trim()).toBe('');
+    await Promise.resolve();
+    expect(client.asked).toEqual([]);
+  });
+
+  it('take their URL again, one or all', () => {
+    show();
+    client.pick(submoduleMenu(lib), 'Take its URL from .gitmodules');
+    client.pick(submodulesMenu(), 'Take all URLs from .gitmodules');
+    client.pick(submodulesMenu(), 'Update all');
+    expect(client.sent).toEqual([
+      { path: 'submodule', body: { action: 'sync', paths: ['libs/core'] } },
+      { path: 'submodule', body: { action: 'sync', paths: [] } },
+      { path: 'submodule', body: { action: 'update', paths: [] } },
+    ]);
+  });
+
+  it('open as a repo of their own', async () => {
+    show();
+    client.on('submodule/open', { body: { repo: 'core', name: 'core', added: true } });
+    client.on('/v1/workspaces', { body: [] });
+    expect(submoduleMenu({ ...lib, state: 'uninitialized' })[0]).toMatchObject({ label: 'Open as its own repo', disabled: true });
+    client.pick(submoduleMenu(lib), 'Open as its own repo');
+    expect(client.words()).toContain('braid.toml lists it');
+    await client.submit();
+    expect(client.sent).toEqual([{ path: 'submodule/open', body: { path: 'libs/core' } }]);
+    expect(app.repo).toBe('core');
+    expect(repo.notice).toBe('core has a tab of its own now.');
   });
 });
 

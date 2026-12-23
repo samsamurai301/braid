@@ -184,6 +184,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/patch/check"), post(patch::check))
         .route(&format!("{r}/patch/save"), post(patch::save))
         .route(&format!("{r}/submodule"), post(writes::submodule))
+        .route(&format!("{r}/submodule/open"), post(tools::submodule_open))
+        .route(&format!("{r}/push/submodules"), get(tools::push_submodules))
         .route(&format!("{r}/lfs"), get(tools::lfs).post(tools::lfs_write))
         .route(&format!("{r}/lfs/locks"), get(tools::lfs_locks))
         .route(&format!("{r}/flow"), get(tools::flow))
