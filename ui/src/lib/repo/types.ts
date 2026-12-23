@@ -413,6 +413,9 @@ export interface Conflict {
   theirs: string | null;
   /** The file on disk, with markers. */
   merged: string | null;
+  /** The same conflicts with the lines from before both sides in each; one
+   * here can cover several in `merged`. Null when a side has no text. */
+  diff3: string | null;
   ours_label: string;
   theirs_label: string;
   /** Not text to merge by line (binary, or not UTF-8): the texts above are

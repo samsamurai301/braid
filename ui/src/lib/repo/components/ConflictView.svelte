@@ -1,10 +1,10 @@
 <script lang="ts">
-  // The three-way resolver: each conflict shows both sides (and the base,
-  // with diff3 markers) named by branch, never ours and theirs; take a side,
-  // both, or edit the result, then mark the file resolved.
+  // The three-way resolver: each conflict shows both sides, named by branch,
+  // never ours and theirs, and what was there before both; take a side, both,
+  // or edit the result, then mark the file resolved.
   import { tick } from 'svelte';
   import { failure } from '../api.ts';
-  import { chosen, conflicts, hasMarkers, parseConflicts, resolveText, versions, type Choice, type Part } from '../conflict.ts';
+  import { chosen, conflicts, hasMarkers, parseConflicts, resolveText, versions, withBase, type Choice, type Part } from '../conflict.ts';
   import { externalTool } from '../extras.ts';
   import { typing } from '../keys.ts';
   import Code from './Code.svelte';
@@ -41,7 +41,7 @@
       .then((c) => {
         if (gone) return;
         data = c;
-        parts = parseConflicts(c.merged ?? '');
+        parts = withBase(parseConflicts(c.merged ?? ''), c.diff3);
         choices = conflicts(parts).map(() => null);
         result = c.merged ?? '';
         edited = false;
@@ -193,7 +193,7 @@
                 </div>
                 {#if p.base}
                   <div class="side base">
-                    <div class="label">Before both</div>
+                    <div class="label">{p.wide ? 'Before both, with the lines around it' : 'Before both'}</div>
                     <pre><Code text={lines(p.base)} {path} /></pre>
                   </div>
                 {/if}
@@ -209,8 +209,8 @@
                 <button class="bd-btn bd-btn--sm" aria-pressed={ch === 'both-theirs-first'} onclick={() => choose(bi, 'both-theirs-first')}>
                   Both, {theirs} first
                 </button>
-                {#if p.base}
-                  <button class="bd-btn bd-btn--sm" aria-pressed={ch === 'base'} onclick={() => choose(bi, 'base')}>Keep the base</button>
+                {#if p.base && !p.wide}
+                  <button class="bd-btn bd-btn--sm" aria-pressed={ch === 'base'} onclick={() => choose(bi, 'base')}>Put back what was there before</button>
                 {/if}
                 {#if ch}<span class="picked">Result: {plural(chosen(p, ch).length, 'line')}</span>{/if}
               </div>

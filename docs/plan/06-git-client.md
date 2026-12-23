@@ -638,6 +638,7 @@ interface Conflict {
   path: string; kind: string;         // 'UU', 'AA', 'DU', ...
   base: string | null; ours: string | null; theirs: string | null;
   merged: string | null;              // the file on disk, with markers
+  diff3: string | null;               // merged again from the index, with the base's lines in each conflict; one here can cover several in `merged`
   ours_label: string; theirs_label: string;
   binary: boolean;
   has_ours: boolean; has_theirs: boolean;   // false: that side deleted the file

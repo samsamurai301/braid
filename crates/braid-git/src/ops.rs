@@ -108,6 +108,10 @@ pub struct ConflictSides {
     pub theirs: Option<String>,
     /// The file on disk, with conflict markers.
     pub merged: Option<String>,
+    /// The same conflicts with the base's lines in each, whatever
+    /// `merge.conflictStyle` says. Git can't split conflicts as finely
+    /// this way, so one here can cover several in `merged`.
+    pub diff3: Option<String>,
     /// Not text Braid can merge by line (binary, or not UTF-8): the texts
     /// above are left out, and one side is kept whole.
     pub binary: bool,
@@ -1111,8 +1115,13 @@ impl Repo {
             .iter()
             .filter_map(|b| b.as_ref())
             .any(|b| looks_binary(b) || std::str::from_utf8(b).is_err());
+        let diff3 = match (&ours, &theirs) {
+            (Some(o), Some(t)) if !binary => self.diff3(o, base.as_deref().unwrap_or(b""), t)?,
+            _ => None,
+        };
         let text = |b: Option<Vec<u8>>| b.and_then(|b| String::from_utf8(b).ok());
         Ok(ConflictSides {
+            diff3: text(diff3),
             path: path.to_string(),
             kind: f.conflict.clone().unwrap_or_default(),
             has_ours: ours.is_some(),
@@ -1123,6 +1132,30 @@ impl Repo {
             merged: if binary { None } else { text(merged) },
             binary,
         })
+    }
+
+    /// Merges three versions of a file again, showing the base's lines too.
+    fn diff3(&self, ours: &[u8], base: &[u8], theirs: &[u8]) -> Result<Option<Vec<u8>>> {
+        let dir = tempfile::tempdir().map_err(Error::Spawn)?;
+        let mut files = Vec::new();
+        for (name, text) in [("ours", ours), ("base", base), ("theirs", theirs)] {
+            let file = dir.path().join(name);
+            std::fs::write(&file, text).map_err(Error::Spawn)?;
+            files.push(file.display().to_string());
+        }
+        // Merges compare lines this way; merge-file does since git 2.44.
+        for alg in [Some("--diff-algorithm=histogram"), None] {
+            let mut args = vec!["merge-file", "-p", "-q", "--diff3"];
+            args.extend(alg);
+            args.extend(["-L", "", "-L", "", "-L", ""]);
+            args.extend(files.iter().map(String::as_str));
+            let out = self.read_command(&args).output().map_err(Error::Spawn)?;
+            // The exit code counts the conflicts, up to 127.
+            if out.status.code().is_some_and(|c| (0..=127).contains(&c)) {
+                return Ok(Some(out.stdout));
+            }
+        }
+        Ok(None)
     }
 
     /// Resolves a conflicted file by taking one side, writing `content`,

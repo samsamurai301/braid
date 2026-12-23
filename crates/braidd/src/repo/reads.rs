@@ -975,6 +975,7 @@ pub async fn conflict(
             "ours": sides.ours,
             "theirs": sides.theirs,
             "merged": sides.merged,
+            "diff3": sides.diff3,
             "has_ours": sides.has_ours,
             "has_theirs": sides.has_theirs,
             "ours_label": ours,

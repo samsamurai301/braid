@@ -1051,3 +1051,42 @@ async fn a_stash_is_compared_with_the_files_on_disk() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_comes_with_what_was_there_before() {
+    let d = Daemon::start().await;
+    let list =
+        |first: &str, middle: &str, last: &str| format!("top\n{first}\n{middle}\n{last}\nend\n");
+    let was = list("one", "a\nb\nc\nd\ne", "five");
+    d.commit("list.txt", &was, "a list");
+    d.git(&["switch", "-qc", "feat"]);
+    d.commit("list.txt", &list("uno", "a\nb\nc\nd\ne", "cinq"), "feat's");
+    d.commit("new.txt", "same\nfeat\n", "feat's file");
+    d.git(&["rm", "-q", "src/cart.ts"]);
+    d.git(&["commit", "-qm", "no cart"]);
+    d.git(&["switch", "-q", "main"]);
+    d.commit("list.txt", &list("ONE", "a\nb\nc\nd\ne", "FIVE"), "main's");
+    d.commit("new.txt", "same\nmain\n", "main's file");
+    d.commit("src/cart.ts", "changed\n", "a cart");
+    d.stops("merge", json!({ "rev": "feat" })).await;
+
+    let c = d.get("conflict?path=list.txt").await;
+    assert!(!c["merged"].as_str().unwrap().contains("|||||||"), "{c}");
+    assert_eq!(
+        c["diff3"],
+        "top\n<<<<<<< \nONE\n||||||| \none\n=======\nuno\n>>>>>>> \na\nb\nc\nd\ne\n\
+         <<<<<<< \nFIVE\n||||||| \nfive\n=======\ncinq\n>>>>>>> \nend\n"
+    );
+    // Both made the file: there was nothing before.
+    let c = d.get("conflict?path=new.txt").await;
+    assert_eq!(c["kind"], "AA");
+    let whole = "<<<<<<< \nsame\nmain\n||||||| \n=======\nsame\nfeat\n>>>>>>> \n";
+    assert_eq!(c["diff3"], whole);
+    // One deleted it: there are no lines to compare.
+    let c = d.get("conflict?path=src/cart.ts").await;
+    assert_eq!((&c["kind"], &c["diff3"]), (&json!("UD"), &Value::Null));
+    // The index and the file are as git left them.
+    d.ok("resolve", json!({ "path": "list.txt", "content": was }))
+        .await;
+    assert_eq!(d.read("list.txt"), was);
+}

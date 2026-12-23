@@ -65,7 +65,7 @@ describe('a conflict in a file that can’t be merged by line', () => {
     base: null,
     ours: null,
     theirs: null,
-    merged: null,
+    merged: null, diff3: null,
     ours_label: 'main',
     theirs_label: 'feat/logo',
     binary: true,
