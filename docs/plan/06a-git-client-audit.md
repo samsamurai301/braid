@@ -49,7 +49,7 @@ Faults:
 - [x] **R2** A renamed file's diff shows it as wholly added: only the new path is asked for. (test: `a_renamed_file_diffs_against_its_old_path`)
 - [x] **R3** A merge's details against its second parent list the first parent's files, and an unchanged file loads forever. (test: `a_merge_lists_its_files_against_the_parent_asked_for`; the empty diff: `says it is loading only until braidd answers`)
 - [x] **R4** A file with only whitespace changes, with whitespace ignored, loads forever or says "Pick a file". (test: `says only whitespace changed, and offers to show it` in repo-view.test.ts)
-- [ ] **R5** Raw entries and patches are paired by position; pair them by path.
+- [x] **R5** Raw entries and patches are paired by position; pair them by path. (test: `patches_pair_with_files_by_path_not_by_position`, `a_changed_file_type_and_a_conflict_keep_their_own_patches`)
 - [ ] **R6** SVG diffs show a broken image and hide the text and line staging.
 - [ ] **R7** A single hunk over 5,000 lines (any big new file) is cut to nothing and reads "No changes".
 - [ ] **R8** "Create a repository" accepts `~/…` and the daemon refuses it.

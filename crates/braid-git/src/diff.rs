@@ -2,12 +2,15 @@
 //! history view shows one, and the partial patches that stage, unstage or
 //! discard a selection of lines.
 //!
-//! Paths come from `--raw -z`, which never quotes or splits them; the
-//! patches that follow are in the same order, one per raw entry.
+//! Paths come from `--raw -z`, which never quotes or splits them. The
+//! patches that follow are matched to them by path: a file can have none
+//! (only whitespace changed and it's ignored) or two (its type changed).
+
+use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::history::EMPTY_TREE;
+use crate::history::{EMPTY_TREE, unquote_c};
 use crate::{Error, Repo, Result};
 
 /// Diffs longer than this many lines are cut unless asked for in full.
@@ -265,9 +268,16 @@ pub fn parse_diff(bytes: &[u8]) -> Result<Vec<DiffFile>> {
     };
     while bytes.get(pos) == Some(&b':') {
         let head = next_field(&mut pos).ok_or_else(|| Error::Unexpected("diff raw".into()))?;
-        // :old_mode new_mode old_sha new_sha STATUS
-        let parts: Vec<&str> = head[1..].split(' ').collect();
-        let [old_mode, new_mode, _, _, status] = parts[..] else {
+        // :old_mode new_mode old_sha new_sha STATUS, or for a conflicted
+        // file one colon, mode and SHA more per side: ::m m m s s s MM
+        let sides = head.bytes().take_while(|b| *b == b':').count();
+        let parts: Vec<&str> = head[sides..].split(' ').collect();
+        let (Some(old_mode), Some(new_mode), Some(status), true) = (
+            parts.first(),
+            parts.get(sides),
+            parts.last(),
+            parts.len() == 2 * (sides + 1) + 1,
+        ) else {
             return Err(Error::Unexpected(format!("diff raw: {head}")));
         };
         let code = status.chars().next().unwrap_or('M');
@@ -292,25 +302,67 @@ pub fn parse_diff(bytes: &[u8]) -> Result<Vec<DiffFile>> {
         pos += 1;
     }
     let text = String::from_utf8_lossy(&bytes[pos.min(bytes.len())..]);
-    let chunks = split_patches(&text);
-    let mut files = Vec::with_capacity(raws.len());
-    for (i, raw) in raws.into_iter().enumerate() {
-        let chunk = chunks.get(i).copied().unwrap_or("");
-        files.push(parse_file(raw, chunk));
+    let mut chunks: HashMap<String, Vec<&str>> = HashMap::new();
+    for chunk in split_patches(&text) {
+        if let Some(path) = patch_path(chunk) {
+            chunks.entry(path).or_default().push(chunk);
+        }
     }
-    Ok(files)
+    Ok(raws
+        .into_iter()
+        .map(|raw| {
+            let own = chunks.remove(&raw.path).unwrap_or_default();
+            parse_file(raw, &own)
+        })
+        .collect())
 }
 
-/// Splits patch text into one chunk per `diff --git` header.
+/// The file a patch is about: its new path, or its old one when it's
+/// deleted.
+fn patch_path(chunk: &str) -> Option<String> {
+    let mut old = None;
+    let mut new = None;
+    for line in chunk.lines().take_while(|l| !l.starts_with("@@")) {
+        if let Some(p) = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            return Some(unquote_c(p));
+        }
+        // git ends an unquoted path that has a space with a tab.
+        if let Some(p) = line.strip_prefix("--- ") {
+            old = side_path(p.trim_end_matches('\t'), "a/");
+        } else if let Some(p) = line.strip_prefix("+++ ") {
+            new = side_path(p.trim_end_matches('\t'), "b/");
+        }
+    }
+    if new.is_some() || old.is_some() {
+        return new.or(old);
+    }
+    // No content lines (binary, empty, mode only): the header names the
+    // same path twice, `a/<path> b/<path>`, quoted or not.
+    let both = chunk.lines().next()?.strip_prefix("diff --git ")?;
+    side_path(both.get(..both.len().saturating_sub(1) / 2)?, "a/")
+}
+
+/// The path on one side of a patch; None for `/dev/null`.
+fn side_path(p: &str, prefix: &str) -> Option<String> {
+    unquote_c(p).strip_prefix(prefix).map(str::to_string)
+}
+
+/// Splits patch text into one chunk per file header. A conflicted file's
+/// combined diff (`diff --cc`) is a chunk of its own.
 fn split_patches(text: &str) -> Vec<&str> {
+    const HEADERS: [&str; 3] = ["diff --git ", "diff --cc ", "diff --combined "];
+    let is_header = |at: usize| HEADERS.iter().any(|h| text[at..].starts_with(h));
     let mut starts: Vec<usize> = Vec::new();
-    if text.starts_with("diff --git ") {
+    if is_header(0) {
         starts.push(0);
     }
-    let mut from = 0;
-    while let Some(i) = text[from..].find("\ndiff --git ") {
-        starts.push(from + i + 1);
-        from = from + i + 1;
+    for (i, _) in text.match_indices("\ndiff --") {
+        if is_header(i + 1) {
+            starts.push(i + 1);
+        }
     }
     starts
         .iter()
@@ -326,7 +378,47 @@ fn mode(m: &str) -> Option<String> {
     Some(m.to_string()).filter(|m| m != "000000")
 }
 
-fn parse_file(raw: Raw, chunk: &str) -> DiffFile {
+/// Lines and hunks of one patch.
+#[derive(Default)]
+struct Patch {
+    header: Vec<String>,
+    hunks: Vec<Hunk>,
+    binary: bool,
+}
+
+fn parse_file(raw: Raw, chunks: &[&str]) -> DiffFile {
+    let mut parts = chunks.iter().map(|c| parse_patch(c));
+    let mut patch = parts.next().unwrap_or_default();
+    for more in parts {
+        patch.hunks.extend(more.hunks);
+        patch.binary |= more.binary;
+    }
+    let Patch {
+        header,
+        hunks,
+        binary,
+    } = patch;
+    let image = is_image(&raw.path);
+    let status = match raw.status {
+        'A' | 'M' | 'D' | 'R' | 'C' | 'T' => raw.status,
+        _ => 'M',
+    };
+    DiffFile {
+        key: fnv(&chunks.concat()),
+        path: raw.path,
+        orig: raw.orig,
+        status,
+        binary,
+        image,
+        old_mode: mode(&raw.old_mode),
+        new_mode: mode(&raw.new_mode),
+        hunks,
+        truncated: false,
+        header,
+    }
+}
+
+fn parse_patch(chunk: &str) -> Patch {
     let mut header = Vec::new();
     let mut hunks: Vec<Hunk> = Vec::new();
     let mut binary = false;
@@ -377,23 +469,10 @@ fn parse_file(raw: Raw, chunk: &str) -> DiffFile {
         };
         h.lines.push(DiffLine { k, o: lo, n: ln, t });
     }
-    let image = is_image(&raw.path);
-    let status = match raw.status {
-        'A' | 'M' | 'D' | 'R' | 'C' | 'T' => raw.status,
-        _ => 'M',
-    };
-    DiffFile {
-        key: fnv(chunk),
-        path: raw.path,
-        orig: raw.orig,
-        status,
-        binary,
-        image,
-        old_mode: mode(&raw.old_mode),
-        new_mode: mode(&raw.new_mode),
-        hunks,
-        truncated: false,
+    Patch {
         header,
+        hunks,
+        binary,
     }
 }
 
@@ -466,6 +545,11 @@ pub fn partial_patch(file: &DiffFile, chosen: &[(usize, usize)], dir: Direction)
     if renamed && dir == Direction::Forward {
         return Err(Error::Invalid(
             "Renamed files can only be staged whole.".into(),
+        ));
+    }
+    if file.status == 'T' {
+        return Err(Error::Invalid(
+            "A file whose type changed can only be staged or discarded whole.".into(),
         ));
     }
     let picked = |h: usize, l: usize| chosen.contains(&(h, l));
@@ -643,6 +727,34 @@ diff --git a/sp ace.txt b/sp ace.txt\nindex de98044..f8f7a32 100644\n--- a/sp ac
         assert_eq!(h.lines[2].n, Some(2));
         assert_eq!(h.lines[1].o, Some(2));
         assert_eq!(h.lines[4].n, Some(4));
+    }
+
+    /// git before 2.51 lists a file in the raw part even when ignoring
+    /// whitespace leaves it no patch.
+    #[test]
+    fn patches_pair_with_files_by_path_not_by_position() {
+        let out = b":100644 100644 aaaaaaa 0000000 M\0a.txt\0\
+:100644 100644 bbbbbbb 0000000 M\0sp ace.txt\0\
+:100644 100644 ccccccc ddddddd R090\0old.txt\0new.txt\0\
+:100644 000000 eeeeeee 0000000 D\0q\"uote.txt\0\
+:000000 100644 0000000 e69de29 A\0empty \"one\".txt\0\0\
+diff --git a/sp ace.txt b/sp ace.txt\nindex bbbbbbb..1111111 100644\n--- a/sp ace.txt\t\n+++ b/sp ace.txt\t\n@@ -1 +1 @@\n-x\n+y\n\
+diff --git a/old.txt b/new.txt\nsimilarity index 90%\nrename from old.txt\nrename to new.txt\nindex ccccccc..ddddddd 100644\n--- a/old.txt\n+++ b/new.txt\n@@ -1 +1 @@\n-1\n+2\n\
+diff --git \"a/q\\\"uote.txt\" \"b/q\\\"uote.txt\"\ndeleted file mode 100644\nindex eeeeeee..0000000\n--- \"a/q\\\"uote.txt\"\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n\
+diff --git \"a/empty \\\"one\\\".txt\" \"b/empty \\\"one\\\".txt\"\nnew file mode 100644\nindex 0000000..e69de29\n";
+        let files = parse_diff(out).unwrap();
+        let first = |i: usize| -> Option<&str> {
+            files[i]
+                .hunks
+                .first()
+                .map(|h| h.lines.last().unwrap().t.as_str())
+        };
+        assert_eq!(files.len(), 5);
+        assert!(files[0].hunks.is_empty(), "nothing but whitespace changed");
+        assert_eq!(first(1), Some("y"));
+        assert_eq!((files[2].path.as_str(), first(2)), ("new.txt", Some("2")));
+        assert_eq!(first(3), Some("gone"));
+        assert_eq!(files[4].header.len(), 3, "an empty file has a header only");
     }
 
     #[test]

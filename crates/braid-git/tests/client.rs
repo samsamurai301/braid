@@ -1513,3 +1513,48 @@ fn ignore_templates_add_only_new_lines_once() {
     repo.ignore_template("macos", true).unwrap();
     assert!(read(d, ".git/info/exclude").contains(".DS_Store"));
 }
+
+#[test]
+fn a_changed_file_type_and_a_conflict_keep_their_own_patches() {
+    let (tmp, repo) = new_repo();
+    let d = tmp.path();
+    write(d, "a-link", "a file\n");
+    write(d, "b.txt", "one\n");
+    commit_all(d, "start");
+    // A type change is one entry with two patches: a deletion and an addition.
+    std::fs::remove_file(d.join("a-link")).unwrap();
+    std::os::unix::fs::symlink("b.txt", d.join("a-link")).unwrap();
+    write(d, "b.txt", "two\n");
+    let files = repo.diff(&DiffSpec::Work, &DiffOpts::default()).unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!((files[0].path.as_str(), files[0].status), ("a-link", 'T'));
+    let texts = |i: usize| -> Vec<String> {
+        files[i]
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.k != '\\')
+            .map(|l| format!("{}{}", l.k, l.t))
+            .collect()
+    };
+    assert_eq!(texts(0), ["-a file", "+b.txt"]);
+    assert_eq!(texts(1), ["-one", "+two"]);
+
+    // Stopped on a conflict, the other files' diffs still read.
+    git(d, &["checkout", "-q", "--", "."]);
+    conflicted(d);
+    let merge = Command::new("git")
+        .arg("-C")
+        .arg(d)
+        .args(["merge", "-q", "theirs"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "the merge stops on c.txt");
+    write(d, "b.txt", "three\n");
+    let files = repo.diff(&DiffSpec::Work, &DiffOpts::default()).unwrap();
+    let b = files.iter().find(|f| f.path == "b.txt").unwrap();
+    assert_eq!(b.hunks.len(), 1);
+    assert_eq!(b.hunks[0].lines.len(), 2, "{:?}", b.hunks[0].lines);
+    let c = files.iter().find(|f| f.path == "c.txt").unwrap();
+    assert!(c.hunks.is_empty(), "the conflict resolver shows this one");
+}
