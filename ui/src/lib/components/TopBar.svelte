@@ -46,7 +46,9 @@
     app.controls?.flyTo(n.id);
   }
 
-  const waiting = $derived(app.sessions.filter((s) => s.inbox).length);
+  // What's in the inbox: agents waiting on you, and overlaps to look at.
+  const waiting = $derived(app.sessions.filter((s) => s.inbox).length + app.loudOverlaps.length);
+  const conflict = $derived(app.loudOverlaps.some((o) => o.level === 'conflict'));
   const live = $derived(app.sessions.filter((s) => s.state !== 'ended').length);
 
   function toggleAgents(): void {
@@ -131,15 +133,10 @@
       <button
         class="bd-lens"
         aria-pressed={app.lens === lens.id}
-        aria-disabled={lens.unavailable ? 'true' : undefined}
-        aria-describedby={lens.unavailable ? `why-${lens.id}` : undefined}
-        title={lens.unavailable ?? `${lens.label} (${i + 1})`}
-        aria-keyshortcuts={lens.unavailable ? undefined : `${i + 1}`}
-        onclick={() => {
-          if (!lens.unavailable) app.lens = lens.id;
-        }}>{lens.label}</button
+        title="{lens.label} ({i + 1})"
+        aria-keyshortcuts={`${i + 1}`}
+        onclick={() => (app.lens = lens.id)}>{lens.label}</button
       >
-      {#if lens.unavailable}<span id="why-{lens.id}" class="sr-only">{lens.unavailable}</span>{/if}
     {/each}
   </div>
 
@@ -157,13 +154,13 @@
         aria-pressed={app.agents}
         aria-label={waiting > 0 ? `Agents panel, ${waiting} need${waiting === 1 ? 's' : ''} you` : 'Agents panel'}
         aria-keyshortcuts="A"
-        title="Agents: inbox and fleet (A)"
+        title="Agents: inbox, fleet, usage and worktrees (A)"
         onclick={toggleAgents}
       >
         <InboxIcon size={20} strokeWidth={1.5} aria-hidden="true" />
         <span class="agents-label">Agents</span>
         {#if waiting > 0}
-          <span class="bd-badge bd-badge--warn">{waiting} need{waiting === 1 ? 's' : ''} you</span>
+          <span class="bd-badge bd-badge--{conflict ? 'crit' : 'warn'}">{waiting} need{waiting === 1 ? 's' : ''} you</span>
         {:else if live > 0}
           <span class="live">{live} live</span>
         {/if}
@@ -295,11 +292,7 @@
   .crumbs.gone + .search {
     margin-left: auto;
   }
-  .bd-lens[aria-disabled='true'] {
-    cursor: not-allowed;
-    color: var(--ink-muted);
-  }
-  .bd-lens:not([aria-disabled='true']):not([aria-pressed='true']):hover {
+  .bd-lens:not([aria-pressed='true']):hover {
     color: var(--ink);
   }
   .end {

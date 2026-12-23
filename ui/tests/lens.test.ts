@@ -23,7 +23,7 @@ describe('the AI share lens', () => {
     const c = (v: number): RGBA => [v, v, v, 1];
     const p: Palette = {
       surface: c(0), sunken: c(0), raised: c(1), regionA: c(0.9), regionB: c(0.8), line: c(0.5), lineStrong: c(0.4),
-      accent: c(0.3), warn: c(0.2), ink: c(0), lens: [c(0.1), c(0.2), c(0.3), c(0.4), c(0.5)],
+      accent: c(0.3), warn: c(0.2), crit: c(0.25), ink: c(0), lens: [c(0.1), c(0.2), c(0.3), c(0.4), c(0.5)],
       human: [0, 0, 1, 1], ai: [1, 0, 1, 1], mixed: [0.5, 0, 1, 1], unknown: [0.5, 0.5, 0.5, 1],
     };
     const file = (lines: number, ai: number, mixed = 0, human = 0): MapNode => ({

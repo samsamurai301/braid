@@ -6,10 +6,11 @@ import type { LensId } from './map/lens.ts';
 import { Stream, type StreamStatus } from './stream.ts';
 import { Sequence } from './repo/keys.ts';
 import type { Activity } from './repo/types.ts';
-import type { FolderPreview, FolderSuggestion, ServerMsg, Session, WorkspaceInfo, Worktree } from './types.ts';
+import { heatStep, loud, nextFade } from './observe.ts';
+import type { FolderPreview, FolderSuggestion, Heat, Hit, Overlap, ServerMsg, Session, WorkspaceInfo, Worktree } from './types.ts';
 
 export type Theme = 'system' | 'light' | 'dark';
-export type AgentsTab = 'inbox' | 'fleet' | 'worktrees';
+export type AgentsTab = 'inbox' | 'fleet' | 'usage' | 'worktrees';
 export type Phase = 'starting' | 'signin' | 'expired' | 'unreachable' | 'empty' | 'ready';
 /** The map is home; the Repository view is the git client beside it. */
 export type View = 'map' | 'repo';
@@ -76,13 +77,30 @@ class App {
   sessions = $state<Session[]>([]);
   /** Worktrees of this workspace's repos, as the daemon last sent them. */
   worktrees = $state<Worktree[]>([]);
-  /** The floating agents panel (inbox, fleet and worktrees). */
+  /** Checkouts and sessions changing the same code, quiet ones included. */
+  overlaps = $state.raw<Overlap[]>([]);
+  /** What agents wrote in the last 24 hours, by node. Kept in step in
+   * place, like the graph: read `heatRev` to follow it. */
+  readonly heat = new Map<string, Heat>();
+  heatRev = $state(0);
+  /** The time heat is shown against. It moves when a colour would change. */
+  heatNow = $state(Date.now());
+  private fade: ReturnType<typeof setTimeout> | null = null;
+  /** The floating agents panel (inbox, fleet, usage and worktrees). */
   agents = $state(false);
   agentsTab = $state<AgentsTab>('inbox');
+  /** The panel's width: what it hides of the map, so flying keeps clear. */
+  covered = $state(0);
   /** Set to open the worktrees tab with its "New worktree" form showing. */
   worktreeForm = $state(false);
   /** The session last picked from a marker or a card. */
   session = $state<string | null>(null);
+  /** The overlap last picked on the map or a card, for the inbox to show. */
+  overlap = $state<string | null>(null);
+  /** The session the agents panel shows instead of its tabs. */
+  opened = $state<string | null>(null);
+  /** The commit the Repository view should show when it opens. */
+  repoCommit = $state<string | null>(null);
   /** The "Add a workspace" dialog, over the map. */
   adding = $state(false);
   /** A passing word after an action that has no place of its own. */
@@ -155,7 +173,10 @@ class App {
     this.sessions = [];
     this.worktrees = [];
     this.activities = [];
+    this.overlaps = [];
+    this.setHeat(true, []);
     this.session = null;
+    this.opened = null;
     if (this.ws !== id) {
       this.repo = null;
       this.repoWt = null;
@@ -186,6 +207,14 @@ class App {
       if (msg.ws === this.ws) this.worktrees = msg.worktrees;
       return;
     }
+    if (msg.t === 'overlaps') {
+      if (msg.ws === this.ws) this.overlaps = msg.overlaps;
+      return;
+    }
+    if (msg.t === 'heat') {
+      if (msg.ws === this.ws) this.setHeat(msg.all, msg.nodes);
+      return;
+    }
     if (msg.t === 'repo') {
       if (msg.ws === this.ws) this.repoPulse = { repo: msg.repo, n: this.repoPulse.n + 1 };
       return;
@@ -207,6 +236,41 @@ class App {
       this.select(target);
       this.controls?.flyTo(target);
     }
+  }
+
+  /** Takes a heat frame, drops what's older than a day, and wakes up again
+   * when the next colour should fade. */
+  private setHeat(all: boolean, nodes: Heat[]): void {
+    if (all) this.heat.clear();
+    for (const n of nodes) this.heat.set(n.id, n);
+    this.cool();
+  }
+
+  private cool(): void {
+    const now = Date.now();
+    for (const [id, h] of this.heat) if (heatStep(h.at, now) === 0) this.heat.delete(id);
+    this.heatNow = now;
+    this.heatRev++;
+    if (this.fade) clearTimeout(this.fade);
+    const wait = nextFade([...this.heat.values()].map((h) => h.at), now);
+    // At least a second apart: many files fade one after the other.
+    this.fade = wait === null ? null : setTimeout(() => this.cool(), Math.max(1000, wait));
+  }
+
+  /** Overlaps that call for attention. */
+  get loudOverlaps(): Overlap[] {
+    return this.overlaps.filter(loud);
+  }
+
+  /** Puts an overlap away until it gets worse, or brings it back. */
+  async dismissOverlap(id: string, undo = false): Promise<void> {
+    await api('/v1/overlaps/dismiss', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ws: this.ws, id, undo }),
+    });
+    // braidd's next overlaps frame says the same; don't wait for it.
+    this.overlaps = this.overlaps.map((o) => (o.id === id ? { ...o, dismissed: !undo } : o));
   }
 
   /** Adds or updates an activity, newest first; keeps the last 200. */
@@ -274,8 +338,52 @@ class App {
 
   /** Opens the agents panel on a tab. */
   openAgents(tab: AgentsTab = this.agentsTab): void {
+    this.opened = null;
     this.agentsTab = tab;
     this.agents = true;
+  }
+
+  /** Shows what a session did, live or long over, and where it works. */
+  openSession(id: string): void {
+    // The agents panel lives on the map.
+    this.openMap();
+    this.opened = id;
+    this.agents = true;
+    const s = this.sessions.find((x) => x.id === id);
+    if (s) this.showSession(s);
+    else this.session = id;
+  }
+
+  /** Opens the inbox at an overlap. */
+  openOverlap(id: string): void {
+    this.overlap = id;
+    this.openAgents('inbox');
+  }
+
+  /** Flies to the file two agents, or two checkouts, both change. */
+  showOverlap(o: Overlap): void {
+    this.overlap = o.id;
+    const target = o.files[0]?.target ?? [];
+    const last = target[target.length - 1];
+    if (last) this.flyTo(last, target);
+  }
+
+  /** Shows a commit in the Repository view. */
+  openCommit(repo: string, sha: string): void {
+    this.repoCommit = sha;
+    this.openRepo(repo);
+  }
+
+  /** Flies to a file by its repo and path; false when it isn't on the map. */
+  async flyToPath(repo: string, path: string): Promise<boolean> {
+    const ws = this.ws;
+    if (!ws) return false;
+    const name = this.workspace?.repos.find((r) => r.id === repo)?.name;
+    const shown = `${name ?? ''}/${path}`;
+    const hits = await api<Hit[]>(`/v1/search?ws=${encodeURIComponent(ws)}&q=${encodeURIComponent(shown)}&limit=20`);
+    const hit = hits.find((h) => h.path === shown && h.lineage.includes(repo));
+    if (hit && this.ws === ws) this.flyTo(hit.id, hit.lineage);
+    return !!hit;
   }
 
   /** Takes a finished turn out of the inbox. It tells the agent nothing. */

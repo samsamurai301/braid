@@ -2,6 +2,7 @@
 
 import type { Graph } from '../graph.ts';
 import type { MapNode } from '../types.ts';
+import { heatStep } from '../observe.ts';
 import { authorship, changeStep, type LensId } from './lens.ts';
 import type { Palette, RGBA } from './palette.ts';
 import { Outline, Pattern, Ring, STRIDE } from './renderer.ts';
@@ -12,6 +13,11 @@ export interface SceneInput {
   lens: LensId;
   selected: string | null;
   hovered: string | null;
+  /** When an agent last wrote in a node, for the Agents lens. */
+  heat?: ReadonlyMap<string, { at: number }>;
+  now?: number;
+  /** Regions two agents, or two checkouts, are changing at once. */
+  overlaps?: ReadonlyMap<string, 'warn' | 'crit'>;
   /** World point instances are stored relative to, for float precision. */
   origin: [number, number];
 }
@@ -26,8 +32,16 @@ export interface Style {
   pattern: number;
 }
 
-/** The fill and pattern a node gets under the active lens. */
-export function styleOf(n: MapNode, depth: number, hasLoadedKids: boolean, lens: LensId, p: Palette): Style {
+/** The fill and pattern a node gets under the active lens; `heat` is the
+ * node's step on the Agents lens. */
+export function styleOf(
+  n: MapNode,
+  depth: number,
+  hasLoadedKids: boolean,
+  lens: LensId,
+  p: Palette,
+  heat = 0,
+): Style {
   const base = depth % 2 === 1 ? p.regionA : p.regionB;
   // A lens paints leaves and collapsed containers; open containers keep
   // their paper so the nesting stays readable.
@@ -36,6 +50,7 @@ export function styleOf(n: MapNode, depth: number, hasLoadedKids: boolean, lens:
     const step = changeStep(n.changes);
     if (step > 0) return { fill: p.lens[step - 1] ?? base, pattern: Pattern.solid };
   }
+  if (painted && lens === 'agents' && heat > 0) return { fill: p.lens[heat - 1] ?? base, pattern: Pattern.solid };
   if (painted && lens === 'ai') {
     // Authorship is colour plus pattern: human solid, AI hatched, mixed
     // dotted, unknown hollow.
@@ -55,8 +70,8 @@ export function styleOf(n: MapNode, depth: number, hasLoadedKids: boolean, lens:
 
 
 export function buildScene(input: SceneInput, reuse?: Float32Array): Scene {
-  const { graph, palette, lens, selected, hovered, origin } = input;
-  const size = (graph.nodes.size + 3) * STRIDE;
+  const { graph, palette, lens, selected, hovered, origin, heat, now = Date.now(), overlaps } = input;
+  const size = (graph.nodes.size + 3 + (overlaps?.size ?? 0)) * STRIDE;
   const data = reuse && reuse.length >= size ? reuse : new Float32Array(Math.max(size, 1024));
   let count = 0;
   const root = graph.get(graph.root);
@@ -88,7 +103,9 @@ export function buildScene(input: SceneInput, reuse?: Float32Array): Scene {
     const skip = n.kind === 'group' && hiddenGroup;
     const childDepth = skip ? depth : depth + 1;
     if (!skip) {
-      const { fill, pattern } = styleOf(n, depth, !!kids && kids.size > 0, lens, palette);
+      const touched = lens === 'agents' ? heat?.get(id) : undefined;
+      const step = touched ? heatStep(touched.at, now) : 0;
+      const { fill, pattern } = styleOf(n, depth, !!kids && kids.size > 0, lens, palette, step);
       const o = count * STRIDE;
       data[o] = n.rect[0] - origin[0];
       data[o + 1] = n.rect[1] - origin[1];
@@ -122,6 +139,7 @@ export function buildScene(input: SceneInput, reuse?: Float32Array): Scene {
     data[o + 11] = 0;
     count++;
   };
+  for (const [id, kind] of overlaps ?? []) ring(id, kind === 'crit' ? Ring.crit : Ring.warn);
   if (hovered !== selected) ring(hovered, Ring.hover);
   ring(selected, Ring.selected);
   return { data, count };

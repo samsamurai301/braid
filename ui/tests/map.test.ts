@@ -86,6 +86,17 @@ describe('the camera', () => {
     expect(after[1]).toBeCloseTo(before[1]);
   });
 
+  it('frames a region clear of what covers the left edge', () => {
+    const cam = new Camera();
+    cam.width = 1000;
+    cam.height = 500;
+    cam.set(cam.framing([0, 0, 100, 100], 0.1, 400));
+    const [left] = cam.toScreen(0, 0);
+    const [right] = cam.toScreen(100, 0);
+    expect(left).toBeGreaterThanOrEqual(400);
+    expect((left + right) / 2).toBeCloseTo(700);
+  });
+
   it('interpolates zoom in log space', () => {
     const mid = lerpView({ x: 0, y: 0, scale: 1 }, { x: 0, y: 0, scale: 100 }, 0.5, 100, 100);
     expect(mid.scale).toBeCloseTo(10);

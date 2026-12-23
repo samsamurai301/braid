@@ -49,6 +49,7 @@
         : { id: 'a:repo', label: 'Open the repository view', detail: 'Branches, commits, changes: the git client.', hint: 'g r', kind: 'action', run: () => app.openRepo() },
       { id: 'a:changes', label: 'Changes lens', hint: '1', kind: 'action', run: () => (app.lens = 'changes') },
       { id: 'a:ai', label: 'AI share lens', hint: '2', kind: 'action', run: () => (app.lens = 'ai') },
+      { id: 'a:agents-lens', label: 'Agents lens', detail: 'Where agents wrote last.', hint: '3', kind: 'action', run: () => (app.lens = 'agents') },
       {
         id: 'a:inbox',
         label: 'Show the inbox',
@@ -56,6 +57,7 @@
         run: () => app.openAgents('inbox'),
       },
       { id: 'a:fleet', label: 'Show the fleet', kind: 'action', run: () => app.openAgents('fleet') },
+      { id: 'a:usage', label: 'Show agent usage and cost', hint: 'U', kind: 'action', run: () => app.openAgents('usage') },
       { id: 'a:worktrees', label: 'Show worktrees', hint: 'W', kind: 'action', run: () => app.openAgents('worktrees') },
       {
         id: 'a:new-worktree',

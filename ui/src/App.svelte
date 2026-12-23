@@ -99,6 +99,19 @@
   }
 
 
+  /** Straight to one tab of the agents panel; again from inside closes it. */
+  function agentsTab(tab: 'usage' | 'worktrees', target: HTMLElement | null): void {
+    if (app.agents && !app.opened && app.agentsTab === tab && target?.closest?.('.agents')) {
+      app.agents = false;
+      return;
+    }
+    const already = app.agents;
+    app.openAgents(tab);
+    if (already) {
+      void tick().then(() => document.querySelector<HTMLElement>('.agents [role="tab"][aria-selected="true"]')?.focus());
+    }
+  }
+
   function onKey(e: KeyboardEvent): void {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
@@ -169,6 +182,9 @@
       case '2':
         app.lens = 'ai';
         break;
+      case '3':
+        app.lens = 'agents';
+        break;
       case 'a':
       case 'A':
         // Open it, go to it if it's open elsewhere, close it from inside.
@@ -178,18 +194,18 @@
         break;
       case 'w':
       case 'W':
-        // Straight to the worktrees tab of the agents panel.
-        if (app.agents && app.agentsTab === 'worktrees' && target?.closest?.('.agents')) app.agents = false;
-        else if (!app.agents) app.openAgents('worktrees');
-        else {
-          app.agentsTab = 'worktrees';
-          void tick().then(() =>
-            document.querySelector<HTMLElement>('.agents [role="tab"][aria-selected="true"]')?.focus(),
-          );
-        }
+        agentsTab('worktrees', target);
+        break;
+      case 'u':
+      case 'U':
+        agentsTab('usage', target);
         break;
       case 'Escape':
-        if (app.agents && target?.closest?.('.agents')) app.agents = false;
+        // From a session back to the list it was opened from, then closed.
+        if (app.agents && target?.closest?.('.agents')) {
+          if (app.opened) app.opened = null;
+          else app.agents = false;
+        }
         else if (app.panel) app.panel = false;
         else if (app.agents) app.agents = false;
         else if (onMap) up();

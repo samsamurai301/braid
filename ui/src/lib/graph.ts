@@ -49,6 +49,8 @@ export class Graph {
         return 'ok';
       case 'sessions':
       case 'worktrees':
+      case 'overlaps':
+      case 'heat':
       case 'repo':
       case 'activity':
       case 'error':

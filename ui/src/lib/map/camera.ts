@@ -25,15 +25,16 @@ export class Camera implements View {
     return [sx / this.scale + this.x, sy / this.scale + this.y];
   }
 
-  /** The view that shows `rect` with `margin` (a share of the viewport) around it. */
-  framing(rect: Rect, margin = 0.04): View {
+  /** The view that shows `rect` with `margin` (a share of the viewport)
+   * around it, clear of the `covered` pixels at the left edge. */
+  framing(rect: Rect, margin = 0.04, covered = 0): View {
     const [x, y, w, h] = rect;
-    const usableW = this.width * (1 - 2 * margin);
+    const usableW = (this.width - covered) * (1 - 2 * margin);
     const usableH = this.height * (1 - 2 * margin);
     const scale = clamp(Math.min(usableW / Math.max(w, 1e-9), usableH / Math.max(h, 1e-9)), this.minScale, this.maxScale);
     return {
       scale,
-      x: x + w / 2 - this.width / 2 / scale,
+      x: x + w / 2 - (this.width + covered) / 2 / scale,
       y: y + h / 2 - this.height / 2 / scale,
     };
   }
