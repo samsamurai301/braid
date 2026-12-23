@@ -126,6 +126,17 @@ export interface SbsRow {
 
 /** Rows for side by side: context on both sides, removed lines on the left
  * facing added lines on the right. */
+/** How many rows of each hunk are drawn when `drawn` are in all, from the
+ * top. */
+export function rowsDrawn(sizes: number[], drawn: number): number[] {
+  let left = drawn;
+  return sizes.map((n) => {
+    const some = Math.min(n, Math.max(0, left));
+    left -= n;
+    return some;
+  });
+}
+
 export function sideBySide(h: Hunk): SbsRow[] {
   const rows: SbsRow[] = [];
   const lines = h.lines;

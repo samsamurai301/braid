@@ -23,6 +23,7 @@
     lineKey,
     markMatches,
     rangeKeys,
+    rowsDrawn,
     selectable,
     selectionPairs,
     sideBySide,
@@ -90,6 +91,33 @@
   const hits = $derived(findLines(file, find.trim()));
   const endings = $derived(endingsChange(file));
   const showImage = $derived(file.image || (file.binary && isImagePath(file.path)));
+
+  // A long diff takes a while to draw whole: the first rows show at once
+  // and the rest follow a step per frame, with their room kept.
+  const STEP = 300;
+  /** A row's height, as the styles below set it. */
+  const ROW = 20;
+  const split = $derived(repo.diffLayout === 'split' ? file.hunks.map((h) => sideBySide(h)) : null);
+  const sizes = $derived(file.hunks.map((h, i) => split?.[i]?.length ?? h.lines.length));
+  const total = $derived(sizes.reduce((a, n) => a + n, 0));
+  /** Another diff starts again; the same one, changed, stays drawn. */
+  const drawing = $derived([oldRev, newRev, file.path].join('\n'));
+  let progress = $state.raw({ of: '', rows: STEP });
+  const drawn = $derived(progress.of === drawing ? progress.rows : STEP);
+  const shown = $derived(rowsDrawn(sizes, drawn));
+
+  $effect(() => {
+    if (drawn >= total) return;
+    const next = { of: drawing, rows: drawn + STEP };
+    const frame = requestAnimationFrame(() => (progress = next));
+    return () => cancelAnimationFrame(frame);
+  });
+
+  /** Draws down to a line, to scroll to it. */
+  function reach(h: number, l: number): void {
+    const rows = sizes.slice(0, h).reduce((a, n) => a + n, l + 1);
+    if (rows > drawn) progress = { of: drawing, rows };
+  }
 
   // A different file, or the same file changed: drop the selection.
   $effect(() => {
@@ -193,6 +221,7 @@
     if (!hits.length) return;
     findAt = (findAt + dir + hits.length) % hits.length;
     const [h, l] = hits[findAt] as [number, number];
+    reach(h, l);
     await tick();
     body?.querySelector<HTMLElement>(`[data-line="${h}:${l}"]`)?.scrollIntoView({ block: 'center' });
   }
@@ -218,7 +247,8 @@
       cursor = next;
       hunkAt = next[0];
       if (e.shiftKey) toggle(next[0], next[1], e);
-      body?.querySelector<HTMLElement>(`[data-line="${next[0]}:${next[1]}"]`)?.scrollIntoView({ block: 'nearest' });
+      reach(next[0], next[1]);
+      void tick().then(() => body?.querySelector<HTMLElement>(`[data-line="${next[0]}:${next[1]}"]`)?.scrollIntoView({ block: 'nearest' }));
       return;
     }
     if (e.key === ' ' && picks && cursor) {
@@ -486,6 +516,7 @@
     bind:this={body}
     tabindex="0"
     role="region"
+    aria-busy={drawn < total}
     aria-label="Diff of {file.path}{picks ? ': arrows move, Space selects a line, S stages, X discards, U unstages' : ''}"
     onkeydown={onBodyKey}
   >
@@ -557,8 +588,8 @@
               {/if}
             {/if}
           </div>
-          {#if repo.diffLayout === 'split'}
-            {#each sideBySide(hunk) as row, r (r)}
+          {#if split}
+            {#each (split[h] ?? []).slice(0, shown[h]) as row, r (r)}
               <div class="srow">
                 {#each [row.left, row.right] as s, half (half)}
                   {#if s}
@@ -581,7 +612,7 @@
               </div>
             {/each}
           {:else}
-            {#each hunk.lines as l, i (i)}
+            {#each hunk.lines.slice(0, shown[h]) as l, i (i)}
               <div
                 class="line {lineClass(l)}"
                 class:sel={sel.has(lineKey(h, i))}
@@ -595,6 +626,9 @@
                 <span class="t">{@render text(h, i, l)}</span>
               </div>
             {/each}
+          {/if}
+          {#if (shown[h] ?? 0) < (sizes[h] ?? 0)}
+            <div class="rest" style:height="{((sizes[h] ?? 0) - (shown[h] ?? 0)) * ROW}px"></div>
           {/if}
         </div>
       {/each}
