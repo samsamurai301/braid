@@ -26,17 +26,17 @@ describe('long lists and diffs', () => {
   it('draw the start of a 5,000-line diff first, with room for the rest', () => {
     const long = file(hunk(250, 1), hunk(4750, 400));
     const inline = render(DiffView, { props: { file: long } }).body;
-    expect(count(inline, /data-line="/g)).toBe(450);
-    expect(inline).toContain('data-line="1:199"');
+    expect(count(inline, /data-line="/g)).toBe(200);
+    expect(inline).toContain('data-line="0:199"');
     const kept = [...inline.matchAll(/min-height: (\d+)px/g)].reduce((n, m) => n + Number(m[1]), 0);
-    expect(kept).toBe((4750 - 200) * 20);
+    expect(kept).toBe((5000 - 200) * 20);
     expect(inline).toContain('aria-busy="true"');
     // Both hunks have their header: n and N reach either.
     expect(count(inline, /data-hunk="/g)).toBe(2);
     repo.diffLayout = 'split';
     const split = render(DiffView, { props: { file: long } }).body;
-    expect(count(split, /class="srow/g)).toBeLessThan(500);
-    expect(count(split, /class="srow/g)).toBeGreaterThan(300);
+    expect(count(split, /class="srow/g)).toBeLessThan(300);
+    expect(count(split, /class="srow/g)).toBeGreaterThan(100);
     // A short one is whole at once.
     repo.diffLayout = 'inline';
     const short = render(DiffView, { props: { file: file(hunk(120, 1)) } }).body;

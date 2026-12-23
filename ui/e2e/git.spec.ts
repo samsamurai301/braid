@@ -128,7 +128,7 @@ test('branch, commit there, and merge it back', async ({ page }) => {
   lab.write('merging/notes.txt', notes({ 5: 'fifth' }));
   const { work, form } = await changes(page);
   await expect(work.getByRole('option', { name: /notes\.txt/ })).toHaveCount(1, { timeout: 10_000 });
-  await page.getByRole('button', { name: 'Stage all' }).click();
+  await page.getByRole('button', { name: 'Stage all', exact: true }).click();
   await form.getByRole('textbox', { name: 'Subject' }).fill('Say fifth');
   await page.keyboard.press(`${accel}+Enter`);
   await expect.poll(() => lab.git('merging', 'log', '-1', '--format=%s')).toBe('Say fifth');
@@ -227,7 +227,7 @@ test('stage one line, commit it, then amend with the rest', async ({ page }) => 
   await expect.poll(() => lab.git('lines', 'log', '-1', '--format=%s')).toBe('Second');
 
   // Amending starts from the message the commit has.
-  await page.getByRole('button', { name: 'Stage all' }).click();
+  await page.getByRole('button', { name: 'Stage all', exact: true }).click();
   await form.getByRole('checkbox', { name: 'Amend last commit' }).check();
   await expect(form.getByRole('textbox', { name: 'Subject' })).toHaveValue('Second');
   await form.getByRole('textbox', { name: 'Subject' }).fill('Second and fourth');

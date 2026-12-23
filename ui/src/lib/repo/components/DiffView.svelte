@@ -98,6 +98,8 @@
   // A long diff takes a while to draw whole: the first rows show at once
   // and the rest follow a step per frame, with their room kept.
   const STEP = 400;
+  /** What the first frame draws: more than a tall screen shows. */
+  const FIRST = 200;
   const BLOCK = 100;
   /** A row's height, as the styles below set it. */
   const ROW = 20;
@@ -106,8 +108,8 @@
   const total = $derived(sizes.reduce((a, n) => a + n, 0));
   /** Another diff starts again; the same one, changed, stays drawn. */
   const drawing = $derived([oldRev, newRev, file.path].join('\n'));
-  let progress = $state.raw({ of: '', rows: STEP });
-  const drawn = $derived(progress.of === drawing ? progress.rows : STEP);
+  let progress = $state.raw({ of: '', rows: FIRST });
+  const drawn = $derived(progress.of === drawing ? progress.rows : FIRST);
   const blocks = $derived(rowBlocks(sizes, BLOCK));
 
   $effect(() => {
