@@ -391,6 +391,7 @@ export function toolbarMore(): MenuItem[] {
     { label: 'Repository statistics', run: () => (repo.mode = 'stats') },
     sep,
     ...openItems(null, null, true),
+    { label: 'Choose the editor…', run: () => void ex.chooseEditor() },
   ];
   const cmds = ex.commandsFor('repo');
   if (cmds.length) items.push(sep, ...cmds.map((c) => ({ label: `${c.name}${c.confirm || c.inputs.length ? '…' : ''}`, run: () => ex.runCommand(c, { branch: repo.state?.head.branch ?? null, sha: repo.state?.head.sha ?? null }) })));

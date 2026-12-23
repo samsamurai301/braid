@@ -601,3 +601,24 @@ export interface AiAgent {
   name: string;
   installed: boolean;
 }
+
+/** An editor that would open, and what says so. */
+export interface EditorUse {
+  /** Null for a command written into the settings by hand. */
+  id: string | null;
+  name: string;
+  why: 'setting' | 'core.editor' | 'VISUAL' | 'installed';
+}
+
+export interface Editors {
+  setting: string | null;
+  /** What "Open in editor" uses now, and what it would without the setting;
+   * null: the system's own choice for text files. */
+  uses: EditorUse | null;
+  automatic: EditorUse | null;
+  /** Why the settings can't be read. */
+  problem: string | null;
+  /** The settings file. */
+  file: string;
+  editors: { id: string; name: string; installed: boolean }[];
+}

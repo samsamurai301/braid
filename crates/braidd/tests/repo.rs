@@ -1508,3 +1508,77 @@ async fn line_ends_survive_the_diff_and_line_staging() {
         "a\r\nB\nc"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_is_a_setting_then_what_git_uses() {
+    let d = Daemon::start().await;
+    git(&d.web, &["config", "core.editor", "vim"]);
+    let v = d.get("editor").await;
+    assert_eq!(v["setting"], Value::Null);
+    let ids: Vec<&str> = v["editors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["id"].as_str())
+        .collect();
+    assert!(ids.contains(&"code") && ids.contains(&"zed"), "{ids:?}");
+
+    // Only an editor Braid knows can be set from the app; never a program.
+    let (status, _) = d.post("editor", json!({ "editor": "/tmp/anything" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let v = d.ok("editor", json!({ "editor": "zed" })).await;
+    assert_eq!(v["setting"], "zed");
+    let file = v["file"].as_str().unwrap().to_string();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "editor = \"zed\"\n"
+    );
+
+    // A command of one's own, written by hand, is what `open` runs.
+    let out = d.web.join("../opened");
+    let script = d.web.join("../ed.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf '%s|' \"$@\" > '{}'\n", out.display()),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let command = format!("'{}' --line={{line}} {{file}}", script.display());
+    std::fs::write(&file, format!("editor = {}\n", json!(command))).unwrap();
+    let r = d
+        .ok(
+            "open",
+            json!({ "what": "editor", "path": "src/cart.ts", "line": 2 }),
+        )
+        .await;
+    assert_eq!(r["ok"], true);
+    let want = format!("--line=2|{}|", d.web.join("src/cart.ts").display());
+    let mut got = String::new();
+    for _ in 0..100 {
+        got = std::fs::read_to_string(&out).unwrap_or_default();
+        if got == want {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(got, want);
+    assert_eq!(d.get("editor").await["uses"]["why"], "setting");
+
+    // A settings file that can't be read is said, not ignored.
+    std::fs::write(&file, "editor = \n").unwrap();
+    let (status, v) = d
+        .post("open", json!({ "what": "editor", "path": "src/cart.ts" }))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(v.to_string().contains("settings.toml"), "{v}");
+    assert!(
+        d.get("editor").await["problem"]
+            .as_str()
+            .unwrap()
+            .contains("settings.toml")
+    );
+}

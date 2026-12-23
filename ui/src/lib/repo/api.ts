@@ -15,6 +15,7 @@ import type {
   Conflict,
   Diff,
   DiffQuery,
+  Editors,
   Flow,
   Forge,
   History,
@@ -198,6 +199,13 @@ export class RepoApi {
   }
   /** Opens the repo, a folder or a file in the editor, a terminal or the
    * file manager on this machine. */
+  editors(): Promise<Editors> {
+    return this.get('editor');
+  }
+  /** Null lets Braid pick. */
+  setEditor(editor: string | null): Promise<Editors> {
+    return this.post('editor', { editor });
+  }
   open(what: 'files' | 'terminal' | 'editor', path: string | null = null, line: number | null = null): Promise<{ ok: boolean; message: string }> {
     return this.post('open', { what, path, line });
   }

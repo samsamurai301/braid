@@ -68,7 +68,7 @@ Missing:
 - [x] **R18** Show whitespace: marks for spaces, tabs and line endings. (test: ui `marks spaces, tabs and line ends over the text, on request`, `line_ends_survive_the_diff_and_line_staging`)
 - [x] **R19** Sizes for binary files, before and after. (test: `binary_files_say_their_size_before_and_after`, ui `says how big a binary file was and is`)
 - [x] **R20** Submodule diffs that list the commits between. (test: `a_submodule_move_lists_the_commits_between`, ui `lists the commits a submodule moves over`)
-- [ ] **R21** The editor is the person's choice: a setting, then `core.editor` or `$VISUAL` when it's a known graphical editor, then what's installed.
+- [x] **R21** The editor is the person's choice: a setting, then `core.editor` or `$VISUAL` when it's a known graphical editor, then what's installed. (test: `the_editor_is_a_setting_then_what_git_uses`, `the_setting_wins_then_git_then_visual_then_what_is_here`, ui `choosing the editor`)
 - [ ] **R22** Copy or save a patch of a file, a range or local changes; apply a patch from a file or the clipboard, checked first.
 - [ ] **R23** `commit.template` fills an empty commit box. Recent messages come from the repo's history as well as this browser.
 - [ ] **R24** Ignore by a pattern the person types, showing what it would match.

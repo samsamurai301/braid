@@ -728,6 +728,11 @@ interface Stats {
 
 // --- G6: open in, external tools, line history, stale branches, conflict prediction ---
 // POST open { what: 'files' | 'terminal' | 'editor', path?: string, line?: number } → { ok, message }
+// GET editor → Editors; POST editor { editor: string | null } → Editors (one of `editors`, null: Braid picks)
+//   Order: `editor` in ~/.braid/settings.toml (a known one, or a command with {file} and {line} written there by
+//   hand), git's core.editor and $VISUAL when they name a graphical editor, then the first one installed.
+interface EditorUse { id: string | null; name: string; why: 'setting' | 'core.editor' | 'VISUAL' | 'installed' }
+interface Editors { setting: string | null; uses: EditorUse | null; automatic: EditorUse | null; problem: string | null; file: string; editors: { id: string; name: string; installed: boolean }[] }
 // POST external { kind: 'diff' | 'merge', path, from?: 'work' | 'index' | 'commit', sha? }
 //   git difftool / mergetool with the tool git config names; 422 when none is set.
 // GET history?path=&lines=<start>,<end>   → History: the commits that changed those lines

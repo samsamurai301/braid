@@ -16,7 +16,7 @@ import { filterTemplates, findTemplate, newLines } from './ignore.ts';
 import { repo } from './store.svelte.ts';
 import { badRefName, plural, refName, short } from './text.ts';
 import type { WorkspaceInfo } from '../types.ts';
-import type { AgentId, CommandOn, CustomCommand, FlowKind } from './types.ts';
+import type { AgentId, CommandOn, CustomCommand, Editors, EditorUse, FlowKind } from './types.ts';
 
 const s = (v: Values, id: string): string => (typeof v[id] === 'string' ? (v[id] as string) : '');
 const b = (v: Values, id: string): boolean => v[id] === true;
@@ -35,6 +35,56 @@ export async function openIn(what: 'files' | 'terminal' | 'editor', path: string
   } catch (e) {
     repo.problem = failure(e);
   }
+}
+
+/** The editor's name in words, with what picked it. */
+export function editorWords(u: EditorUse | null): string {
+  if (!u) return 'the system’s text editor';
+  const from = { setting: '', 'core.editor': ', from git’s core.editor', VISUAL: ', from $VISUAL', installed: ', found on this machine' };
+  return `${u.name}${from[u.why]}`;
+}
+
+/** Which editor files open in, on this machine. */
+export async function chooseEditor(): Promise<void> {
+  const a = repo.api;
+  if (!a) return;
+  let e: Editors;
+  try {
+    e = await a.editors();
+  } catch (x) {
+    repo.problem = failure(x);
+    return;
+  }
+  const own = !!e.setting && !e.editors.some((x) => x.id === e.setting);
+  const OWN = 'own';
+  repo.ask({
+    title: 'Choose the editor',
+    fields: [
+      ...(e.problem ? [{ kind: 'note' as const, id: 'problem', text: `${e.problem} Fix the file before changing it here.`, tone: 'crit' as const }] : []),
+      {
+        kind: 'select',
+        id: 'editor',
+        label: 'Open files in',
+        value: own ? OWN : (e.setting ?? ''),
+        options: [
+          { value: '', label: `Automatic (${editorWords(e.automatic)})` },
+          ...(own ? [{ value: OWN, label: `Your own command: ${e.setting}` }] : []),
+          ...e.editors.filter((x) => x.installed || x.id === e.setting).map((x) => ({ value: x.id, label: x.installed ? x.name : `${x.name} (not found here)` })),
+        ],
+      },
+      { kind: 'note', id: 'where', text: `For every repo on this machine. To run another editor, write its command in ${e.file}: editor = "my-editor --line {line} {file}"` },
+    ],
+    submit: () => 'Save',
+    run: async (v) => {
+      if (v.editor === OWN) return;
+      try {
+        const now = await a.setEditor(String(v.editor ?? '') || null);
+        repo.say(`Files open in ${editorWords(now.uses).replace(/, .*/, '')}.`);
+      } catch (x) {
+        repo.problem = failure(x);
+      }
+    },
+  });
 }
 
 /** The file manager's name here. */

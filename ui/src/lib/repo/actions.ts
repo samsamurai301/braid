@@ -845,6 +845,7 @@ function moreActions(): RepoAction[] {
     { id: 'g:pr-new', label: `Create a ${word}`, run: () => ex.createPullRequest() },
     { id: 'g:stats', label: 'Repository statistics', run: () => (repo.mode = 'stats') },
     { id: 'g:open-editor', label: 'Open the repo in the editor', run: () => void ex.openIn('editor') },
+    { id: 'g:editor', label: 'Choose the editor', detail: 'What “Open in editor” uses', run: () => void ex.chooseEditor() },
     { id: 'g:open-terminal', label: 'Open the repo in a terminal', run: () => void ex.openIn('terminal') },
     { id: 'g:open-files', label: `Show the repo in ${ex.filesName()}`, run: () => void ex.openIn('files') },
     { id: 'g:cleanup', label: 'Clean up branches', detail: 'Merged branches, and ones whose upstream is gone', run: () => void ex.cleanUpBranches() },

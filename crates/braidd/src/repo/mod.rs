@@ -9,6 +9,7 @@
 pub mod activity;
 mod ai;
 mod commands;
+mod editor;
 mod forge;
 mod reads;
 mod tools;
@@ -183,6 +184,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(&format!("{r}/stash/rename"), post(tools::stash_rename))
         .route(&format!("{r}/external"), post(tools::external))
         .route(&format!("{r}/open"), post(tools::open))
+        .route(&format!("{r}/editor"), get(editor::get).post(editor::set))
         .route(&format!("{r}/forge"), get(forge::forge))
         .route(&format!("{r}/prs"), get(forge::prs))
         .route(&format!("{r}/pr/create"), post(forge::create))
