@@ -61,7 +61,10 @@ async fn a_message_is_written_from_what_is_staged() {
     let test = "a_message_is_written_from_what_is_staged";
     // Codex answers in a fence, which isn't part of the message.
     let codex = "cat > \"$SAID/codex.input\"; printf '```\\nSell hats\\n\\nThey sell.\\n```\\n'";
-    let claude = "cat > \"$SAID/claude.input\"; echo 'Sell more'";
+    let claude = r#"
+[ -f "$SAID/be.slow" ] && { : > "$SAID/has.begun"; exec sleep 30; }
+cat > "$SAID/claude.input"; echo 'Sell more'
+"#;
     if !with_programs(test, &[("claude", claude), ("codex", codex)]) {
         return;
     }
@@ -98,6 +101,23 @@ async fn a_message_is_written_from_what_is_staged() {
         (tip, "MM hats.ts"),
         "nothing is committed"
     );
+
+    // Stopped by its own ID, while the person goes on working.
+    std::fs::write(said_file("be", "slow"), "").unwrap();
+    let ask = json!({ "agent": "claude", "amend": false });
+    let stop = async {
+        while !said_file("has", "begun").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        d.ok("stage", json!({ "paths": ["hats.ts"] })).await;
+        d.call("POST", "/v1/activity/ai-step/cancel", None).await
+    };
+    let ((status, v), _) = tokio::join!(d.post_as("ai-step", "ai/message", ask), stop);
+    assert_eq!(
+        (status, &v["cancelled"]),
+        (StatusCode::CONFLICT, &json!(true))
+    );
+    assert_eq!(d.dirt(), "M  hats.ts");
 }
 
 #[tokio::test(flavor = "multi_thread")]

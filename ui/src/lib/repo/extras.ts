@@ -7,7 +7,7 @@
 
 import { api } from '../api.ts';
 import { app } from '../app.svelte.ts';
-import { cancelActivity, failure, initRepo } from './api.ts';
+import { cancelActivity, failure, initRepo, newActivity } from './api.ts';
 import * as act from './actions.ts';
 import { staleChoices } from './cleanup.ts';
 import type { Field, Values } from './dialogs.ts';
@@ -631,32 +631,28 @@ export const installedAgents = (): { id: AgentId; name: string }[] =>
 
 const agentName = (id: AgentId): string => repo.agents.find((a) => a.id === id)?.name ?? (id === 'claude' ? 'Claude Code' : 'Codex');
 
-/** The activity braidd started for an AI step that's running, to cancel. */
-export function runningSince(since: number): string | null {
-  const a = app.activities.find((x) => x.state === 'running' && x.repo === app.repo && x.started >= since - 2000);
-  return a?.id ?? null;
-}
-
-export async function cancelSince(since: number): Promise<void> {
-  const id = runningSince(since);
-  if (!id) return;
+/** Stops an AI step, by the ID it was started under: git may be running too,
+ * and that isn't what the person wants to stop. */
+export async function cancelAi(activity: string): Promise<void> {
   try {
-    await cancelActivity(id);
-  } catch (e) {
-    repo.problem = failure(e);
+    await cancelActivity(activity);
+  } catch {
+    // It ended just before: nothing left to stop.
   }
 }
 
 /** A commit message from the agent, for the person to edit; null when it
- * failed or was cancelled (the problem says why). */
-export async function aiMessage(agent: AgentId, amend: boolean): Promise<string | null> {
+ * failed (the problem says why) or was cancelled. */
+export async function aiMessage(agent: AgentId, amend: boolean, activity: string): Promise<string | null> {
   const a = repo.api;
   if (!a) return null;
   try {
-    const r = await a.aiMessage(agent, amend);
+    const r = await a.aiMessage(agent, amend, activity);
     return r.message.trim() || null;
   } catch (e) {
-    repo.problem = failure(e);
+    const why = failure(e);
+    if (why.cancelled) repo.say(`Stopped ${agentName(agent)}. Your message is as it was.`);
+    else repo.problem = why;
     return null;
   }
 }
@@ -667,15 +663,15 @@ export async function aiReview(agent: AgentId, branch: string | null = null): Pr
   if (!a) return;
   const name = agentName(agent);
   const what = branch ?? repo.state?.head.branch ?? short(repo.state?.head.sha);
-  const started = Date.now();
-  repo.panel = { kind: 'review', title: `${name}’s review of ${what}`, text: null, error: null, started };
+  const activity = newActivity();
+  repo.panel = { kind: 'review', title: `${name}’s review of ${what}`, text: null, error: null, activity };
   try {
-    const r = await a.aiReview(agent, null, branch);
+    const r = await a.aiReview(agent, null, branch, activity);
     const p = repo.panel;
-    if (p?.kind === 'review' && p.started === started) repo.panel = { ...p, text: r.review.trim() || 'The agent had nothing to say.' };
+    if (p?.kind === 'review' && p.activity === activity) repo.panel = { ...p, text: r.review.trim() || 'The agent had nothing to say.' };
   } catch (e) {
     const p = repo.panel;
-    if (p?.kind === 'review' && p.started === started) repo.panel = { ...p, error: failure(e).message };
+    if (p?.kind === 'review' && p.activity === activity) repo.panel = { ...p, error: failure(e).message };
   }
 }
 

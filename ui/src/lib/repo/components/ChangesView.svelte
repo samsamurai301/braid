@@ -5,8 +5,8 @@
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import { tick, untrack } from 'svelte';
   import { discard, push, stashPush } from '../actions.ts';
-  import { failure } from '../api.ts';
-  import { aiMessage, cancelSince, installedAgents } from '../extras.ts';
+  import { failure, newActivity } from '../api.ts';
+  import { aiMessage, cancelAi, installedAgents } from '../extras.ts';
   import { listMove } from '../keys.ts';
   import { joinMessage, messageGap, pastMessages, recentMessages, rememberMessage, splitMessage, startOf, unwritten } from '../message.ts';
   import { changeMenu, changesMenu } from '../menus.ts';
@@ -41,8 +41,8 @@
   let diffError = $state<string | null>(null);
   let full = $state(false);
   let dragFrom = $state<Side | null>(null);
-  /** An agent writing the message now: which, and since when. */
-  let writing = $state<{ name: string; started: number } | null>(null);
+  /** An agent writing the message now: which, and as which activity. */
+  let writing = $state<{ name: string; activity: string } | null>(null);
 
   const work = $derived(unstaged(repo.files));
   const index = $derived(staged(repo.files));
@@ -294,9 +294,10 @@
       return;
     }
     const go = async (): Promise<void> => {
-      writing = { name, started: Date.now() };
+      const activity = newActivity();
+      writing = { name, activity };
       try {
-        const m = await aiMessage(id, draft.amend);
+        const m = await aiMessage(id, draft.amend, activity);
         if (m) {
           Object.assign(repo.draft, splitMessage(m));
           repo.say(`${name} wrote a message. Read it and edit it before you commit.`);
@@ -505,7 +506,7 @@
         </label>
         {#if writing}
           <span class="ai" role="status">Writing with {writing.name}…</span>
-          <button type="button" class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => writing && void cancelSince(writing.started)}>Cancel</button>
+          <button type="button" class="bd-btn bd-btn--sm bd-btn--ghost" onclick={() => writing && void cancelAi(writing.activity)}>Cancel</button>
         {:else if agents.length === 1}
           {@const a = agents[0]}
           {#if a}

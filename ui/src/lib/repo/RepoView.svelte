@@ -494,7 +494,7 @@
     {#if repo.panel?.kind === 'undo'}<UndoPanel />{/if}
     {#if repo.panel?.kind === 'tag'}<TagPanel name={repo.panel.name} />{/if}
     {#if repo.panel?.kind === 'review'}
-      <ReviewPanel title={repo.panel.title} text={repo.panel.text} error={repo.panel.error} started={repo.panel.started} />
+      <ReviewPanel title={repo.panel.title} text={repo.panel.text} error={repo.panel.error} activity={repo.panel.activity} />
     {/if}
   </div>
 

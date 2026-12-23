@@ -40,7 +40,7 @@ export type Panel =
   | { kind: 'locks' }
   | { kind: 'undo' }
   | { kind: 'tag'; name: string }
-  | { kind: 'review'; title: string; text: string | null; error: string | null; started: number };
+  | { kind: 'review'; title: string; text: string | null; error: string | null; activity: string };
 
 export interface CompareSide {
   /** What was named, so a branch that moves is followed. */

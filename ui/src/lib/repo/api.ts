@@ -222,13 +222,13 @@ export class RepoApi {
     return this.get('prs', { state });
   }
   /** Writes a commit message through the person's agent; never commits. */
-  aiMessage(agent: AgentId, amend: boolean): Promise<{ message: string; activity: string }> {
-    return this.post('ai/message', { agent, amend });
+  aiMessage(agent: AgentId, amend: boolean, activity: string): Promise<{ message: string; activity: string }> {
+    return this.post('ai/message', { agent, amend }, activity);
   }
   /** Reviews `branch` (null: the one checked out) against where it left
    * `base` (null: the default branch). */
-  aiReview(agent: AgentId, base: string | null, branch: string | null): Promise<{ review: string; activity: string }> {
-    return this.post('ai/review', { agent, base, branch });
+  aiReview(agent: AgentId, base: string | null, branch: string | null, activity: string): Promise<{ review: string; activity: string }> {
+    return this.post('ai/review', { agent, base, branch }, activity);
   }
   editors(): Promise<Editors> {
     return this.get('editor');
