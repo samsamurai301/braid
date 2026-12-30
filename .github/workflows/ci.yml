@@ -166,3 +166,5 @@ jobs:
           node-version: 24
       - run: pnpm --dir desktop install --frozen-lockfile
       - run: pnpm --dir desktop build
+      - name: The desktop lockfile is up to date
+        run: git diff --exit-code desktop/src-tauri/Cargo.lock
