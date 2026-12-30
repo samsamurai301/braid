@@ -4,7 +4,16 @@ A live map of your repos and the agents working on them. Local-first: one daemon
 
 **Status: early.** This build has the map (a workspace down to its files, a layout that stays put as code changes, fly-to search) with Claude Code and Codex sessions on it: an inbox of what's waiting on you, the fleet, and line-level provenance that survives rebase, amend, squash and cherry-pick, shown by the AI share lens and `braid blame`. It is also a git client that sets out to match Fork, still to be proven by daily use: the Repository view (`g r`) has the commit graph, diffs, staging down to single lines, commits, branches, tags, stashes, merge, rebase (interactive too), cherry-pick, revert, reset, a conflict resolver, fetch, pull and push, blame with who or what wrote each line, undo for the last action, statistics, Git LFS, Git Flow, your own commands, pull requests through `gh` or `glab`, and commit messages or reviews written by your own Claude Code or Codex (shown for you to edit, never committed). Change stories come next. The plan is in [`docs/plan/`](docs/plan/), the decisions in [`docs/adr/`](docs/adr/).
 
-## Try it
+## Install
+
+Download a build for macOS (Apple silicon) or Linux (x86-64) from [Releases](https://github.com/samsamurai301/braid/releases). You need git 2.38 or later.
+
+- **Command line:** unpack the `.tar.gz` and put `braid` and `braidd` in the same folder on your `PATH`, such as `~/.local/bin`. Then run `braid init ~/code`, `braid install` and `braid open`.
+- **Desktop app:** `Braid-…-macos-arm64.zip`, or the `.deb` or `.AppImage` on Linux. The Mac app isn't notarised yet, so open it once, then choose Open Anyway in System Settings › Privacy & Security. Recording agents and authorship also needs the command line's `braid install`.
+
+[CHANGELOG.md](CHANGELOG.md) says what each release has and what it doesn't do yet.
+
+## Build it yourself
 
 Needs Rust 1.96, Node 24, pnpm 11 and git 2.38 or later, on macOS or Linux.
 
@@ -70,6 +79,8 @@ The desktop app needs a release daemon first:
 cargo build --release -p braidd
 pnpm --dir desktop install && pnpm --dir desktop build
 ```
+
+To release: set the version in every file `scripts/version-check.sh` checks, add its section to `CHANGELOG.md`, and push a `release/<version>` branch, which builds and tests the packages. Once that is on `main` and green, push the tag `v<version>`, which publishes them.
 
 Before a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md): every commit is signed off (`git commit -s`).
 
