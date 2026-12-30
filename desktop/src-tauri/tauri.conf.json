@@ -21,6 +21,9 @@
     "license": "Apache-2.0",
     "shortDescription": "A live map of your repos and the agents working on them",
     "externalBin": ["binaries/braidd"],
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
